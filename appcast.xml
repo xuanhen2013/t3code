@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>T3 Code (Nightly)</title>
+        <item>
+            <title>0.1.14-nightly.20261130.4</title>
+            <pubDate>Mon, 30 Nov 2026 17:08:44 +0800</pubDate>
+            <link>https://github.com/xuanhen2013/t3code/releases/tag/mac-v0.1.14-nightly.20261130.4</link>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>0.1.14-nightly.20261130.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261130.4/T3-Code-0.1.14-nightly.20261130.4-arm64.zip" length="267975254" type="application/octet-stream" sparkle:edSignature="r2flNIuZlO6cQB7uJaAZf3NgerUs03obF6Q2UTOom2VtrQVgATRWsz4bI+P1VorMg87mNUhaA5J1LifXgOd/DQ=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: irrRuLyYqqtsRNkTeXtf0yJ51o+XcARQlGzsR+pvWekx7mGKMgMECie3mHw3entfq/3xHwpUhqJzgYh1VO4bAg==
+length: 1329
+-->
