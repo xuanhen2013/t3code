@@ -306,7 +306,9 @@ jobs:
   release-mac:
     name: Publish signed Mac updates
     needs: [prepare, desktop]
-    if: needs.prepare.outputs.mac_sparkle == 'true'
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.desktop.result == 'success' && needs.prepare.outputs.mac_sparkle == 'true'
     runs-on: macos-26
     timeout-minutes: 15
     permissions:
