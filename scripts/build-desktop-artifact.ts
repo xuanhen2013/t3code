@@ -2803,6 +2803,15 @@ export function resolveDesktopProductName(version: string): string {
     : (desktopPackageJson.productName ?? "T3 Code");
 }
 
+class InvalidMacSparkleConfigurationError extends Schema.TaggedError<InvalidMacSparkleConfigurationError>()(
+  "InvalidMacSparkleConfigurationError",
+  {},
+) {
+  override get message(): string {
+    return "Sparkle needs an unsigned macOS Nightly build, an HTTPS feed, an Ed25519 public key, and a numeric build number.";
+  }
+}
+
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
   target: string,
@@ -2884,11 +2893,52 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
+    const sparkle = yield* Config.all({
+      feed: Config.String("T3CODE_MAC_SPARKLE_FEED_URL").pipe(Config.withDefault("")),
+      publicKey: Config.String("T3CODE_MAC_SPARKLE_PUBLIC_KEY").pipe(Config.withDefault("")),
+      buildNumber: Config.String("T3CODE_MAC_SPARKLE_BUILD_NUMBER").pipe(Config.withDefault("")),
+    });
+    const useSparkle = Boolean(sparkle.feed || sparkle.publicKey || sparkle.buildNumber);
+    if (useSparkle) {
+      if (
+        signed ||
+        mockUpdates ||
+        updateChannel !== "nightly" ||
+        !URL.canParse(sparkle.feed) ||
+        new URL(sparkle.feed).protocol !== "https:" ||
+        !/^[A-Za-z0-9+/]{43}=$/u.test(sparkle.publicKey) ||
+        !/^[1-9][0-9]*$/u.test(sparkle.buildNumber)
+      ) {
+        return yield* new InvalidMacSparkleConfigurationError();
+      }
+      buildConfig.afterPack = path.join(repoRoot, "scripts/prepare-mac-sparkle.cjs");
+      buildConfig.publish = null;
+    }
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
       category: "public.app-category.developer-tools",
+      ...(useSparkle
+        ? {
+            identity: "-",
+            hardenedRuntime: false,
+            notarize: false,
+            bundleVersion: sparkle.buildNumber,
+          }
+        : {}),
       extendInfo: {
+        ...(useSparkle
+          ? {
+              SUFeedURL: sparkle.feed,
+              SUPublicEDKey: sparkle.publicKey,
+              SURequireSignedFeed: true,
+              SUSignedFeedFailureExpirationInterval: 0,
+              SUVerifyUpdateBeforeExtraction: true,
+              SUEnableAutomaticChecks: false,
+              SUAllowsAutomaticUpdates: false,
+              SUEnableSystemProfiling: false,
+            }
+          : {}),
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
         NSLocalNetworkUsageDescription:

@@ -510,6 +510,9 @@ importers:
       electron:
         specifier: 44.10.1
         version: 44.10.1(supports-color@8.1.1)
+      electron-sparkle:
+        specifier: 0.2.0
+        version: 0.2.0(electron@44.10.1(supports-color@8.1.1))
       electron-store:
         specifier: ^8.2.0
         version: 8.2.0
@@ -9243,6 +9246,12 @@ packages:
   electron-publish@26.16.0:
     resolution: {integrity: sha512-Vt3KzQIiw9BImvNOYtndg9Mjki+tl4+1sQiC/+G5j8khWaENOJFWodiB+sUl6yyHwtd37avehskdtPw7f8y/+Q==}
 
+  electron-sparkle@0.2.0:
+    resolution: {integrity: sha512-h7JKIEsTuKJGruzNE7IDfRcl6wFdRTIqLg9RbZmu7/r+ZhivIm4I+LYVv621NEcck5ibHEjxxJnpG9wR/1KDfg==}
+    hasBin: true
+    peerDependencies:
+      electron: '>=42'
+
   electron-store@8.2.0:
     resolution: {integrity: sha512-ukLL5Bevdil6oieAOXz3CMy+OgaItMiVBg701MNlG6W5RaC0AHN7rvlqTCmeb6O7jP0Qa1KKYTE0xV0xbhF4Hw==}
 
@@ -11609,6 +11618,10 @@ packages:
   plist@3.1.1:
     resolution: {integrity: sha512-ZIfcLJC+7E7FBFnDxm9MPmt7D+DidyQ26lewieO75AdhA2ayMtsJSES0iWzqJQbcVRSrTufQoy0DR94xHue0oA==}
     engines: {node: '>=10.4.0'}
+
+  plist@5.0.0:
+    resolution: {integrity: sha512-20N+g1DvMm/DFRbsvER7tT4wDryq0WunK7VMkDaiJcKNapAnUMkTsAnacFYf8n420F4Hf6/hefgmJRkMb1M0fg==}
+    engines: {node: '>=18'}
 
   pngjs@3.4.0:
     resolution: {integrity: sha512-NCrCHhWmnQklfH4MtJMRjZ2a8c80qXeMlQMv2uVp9ISJMTt562SbGd6n2oq0PaPgKm7Z6pL9E2UlLIhC+SHL3w==}
@@ -19383,6 +19396,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  electron-sparkle@0.2.0(electron@44.10.1(supports-color@8.1.1)):
+    dependencies:
+      electron: 44.10.1(supports-color@8.1.1)
+      plist: 5.0.0
+
   electron-store@8.2.0:
     dependencies:
       conf: 10.2.0
@@ -22606,6 +22624,11 @@ snapshots:
     dependencies:
       '@xmldom/xmldom': 0.9.12
       base64-js: 1.5.1
+      xmlbuilder: 15.1.1
+
+  plist@5.0.0:
+    dependencies:
+      '@xmldom/xmldom': 0.9.12
       xmlbuilder: 15.1.1
 
   pngjs@3.4.0: {}

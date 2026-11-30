@@ -364,7 +364,7 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge ? (
+      {hasDesktopBridge && !updateState?.channelFixed ? (
         <SettingsRow
           {...setting("update-track")}
           description={

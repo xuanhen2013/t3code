@@ -398,6 +398,21 @@ export const make = Effect.gen(function* () {
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
   // Any user can set the mock flag, so it never replaces an administrator's update source.
   const mockUpdates = config.mockUpdates && policy.message === null;
+  const usesMacSparkle =
+    environment.platform === "darwin" &&
+    environment.isPackaged &&
+    !mockUpdates &&
+    policy.feedUrl === undefined &&
+    (yield* fileSystem
+      .exists(
+        environment.path.join(
+          environment.resourcesPath,
+          "..",
+          "Frameworks",
+          "electron_sparkle.node",
+        ),
+      )
+      .pipe(Effect.orElseSucceed(() => false)));
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
@@ -480,7 +495,10 @@ export const make = Effect.gen(function* () {
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
       (appUpdateYmlConfig) =>
-        Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined,
+        usesMacSparkle ||
+        Option.isSome(appUpdateYmlConfig) ||
+        mockUpdates ||
+        policy.feedUrl !== undefined,
     ),
   );
 
@@ -505,7 +523,9 @@ export const make = Effect.gen(function* () {
   const channelBlockedReason = (channel: DesktopUpdateChannel): Option.Option<string> =>
     channel === "nightly" && !policy.allowNightly
       ? Option.some(
-          `${policy.message ?? "Nightly updates are turned off on this machine."} Switch to the stable channel to keep getting updates.`,
+          usesMacSparkle
+            ? (policy.message ?? "Nightly updates are turned off on this machine.")
+            : `${policy.message ?? "Nightly updates are turned off on this machine."} Switch to the stable channel to keep getting updates.`,
         )
       : Option.none();
 
@@ -838,6 +858,7 @@ export const make = Effect.gen(function* () {
     Ref.get(notAppliedVersionRef).pipe(
       Effect.map((notAppliedVersion) => ({
         ...createBaseUpdateState(channel, disabledReason, environment),
+        ...(usesMacSparkle ? { channelFixed: true as const } : {}),
         // Callers fall back to the channel's reason only when nothing else turns updates off.
         ...(Option.isSome(disabledReason) &&
         disabledReason.value === Option.getOrUndefined(channelBlockedReason(channel))
@@ -897,6 +918,69 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const prepareUpdateRelaunch = Effect.fn("desktop.updates.prepareUpdateRelaunch")(function* (
+    version: string | null,
+  ) {
+    yield* Ref.set(desktopState.quitting, true);
+    yield* Ref.set(installRunningBackendsRef, []);
+    yield* writeUpdateRestartMarker;
+    yield* writeUpdateInProgressMarker;
+    if (version !== null) yield* writeInstallRecord(version);
+    // Stop pooled backends and SSH tunnels before the installer can outrun their finalizers.
+    const instances = yield* pool.list;
+    const runningInstances = yield* Effect.filter(instances, (instance) =>
+      instance.snapshot.pipe(Effect.map((snapshot) => snapshot.desiredRunning)),
+    );
+    yield* Ref.set(installRunningBackendsRef, runningInstances);
+    yield* Effect.all(
+      [
+        Effect.forEach(
+          instances,
+          (instance) => instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }),
+          { concurrency: "unbounded" },
+        ),
+        sshEnvironment.closeAllTunnels,
+      ],
+      { concurrency: "unbounded", discard: true },
+    );
+  });
+
+  const checkMacSparkle = Effect.fn("desktop.updates.checkMacSparkle")(function* (reason: string) {
+    // Sparkle owns the update dialog and its install confirmation.
+    if (reason !== "menu" && reason !== "web-ui") return false;
+    if (yield* Ref.get(desktopState.quitting)) return false;
+    const state = yield* Ref.get(updateStateRef);
+    if (!state.enabled || state.status === "disabled") return false;
+
+    const context = yield* Effect.context<never>();
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const { updater } = await import("electron-sparkle");
+        updater.setBeforeRelaunchHandler(({ displayVersion }) =>
+          Effect.runPromiseWith(context)(
+            Effect.gen(function* () {
+              if (yield* tryStartUpdateAction("install")) {
+                yield* prepareUpdateRelaunch(displayVersion);
+              }
+            }),
+          ),
+        );
+        await updater.start();
+        const sparkleState = updater.getState();
+        if (!sparkleState.canCheckForUpdates) return sparkleState.sessionInProgress;
+        updater.checkForUpdates();
+        return true;
+      },
+      catch: (cause) => new DesktopUpdaterReportedError({ operation: "check", cause }),
+    }).pipe(
+      Effect.catch((error) =>
+        logUpdaterError("Sparkle could not check for updates", {
+          cause: describeUpdateErrorCause(error.cause),
+        }).pipe(Effect.as(false)),
+      ),
+    );
+  });
+
   const installDownloadedUpdate = (expectedVersion?: string) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -933,33 +1017,9 @@ export const make = Effect.gen(function* () {
           return { accepted: false, completed: false, failed: false };
         }
 
-        yield* Ref.set(desktopState.quitting, true);
-        yield* Ref.set(installRunningBackendsRef, []);
-
         return yield* Effect.gen(function* () {
-          yield* writeUpdateRestartMarker;
-          yield* writeUpdateInProgressMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
-          if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
-          // Stop pooled backends and SSH tunnels before quitAndInstall can outrun their scope finalizers.
-          const instances = yield* pool.list;
-          // stop clears desiredRunning, so retain the recovery set beforehand.
-          const runningInstances = yield* Effect.filter(instances, (instance) =>
-            instance.snapshot.pipe(Effect.map((snapshot) => snapshot.desiredRunning)),
-          );
-          yield* Ref.set(installRunningBackendsRef, runningInstances);
-          yield* Effect.all(
-            [
-              Effect.forEach(
-                instances,
-                (instance) =>
-                  instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }),
-                { concurrency: "unbounded" },
-              ),
-              sshEnvironment.closeAllTunnels,
-            ],
-            { concurrency: "unbounded" },
-          );
+          yield* prepareUpdateRelaunch(downloadedVersion);
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
@@ -1354,19 +1414,27 @@ export const make = Effect.gen(function* () {
       }
 
       const settings = yield* desktopSettings.get;
+      const channel = usesMacSparkle
+        ? desktopUpdateChannelOf(environment.appVersion)
+        : settings.updateChannel;
       const disabledReason = yield* resolveDisabledReason;
-      // A blocked nightly channel still lets the user switch back to stable, so it stays updatable.
-      yield* Ref.set(desktopState.canInstallUpdates, Option.isNone(disabledReason));
+      const channelDenial = channelBlockedReason(channel);
+      // Sparkle installs through its local dialog. The backend advertises the remote update API.
+      yield* Ref.set(
+        desktopState.canInstallUpdates,
+        !usesMacSparkle && Option.isNone(disabledReason),
+      );
       yield* setState(
         yield* baseUpdateState(
-          settings.updateChannel,
-          Option.orElse(disabledReason, () => channelBlockedReason(settings.updateChannel)),
+          channel,
+          Option.orElse(disabledReason, () => channelDenial),
         ),
       );
       if (Option.isSome(disabledReason)) {
         return;
       }
       yield* Ref.set(updaterConfiguredRef, true);
+      if (usesMacSparkle) return;
 
       yield* electronUpdater.setAutoDownload(false);
       yield* electronUpdater.setAutoInstallOnAppQuit(false);
@@ -1411,6 +1479,14 @@ export const make = Effect.gen(function* () {
       options?: { readonly minimumVersion?: string | undefined },
     ) {
       yield* Effect.annotateCurrentSpan({ channel: nextChannel });
+      if (usesMacSparkle) {
+        const state = yield* Ref.get(updateStateRef);
+        if (nextChannel === state.channel) return state;
+        return yield* new DesktopUpdateChannelManagedError({
+          channel: nextChannel,
+          policyMessage: "This Mac build uses its own Nightly update feed.",
+        });
+      }
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
@@ -1484,7 +1560,9 @@ export const make = Effect.gen(function* () {
           state: yield* Ref.get(updateStateRef),
         };
       }
-      const checked = yield* checkForUpdates(reason, "acquire", options?.allowDowngrade === true);
+      const checked = usesMacSparkle
+        ? yield* checkMacSparkle(reason)
+        : yield* checkForUpdates(reason, "acquire", options?.allowDowngrade === true);
       return {
         checked,
         state: yield* Ref.get(updateStateRef),
