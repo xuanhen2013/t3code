@@ -3,38 +3,16 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 
 import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
-const quotaOutput = (remaining: number, turns = 0) =>
+const quotaOutput = (remaining: number) =>
   JSON.stringify({
-    status: "SUCCESS",
-    num_turns: turns,
-    command: {
-      name: "usage",
-      data: {
-        groups: [
-          {
-            name: "Gemini models",
-            buckets: [
-              {
-                id: "gemini-5h",
-                name: "5-hour",
-                window: "5h",
-                remaining_fraction: remaining,
-                reset_time: "2026-11-26T14:00:00Z",
-              },
-              {
-                id: "gemini-weekly",
-                name: "Weekly",
-                window: "weekly",
-                remaining_fraction: 0.75,
-              },
-            ],
-          },
-        ],
-      },
-    },
+    "gemini-5h": { remaining_fraction: remaining, reset_time: "2026-11-26T14:00:00Z" },
+    "gemini-weekly": { remaining_fraction: 0.75 },
+    "3p-5h": { remaining_fraction: 0.5 },
+    "3p-weekly": { remaining_fraction: 0.25 },
   });
 
 const prepareProfile = Effect.fn("AntigravityUsageTest.prepareProfile")(function* (
@@ -61,11 +39,18 @@ it.layer(NodeServices.layer)("Antigravity CLI quotas", (it) => {
       });
       const second = yield* makeAntigravityUsageProbe({
         profileDirectory: yield* prepareProfile(true),
-        authMethod: "oauth-personal",
+        authMethod: "oauth-business",
         readQuota: Effect.succeed(quotaOutput(0.5)),
       });
 
       assert.deepEqual((yield* first.probe).windows, [
+        {
+          id: "3p-5h",
+          kind: "session",
+          label: "Claude and GPT models · 5-hour",
+          usedPercent: 50,
+          windowDurationMins: 300,
+        },
         {
           id: "gemini-5h",
           kind: "session",
@@ -75,6 +60,13 @@ it.layer(NodeServices.layer)("Antigravity CLI quotas", (it) => {
           windowDurationMins: 300,
         },
         {
+          id: "3p-weekly",
+          kind: "weekly",
+          label: "Claude and GPT models · Weekly",
+          usedPercent: 75,
+          windowDurationMins: 10080,
+        },
+        {
           id: "gemini-weekly",
           kind: "weekly",
           label: "Gemini models · Weekly",
@@ -82,7 +74,10 @@ it.layer(NodeServices.layer)("Antigravity CLI quotas", (it) => {
           windowDurationMins: 10080,
         },
       ]);
-      assert.equal((yield* second.probe).windows[0]?.usedPercent, 50);
+      assert.equal(
+        (yield* second.probe).windows.find((window) => window.id === "gemini-5h")?.usedPercent,
+        50,
+      );
     }),
   );
 
@@ -97,14 +92,70 @@ it.layer(NodeServices.layer)("Antigravity CLI quotas", (it) => {
     }),
   );
 
-  it.effect("rejects a model response even if it contains a quota-shaped payload", () =>
+  it.effect("ignores malformed and unusable buckets", () =>
     Effect.gen(function* () {
+      const profile = yield* prepareProfile(true);
+      for (const output of [
+        "not json",
+        "[]",
+        JSON.stringify({
+          "gemini-5h": null,
+          "gemini-weekly": { remaining_fraction: "0.5" },
+          "3p-5h": { remaining_fraction: 0.5, disabled: true },
+          "3p-weekly": { remaining_fraction: 1.1 },
+          negative: { remaining_fraction: -0.1 },
+          missing: {},
+        }),
+      ]) {
+        const usage = yield* makeAntigravityUsageProbe({
+          profileDirectory: profile,
+          authMethod: "oauth-personal",
+          readQuota: Effect.succeed(output),
+        });
+        const result = yield* usage.probe;
+        assert.equal(result.unavailable?.reason, "probeFailed");
+        assert.deepEqual(result.windows, []);
+      }
+
+      const usage = yield* makeAntigravityUsageProbe({
+        profileDirectory: profile,
+        authMethod: "oauth-personal",
+        readQuota: Effect.succeed(
+          JSON.stringify({
+            "gemini-5h": { remaining_fraction: 0, reset_time: "invalid" },
+            "3p-weekly": { remaining_fraction: null },
+            "new-model-custom": { remaining_fraction: 0.5 },
+          }),
+        ),
+      });
+      assert.deepEqual((yield* usage.probe).windows, [
+        {
+          id: "gemini-5h",
+          kind: "session",
+          label: "Gemini models · 5-hour",
+          usedPercent: 100,
+          windowDurationMins: 300,
+        },
+        { id: "new-model-custom", kind: "other", label: "new-model-custom", usedPercent: 50 },
+      ]);
+    }),
+  );
+
+  it.effect("discards previously cached quota when the CLI requires sign-in", () =>
+    Effect.gen(function* () {
+      const output = yield* Ref.make<string | null>(quotaOutput(0.25));
       const usage = yield* makeAntigravityUsageProbe({
         profileDirectory: yield* prepareProfile(true),
         authMethod: "oauth-personal",
-        readQuota: Effect.succeed(quotaOutput(0.5, 1)),
+        readQuota: Ref.get(output),
       });
-      assert.equal((yield* usage.probe).unavailable?.reason, "probeFailed");
+      assert.lengthOf((yield* usage.probe).windows, 4);
+      yield* Ref.set(output, null);
+      yield* usage.clear;
+      const signedOut = yield* usage.probe;
+      assert.deepEqual(signedOut.windows, []);
+      assert.equal(signedOut.unavailable?.reason, "unsupported");
+      assert.include(signedOut.unavailable?.message ?? "", "Sign in");
     }),
   );
 });

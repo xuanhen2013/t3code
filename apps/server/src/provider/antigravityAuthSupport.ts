@@ -546,7 +546,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({ profileDirectory: geminiHome, userHome });
   }
-  return profile;
+  return { ...profile, runtimeExecutablePath };
 });
 
 export function buildAntigravityAcpSpawnInput(input: {

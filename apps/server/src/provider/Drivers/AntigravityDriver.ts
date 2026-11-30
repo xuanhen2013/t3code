@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { PtyAdapter } from "@t3tools/shared/PtyAdapter";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   NodeRuntimeUnavailableError,
@@ -78,6 +79,7 @@ import {
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
+import { readAntigravityQuotaTerminal } from "../antigravityQuotaTerminal.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -126,6 +128,7 @@ export type AntigravityDriverEnv =
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
   | Path.Path
+  | PtyAdapter
   | ProviderEventLoggers.ProviderEventLoggers;
 
 export const AntigravityDriver: ProviderDriver<
@@ -151,6 +154,7 @@ export const AntigravityDriver: ProviderDriver<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const terminal = yield* PtyAdapter;
     const host = yield* ProviderHost.ProviderHost;
     const selfInvocation = yield* resolveSelfInvocation();
     const installation = yield* AntigravityInstallation.AntigravityInstallation;
@@ -236,6 +240,9 @@ export const AntigravityDriver: ProviderDriver<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
         readonly spawn: AcpSessionRuntime.AcpSpawnInput;
+        readonly runtimeTempDirectory: string;
+        readonly runtimeExecutablePath: string;
+        readonly platform: NodeJS.Platform;
       },
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
@@ -306,6 +313,9 @@ export const AntigravityDriver: ProviderDriver<
       );
       return {
         executable,
+        runtimeTempDirectory,
+        runtimeExecutablePath: profile.runtimeExecutablePath,
+        platform: profile.platform,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
           profile,
@@ -657,38 +667,35 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const readQuota = Effect.fn("AntigravityDriver.readQuota")(function* () {
-      const { executable, spawn } = yield* prepareSpawn(profileDirectory, processEnvironment);
-      if (
-        executable.version === null ||
-        compareSemverVersions(executable.version, MINIMUM_QUOTA_CLI_VERSION) < 0
-      ) {
-        return undefined;
-      }
-      // The standalone CLI uses underscore flags; the ACP subcommand uses hyphens.
-      return yield* spawner.string(
-        ChildProcess.make(
-          spawn.command,
-          [
-            "--gemini_dir",
-            profileDirectory,
-            "--app_data_dir",
-            "antigravity-acp",
-            "-p",
-            "/usage",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            "12s",
-          ],
-          {
-            cwd: profileDirectory,
-            env: { ...spawn.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" },
-            extendEnv: false,
-            stdin: "ignore",
-            shell: false,
-          },
-        ),
-      );
+      const processScope = yield* Scope.make();
+      yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
+      return yield* authFlow
+        .withProcess(
+          Scope.close(processScope, Exit.void),
+          Effect.gen(function* () {
+            const prepared = yield* prepareSpawn(profileDirectory, processEnvironment);
+            if (
+              prepared.executable.version === null ||
+              compareSemverVersions(prepared.executable.version, MINIMUM_QUOTA_CLI_VERSION) < 0
+            ) {
+              return undefined;
+            }
+            return yield* readAntigravityQuotaTerminal({
+              terminal,
+              command: prepared.spawn.command,
+              env: { ...prepared.spawn.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" },
+              profileDirectory,
+              runtimeTempDirectory: prepared.runtimeTempDirectory,
+              runtimeExecutablePath: prepared.runtimeExecutablePath,
+              platform: prepared.platform,
+            });
+          }),
+        )
+        .pipe(
+          Effect.provideService(Scope.Scope, processScope),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
     }, Effect.scoped);
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,

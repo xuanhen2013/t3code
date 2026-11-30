@@ -11,41 +11,45 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 const QuotaBucket = Schema.Struct({
-  id: Schema.NonEmptyString,
-  name: Schema.NonEmptyString,
-  window: Schema.optional(Schema.String),
   remaining_fraction: Schema.optional(Schema.NullOr(Schema.Number)),
   reset_time: Schema.optional(Schema.NullOr(Schema.String)),
   disabled: Schema.optional(Schema.Boolean),
 });
-const CliUsage = Schema.Struct({
-  status: Schema.Literal("SUCCESS"),
-  num_turns: Schema.Literal(0),
-  command: Schema.Struct({
-    name: Schema.Literal("usage"),
-    data: Schema.Struct({
-      groups: Schema.Array(
-        Schema.Struct({ name: Schema.NonEmptyString, buckets: Schema.Array(QuotaBucket) }),
-      ),
-    }),
-  }),
-});
-const decodeCliUsage = Schema.decodeEffect(Schema.fromJsonString(CliUsage));
+const decodeQuotaBucket = Schema.decodeUnknownOption(QuotaBucket);
+const decodeStatusLineQuota = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 const quotaWindows = new Map<
   string,
-  { readonly kind: ServerProviderUsageWindow["kind"]; readonly duration: number }
+  {
+    readonly kind: ServerProviderUsageWindow["kind"];
+    readonly duration: number;
+    readonly label: string;
+  }
 >([
-  ["5h", { kind: "session", duration: 300 }],
-  ["weekly", { kind: "weekly", duration: 10080 }],
+  ["5h", { kind: "session", duration: 300, label: "5-hour" }],
+  ["weekly", { kind: "weekly", duration: 10080, label: "Weekly" }],
 ]);
+const quotaGroups = new Map([
+  ["gemini", "Gemini models"],
+  ["3p", "Claude and GPT models"],
+]);
+
+function signInRequired(checkedAt: string) {
+  return makeUnavailableUsageLimits({
+    checkedAt,
+    reason: "unsupported",
+    message: "Sign in to this Antigravity instance to see its limits.",
+  });
+}
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* <
   E,
 >(input: {
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
-  readonly readQuota: Effect.Effect<string | undefined, E>;
+  readonly readQuota: Effect.Effect<string | null | undefined, E>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -57,48 +61,48 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
     if (!(yield* fs.exists(tokenPath))) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: "Sign in to this Antigravity instance to see its limits.",
-      });
+      return signInRequired(checkedAt);
     }
 
     const output = yield* input.readQuota;
+    const refreshedAt = DateTime.formatIso(yield* DateTime.now);
+    if (output === null) return signInRequired(refreshedAt);
     if (output === undefined) {
       return makeUnavailableUsageLimits({
-        checkedAt,
+        checkedAt: refreshedAt,
         reason: "unsupported",
         message: "Update Antigravity to see its usage limits.",
       });
     }
-    const { command } = yield* decodeCliUsage(output);
-    const windows = new Map<string, ServerProviderUsageWindow>();
-    for (const group of command.data.groups) {
-      for (const bucket of group.buckets) {
-        const remaining = bucket.remaining_fraction;
-        if (bucket.disabled || remaining == null || remaining < 0 || remaining > 1) continue;
-        const window = quotaWindows.get(bucket.window ?? "");
-        const reset = bucket.reset_time ? DateTime.make(bucket.reset_time) : Option.none();
-        const resetsAt =
-          Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
-            ? DateTime.formatIso(reset.value)
-            : undefined;
-        windows.set(bucket.id, {
-          id: bucket.id,
-          label: `${group.name} · ${bucket.name}`,
-          kind: window?.kind ?? "other",
-          usedPercent: (1 - remaining) * 100,
-          ...(window && { windowDurationMins: window.duration }),
-          ...(resetsAt && { resetsAt }),
-        });
-      }
+    const quota = yield* decodeStatusLineQuota(output);
+    const windows: ServerProviderUsageWindow[] = [];
+    for (const [id, data] of Object.entries(quota)) {
+      const bucket = Option.getOrUndefined(decodeQuotaBucket(data));
+      if (!id || !bucket || bucket.disabled) continue;
+      const remaining = bucket.remaining_fraction;
+      if (remaining == null || !(remaining >= 0 && remaining <= 1)) continue;
+      const separator = id.lastIndexOf("-");
+      const group = quotaGroups.get(id.slice(0, separator));
+      const window = quotaWindows.get(id.slice(separator + 1));
+      const reset = bucket.reset_time ? DateTime.make(bucket.reset_time) : Option.none();
+      const resetsAt =
+        Option.isSome(reset) && DateTime.toEpochMillis(reset.value) > 0
+          ? DateTime.formatIso(reset.value)
+          : undefined;
+      windows.push({
+        id,
+        label: group && window ? `${group} · ${window.label}` : id,
+        kind: window?.kind ?? "other",
+        usedPercent: (1 - remaining) * 100,
+        ...(window && { windowDurationMins: window.duration }),
+        ...(resetsAt && { resetsAt }),
+      });
     }
 
-    return windows.size
-      ? makeUsageLimits({ checkedAt, windows: [...windows.values()] })
+    return windows.length > 0
+      ? makeUsageLimits({ checkedAt: refreshedAt, windows })
       : makeUnavailableUsageLimits({
-          checkedAt,
+          checkedAt: refreshedAt,
           reason: "probeFailed",
           message: "Antigravity CLI did not report any usable quota windows.",
         });
