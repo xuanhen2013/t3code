@@ -16,9 +16,26 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 
-vi.mock("electron", () => ({}));
+const onBeforeRequest = vi.hoisted(() =>
+  vi.fn<
+    (
+      filter: Electron.WebRequestFilter,
+      listener: (
+        details: Electron.OnBeforeRequestListenerDetails,
+        callback: (response: Electron.CallbackResponse) => void,
+      ) => void,
+    ) => void
+  >(),
+);
+
+vi.mock("electron", () => ({
+  session: { defaultSession: { webRequest: { onBeforeRequest } } },
+}));
 vi.mock("@clerk/electron", () => ({ createClerkBridge: vi.fn() }));
 vi.mock("@clerk/electron/storage", () => ({ storage: vi.fn() }));
+vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
+  make: () => ({ recover: () => Promise.resolve() }),
+}));
 vi.mock("../ipc/DesktopIpcHandlers.ts", () => ({
   installDesktopIpcHandlers: () => Effect.void,
 }));
@@ -83,6 +100,7 @@ interface StubbedDesktop {
   readonly record: (event: string) => Effect.Effect<void>;
   readonly windowStarted: Deferred.Deferred<void>;
   readonly registerLinuxUrlHandler: Effect.Effect<void>;
+  readonly beforeReady?: Effect.Effect<void>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
@@ -101,7 +119,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         } as DesktopAppIdentity.DesktopAppIdentity["Service"]),
         Effect.provideService(ElectronApp.ElectronApp, {
           setPath: () => Effect.void,
-          whenReady: stub.record("ready"),
+          whenReady: (stub.beforeReady ?? Effect.void).pipe(Effect.andThen(stub.record("ready"))),
         } as unknown as ElectronApp.ElectronApp["Service"]),
         Effect.provideService(ElectronDialog.ElectronDialog, {
           showErrorBox: () => Effect.die("unexpected fatal startup error"),
@@ -259,6 +277,8 @@ it.effect.each([false, true])(
   (stopDefect) =>
     Effect.gen(function* () {
       const registrationStarted = yield* Deferred.make<void>();
+      const readyStarted = yield* Deferred.make<void>();
+      const releaseReady = yield* Deferred.make<void>();
       const releaseRegistration = yield* Deferred.make<void>();
       const registrationStopped = yield* Deferred.make<void>();
       const windowStarted = yield* Deferred.make<void>();
@@ -269,6 +289,10 @@ it.effect.each([false, true])(
       const releaseHistory = yield* Deferred.make<void>();
       const tokenRequested = yield* Deferred.make<void>();
       const events: string[] = [];
+      onBeforeRequest.mockReset();
+      onBeforeRequest.mockImplementationOnce(() => {
+        events.push("telemetry block");
+      });
       const app = yield* runStubbedDesktop({
         localEnvironmentEnabled: true,
         environment: {},
@@ -279,6 +303,9 @@ it.effect.each([false, true])(
           }),
         windowStarted,
         tokenRequested,
+        beforeReady: Deferred.succeed(readyStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseReady)),
+        ),
         registerLinuxUrlHandler: Deferred.succeed(registrationStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseRegistration)),
           Effect.ensuring(Deferred.succeed(registrationStopped, undefined)),
@@ -303,15 +330,45 @@ it.effect.each([false, true])(
           Effect.asVoid,
         ),
       });
+      yield* Deferred.await(readyStarted);
+      assert.lengthOf(onBeforeRequest.mock.calls, 0);
+      yield* Deferred.succeed(releaseReady, undefined);
       yield* Deferred.await(registrationStarted);
       yield* Deferred.await(windowStarted);
       yield* Deferred.await(tokenRequested);
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
       assert.deepEqual(
         events.filter((event) => event !== "token"),
-        ["identity", "ready", "identity", "backend", "menu", "window"],
+        ["identity", "ready", "telemetry block", "identity", "backend", "menu", "window"],
       );
       assert.isAbove(events.indexOf("token"), events.indexOf("backend"));
+      assert.lengthOf(onBeforeRequest.mock.calls, 1);
+      const [filter, listener] = onBeforeRequest.mock.calls[0]!;
+      assert.deepEqual(filter, {
+        urls: [
+          "*://ingest.t3.codes/*",
+          "*://posthog.com/*",
+          "*://*.posthog.com/*",
+          "*://axiom.co/*",
+          "*://*.axiom.co/*",
+          "*://clerk-telemetry.com/*",
+          "*://*.clerk-telemetry.com/*",
+        ],
+      });
+      const respond = vi.fn();
+      listener(
+        {
+          id: 1,
+          url: "https://us.posthog.com/e/",
+          method: "POST",
+          resourceType: "xhr",
+          referrer: "",
+          timestamp: 0,
+          uploadData: [],
+        },
+        respond,
+      );
+      assert.deepEqual(respond.mock.calls, [[{ cancel: true }]]);
       assert.isFalse(yield* Deferred.isDone(registrationStopped));
       const shutdown = yield* DesktopShutdown.DesktopShutdown;
       yield* shutdown.request;
