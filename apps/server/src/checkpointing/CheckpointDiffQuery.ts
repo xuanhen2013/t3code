@@ -6,6 +6,7 @@ import {
   type OrchestrationGetFullThreadDiffResult,
   type OrchestrationGetTurnDiffInput,
   type OrchestrationGetTurnDiffResult as OrchestrationGetTurnDiffResultType,
+  type ReviewDiffFileStat,
   type ThreadId,
   type ThreadTurnRepositoryDiff,
 } from "@t3tools/contracts";
@@ -38,6 +39,7 @@ import { isGitImport, parseTurnDiffFilesFromNumstat, type TurnDiffFileSummary } 
 // Windows limits a command line to 32,767 characters. Leave room for the rest of git's arguments.
 const MAX_PATHSPEC_CHARS = 24_000;
 const REPOSITORY_DIFF_CONCURRENCY = 6;
+const CHECKPOINT_FILE_PATCH_MAX_BYTES = 1024 * 1024;
 
 function batchFilePaths(files: ReadonlyArray<TurnDiffFileSummary>) {
   const batches: string[][] = [];
@@ -81,6 +83,7 @@ function buildTurnDiffResult(
   },
   diff: string,
   repositories?: ReadonlyArray<ThreadTurnRepositoryDiff>,
+  files?: ReadonlyArray<ReviewDiffFileStat>,
 ): OrchestrationGetTurnDiffResultType {
   return {
     threadId: input.threadId,
@@ -88,6 +91,7 @@ function buildTurnDiffResult(
     toTurnCount: input.toTurnCount,
     diff,
     ...(repositories === undefined ? {} : { repositories }),
+    ...(files === undefined ? {} : { files }),
   };
 }
 
@@ -150,13 +154,11 @@ export const make = Effect.gen(function* () {
     return retainedFiles.length === files.length ? null : retainedFiles;
   });
 
-  // Selects retained paths before generating a patch, so imported bulk cannot exhaust the limit.
-  const patchBetween = Effect.fn("CheckpointDiffQuery.patchBetween")(function* (
+  const renderPatch = Effect.fn("CheckpointDiffQuery.renderPatch")(function* (
     comparison: Comparison,
+    pathBatches: ReadonlyArray<ReadonlyArray<string> | undefined>,
     maxBytes: number,
   ) {
-    const retainedFiles = yield* retainedFilePaths(comparison);
-    const pathBatches = retainedFiles === null ? [undefined] : batchFilePaths(retainedFiles);
     let diff = "";
     let remainingBytes = maxBytes;
     for (const filePaths of pathBatches) {
@@ -188,39 +190,95 @@ export const make = Effect.gen(function* () {
     return diff;
   });
 
-  // Most tracked repositories are untouched in a turn. A numstat finds the few that changed
-  // before any patch is built, and those patches then share what the thread's own patch left.
-  const repositoryDiffs = Effect.fn("CheckpointDiffQuery.repositoryDiffs")(function* (input: {
+  // Selects retained paths before generating a patch, so imported bulk cannot exhaust the limit.
+  const patchBetween = Effect.fn("CheckpointDiffQuery.patchBetween")(function* (
+    comparison: Comparison,
+    maxBytes: number,
+  ) {
+    const retainedFiles = yield* retainedFilePaths(comparison);
+    return yield* renderPatch(
+      comparison,
+      retainedFiles === null ? [undefined] : batchFilePaths(retainedFiles),
+      maxBytes,
+    );
+  });
+
+  const listFilesBetween = Effect.fn("CheckpointDiffQuery.listFilesBetween")(function* (
+    comparison: Comparison,
+  ) {
+    const [numstat, authoredPaths] = yield* Effect.all(
+      [
+        checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" }),
+        checkpointStore.listAuthoredPaths(comparison).pipe(Effect.orElseSucceed(() => null)),
+      ],
+      { concurrency: 2 },
+    );
+    const files = new Map<string, ReviewDiffFileStat>();
+    for (const file of parseTurnDiffFilesFromNumstat(numstat)) {
+      if (isGitImport(file, authoredPaths)) continue;
+      const earlier = files.get(file.path);
+      files.set(file.path, {
+        path: file.path,
+        previousPath: file.previousPath ?? earlier?.previousPath ?? null,
+        additions: file.additions + (earlier?.additions ?? 0),
+        deletions: file.deletions + (earlier?.deletions ?? 0),
+      });
+    }
+    return [...files.values()];
+  });
+
+  const repositoryComparisons = (input: {
     readonly projection: ProjectionCheckpointContext;
     readonly threadCwd: string;
     readonly fromTurnCount: number;
     readonly toTurnCount: number;
     readonly ignoreWhitespace: boolean;
     readonly nested: ReadonlyMap<string, ReadonlyArray<string>>;
-    readonly maxBytes: number;
-  }) {
+  }) =>
+    input.projection.checkpointScopes.flatMap((scope) => {
+      if (typeof scope.repositoryPath !== "string") return [];
+      const range = repositoryDiffRange(
+        input.projection.checkpoints.filter((checkpoint) => checkpoint.scopeId === scope.id),
+        input,
+      );
+      if (range === undefined) return [];
+      const excludePaths = input.nested.get(scope.id);
+      const comparison: Comparison = {
+        cwd: scope.cwd,
+        fromCheckpointRef: range.from.ref,
+        toCheckpointRef: range.to.ref,
+        fallbackFromToHead: false,
+        ignoreWhitespace: input.ignoreWhitespace,
+        ...(excludePaths === undefined ? {} : { excludePaths }),
+      };
+      return [
+        {
+          scopeId: scope.id,
+          repository: {
+            name: scope.label ?? path.basename(scope.cwd),
+            repositoryPath: scope.repositoryPath,
+            relativePath: path.relative(input.threadCwd, scope.cwd).split(path.sep).join("/"),
+          },
+          comparison,
+        },
+      ];
+    });
+
+  // Most tracked repositories are untouched in a turn. A numstat finds the few that changed
+  // before any patch is built, and those patches then share what the thread's own patch left.
+  const repositoryDiffs = Effect.fn("CheckpointDiffQuery.repositoryDiffs")(function* (
+    comparisons: ReturnType<typeof repositoryComparisons>,
+    maxBytes: number,
+  ) {
     const changed = yield* Effect.forEach(
-      input.projection.checkpointScopes.filter((scope) => typeof scope.repositoryPath === "string"),
-      (scope) => {
-        const range = repositoryDiffRange(
-          input.projection.checkpoints.filter((checkpoint) => checkpoint.scopeId === scope.id),
-          input,
-        );
-        if (range === undefined) return Effect.succeed([]);
-        const excludePaths = input.nested.get(scope.id);
-        const comparison: Comparison = {
-          cwd: scope.cwd,
-          fromCheckpointRef: range.from.ref,
-          toCheckpointRef: range.to.ref,
-          fallbackFromToHead: false,
-          ignoreWhitespace: input.ignoreWhitespace,
-          ...(excludePaths === undefined ? {} : { excludePaths }),
-        };
+      comparisons,
+      (candidate) => {
+        const { scopeId, comparison } = candidate;
         return checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" }).pipe(
-          Effect.map((numstat) => (numstat === "" ? [] : [{ scope, comparison }])),
+          Effect.map((numstat) => (numstat === "" ? [] : [candidate])),
           Effect.catch((cause) =>
             Effect.logWarning("checkpoint repository diff unavailable", {
-              scopeId: scope.id,
+              scopeId,
               cause: String(cause),
             }).pipe(Effect.as([])),
           ),
@@ -229,24 +287,19 @@ export const make = Effect.gen(function* () {
       { concurrency: REPOSITORY_DIFF_CONCURRENCY },
     );
     const repositories: Array<ThreadTurnRepositoryDiff> = [];
-    let remainingBytes = input.maxBytes;
-    for (const { scope, comparison } of changed.flat()) {
+    let remainingBytes = maxBytes;
+    for (const { scopeId, repository, comparison } of changed.flat()) {
       const diff = yield* patchBetween(comparison, remainingBytes).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("checkpoint repository diff unavailable", {
-            scopeId: scope.id,
+            scopeId,
             cause: String(cause),
           }).pipe(Effect.as("")),
         ),
       );
       if (diff === "") continue;
       remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(diff));
-      repositories.push({
-        name: scope.label ?? path.basename(scope.cwd),
-        repositoryPath: scope.repositoryPath ?? scope.cwd,
-        relativePath: path.relative(input.threadCwd, scope.cwd).split(path.sep).join("/"),
-        diff,
-      });
+      repositories.push({ ...repository, diff });
     }
     return repositories;
   });
@@ -263,7 +316,12 @@ export const make = Effect.gen(function* () {
       });
 
       if (input.fromTurnCount === input.toTurnCount) {
-        const emptyDiff = buildTurnDiffResult(input, "");
+        const emptyDiff = buildTurnDiffResult(
+          input,
+          "",
+          undefined,
+          input.view?.kind === "files" ? [] : undefined,
+        );
         if (!isTurnDiffResult(emptyDiff)) {
           return yield* new CheckpointDiffResultInvalidError({
             operation,
@@ -354,20 +412,65 @@ export const make = Effect.gen(function* () {
             Effect.provideService(Path.Path, path),
           )
         : undefined;
-      const withRepositories = Effect.fnUntraced(function* (diff: string) {
-        const repositories =
-          nested === undefined
-            ? undefined
-            : yield* repositoryDiffs({
-                projection,
-                threadCwd: toScope.cwd,
-                fromTurnCount: input.fromTurnCount,
-                toTurnCount: input.toTurnCount,
-                ignoreWhitespace,
-                nested,
-                maxBytes: Math.max(0, CHECKPOINT_DIFF_MAX_OUTPUT_BYTES - Buffer.byteLength(diff)),
-              });
-        const turnDiff = buildTurnDiffResult(input, diff, repositories);
+      const comparisons =
+        nested === undefined
+          ? undefined
+          : repositoryComparisons({
+              projection,
+              threadCwd: toScope.cwd,
+              fromTurnCount: input.fromTurnCount,
+              toTurnCount: input.toTurnCount,
+              ignoreWhitespace,
+              nested,
+            });
+      const readDiff = Effect.fnUntraced(function* (root?: Comparison) {
+        const view = input.view;
+        let turnDiff: OrchestrationGetTurnDiffResultType;
+        if (view?.kind === "files") {
+          const [files, repositories] = yield* Effect.all(
+            [
+              root === undefined ? Effect.succeed([]) : listFilesBetween(root),
+              comparisons === undefined
+                ? Effect.undefined
+                : Effect.forEach(
+                    comparisons,
+                    ({ comparison, repository }) =>
+                      listFilesBetween(comparison).pipe(
+                        Effect.map((files) => ({ ...repository, diff: "", files })),
+                      ),
+                    { concurrency: REPOSITORY_DIFF_CONCURRENCY },
+                  ).pipe(
+                    Effect.map((sections) => sections.filter(({ files }) => files.length > 0)),
+                  ),
+            ],
+            { concurrency: 2 },
+          );
+          turnDiff = buildTurnDiffResult(input, "", repositories, files);
+        } else if (view?.kind === "file") {
+          const comparison =
+            view.repositoryPath === undefined
+              ? root
+              : comparisons?.find(
+                  ({ repository }) => repository.repositoryPath === view.repositoryPath,
+                )?.comparison;
+          const paths = view.previousPath === null ? [view.path] : [view.previousPath, view.path];
+          const patch =
+            comparison === undefined
+              ? ""
+              : yield* renderPatch(comparison, [paths], CHECKPOINT_FILE_PATCH_MAX_BYTES);
+          turnDiff = buildTurnDiffResult(input, patch);
+        } else {
+          const diff =
+            root === undefined ? "" : yield* patchBetween(root, CHECKPOINT_DIFF_MAX_OUTPUT_BYTES);
+          const repositories =
+            comparisons === undefined
+              ? undefined
+              : yield* repositoryDiffs(
+                  comparisons,
+                  Math.max(0, CHECKPOINT_DIFF_MAX_OUTPUT_BYTES - Buffer.byteLength(diff)),
+                );
+          turnDiff = buildTurnDiffResult(input, diff, repositories);
+        }
         if (!isTurnDiffResult(turnDiff)) {
           return yield* new CheckpointDiffResultInvalidError({
             operation,
@@ -376,7 +479,7 @@ export const make = Effect.gen(function* () {
         }
         return turnDiff;
       });
-      if (toCheckpoint.status === "missing") return yield* withRepositories("");
+      if (toCheckpoint.status === "missing") return yield* readDiff();
 
       // Capture compares against the preceding scope ordinal, even when that
       // checkpoint belongs to a stopped run or has no run.
@@ -418,18 +521,14 @@ export const make = Effect.gen(function* () {
       }
 
       const excludePaths = nested?.get(toScope.id);
-      const diff = yield* patchBetween(
-        {
-          cwd: toScope.cwd,
-          fromCheckpointRef,
-          toCheckpointRef: toCheckpoint.ref,
-          fallbackFromToHead: false,
-          ignoreWhitespace,
-          ...(excludePaths === undefined ? {} : { excludePaths }),
-        },
-        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
-      );
-      return yield* withRepositories(diff);
+      return yield* readDiff({
+        cwd: toScope.cwd,
+        fromCheckpointRef,
+        toCheckpointRef: toCheckpoint.ref,
+        fallbackFromToHead: false,
+        ignoreWhitespace,
+        ...(excludePaths === undefined ? {} : { excludePaths }),
+      });
     },
   );
 
@@ -454,6 +553,8 @@ export const make = Effect.gen(function* () {
           toTurnCount: 0,
         },
         "",
+        undefined,
+        input.view?.kind === "files" ? [] : undefined,
       );
       if (!isTurnDiffResult(emptyDiff)) {
         return yield* new CheckpointDiffResultInvalidError({
@@ -469,6 +570,7 @@ export const make = Effect.gen(function* () {
       fromTurnCount: 0,
       toTurnCount: input.toTurnCount,
       ignoreWhitespace,
+      ...(input.view === undefined ? {} : { view: input.view }),
     });
     if (!isTurnDiffResult(turnDiff)) {
       return yield* new CheckpointDiffResultInvalidError({

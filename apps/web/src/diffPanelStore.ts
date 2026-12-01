@@ -215,6 +215,11 @@ interface DiffPanelSessionStoreState {
     defaults: ReadonlySet<string>,
     update: (current: ReadonlySet<string>) => ReadonlySet<string>,
   ) => void;
+  collapsedDirectoryPathsByScopeKey: Record<string, ReadonlySet<string>>;
+  updateCollapsedDirectoryPaths: (
+    scopeKey: string,
+    update: (current: ReadonlySet<string>) => ReadonlySet<string>,
+  ) => void;
   // Null follows the diffIgnoreWhitespace setting until the panel toggle is used.
   ignoreWhitespace: boolean | null;
   setIgnoreWhitespace: (ignoreWhitespace: boolean) => void;
@@ -231,6 +236,19 @@ export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((se
       if (next === current) return state;
       return {
         collapsedFileKeysByScopeKey: { ...state.collapsedFileKeysByScopeKey, [scopeKey]: next },
+      };
+    }),
+  collapsedDirectoryPathsByScopeKey: {},
+  updateCollapsedDirectoryPaths: (scopeKey, update) =>
+    set((state) => {
+      const current = state.collapsedDirectoryPathsByScopeKey[scopeKey] ?? new Set<string>();
+      const next = update(current);
+      if (next === current) return state;
+      return {
+        collapsedDirectoryPathsByScopeKey: {
+          ...state.collapsedDirectoryPathsByScopeKey,
+          [scopeKey]: next,
+        },
       };
     }),
   ignoreWhitespace: null,

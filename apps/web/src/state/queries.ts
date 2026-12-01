@@ -476,8 +476,9 @@ export function useProjectContentSearch(
 
 export function useCheckpointDiff(
   target: CheckpointDiffTarget,
-  options?: { readonly enabled?: boolean },
+  options?: { readonly enabled?: boolean; readonly filesOnly?: boolean },
 ) {
+  const view = options?.filesOnly ? { kind: "files" as const } : undefined;
   const enabled =
     options?.enabled !== false &&
     target.environmentId !== null &&
@@ -492,6 +493,7 @@ export function useCheckpointDiff(
             threadId: target.threadId!,
             toTurnCount: target.toTurnCount!,
             ignoreWhitespace: target.ignoreWhitespace,
+            ...(view === undefined ? {} : { view }),
           },
         }
       : null;
@@ -504,6 +506,7 @@ export function useCheckpointDiff(
             fromTurnCount: target.fromTurnCount!,
             toTurnCount: target.toTurnCount!,
             ignoreWhitespace: target.ignoreWhitespace,
+            ...(view === undefined ? {} : { view }),
           },
         }
       : null;

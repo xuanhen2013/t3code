@@ -10,6 +10,7 @@ import {
   ThreadId,
   TurnItemId,
   type ClientSettings,
+  type OrchestrationGetTurnDiffInput,
   type OrchestrationGetTurnDiffResult,
   type ReviewBranchCommitsResult,
   type ReviewDiffPreviewResult,
@@ -34,6 +35,11 @@ const state = vi.hoisted(() => ({
   threadRef: null as ScopedThreadRef | null,
   previews: new Map<string | null, ResultAtom<ReviewDiffPreviewResult>>(),
   patch: null as unknown as ResultAtom<ReviewDiffPreviewSource>,
+  patches: new Map<
+    string,
+    Atom.Writable<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>
+  >(),
+  patchRequests: new Set<string>(),
   diffFilesCollapsed: false,
   project: {
     workspaceRoot: "/project",
@@ -47,6 +53,15 @@ const state = vi.hoisted(() => ({
   commits: null as unknown as ResultAtom<ReviewBranchCommitsResult>,
   checkpoints: [] as unknown[],
   checkpointDiff: null as Partial<OrchestrationGetTurnDiffResult> | null,
+  checkpointManifestRequests: [] as Array<{
+    target: { fromTurnCount: number | null; toTurnCount: number | null };
+    options: { enabled?: boolean; filesOnly?: boolean };
+  }>,
+  checkpointPatchRequests: [] as OrchestrationGetTurnDiffInput[],
+  checkpointPatches: new Map<
+    string,
+    Atom.Writable<AsyncResult.AsyncResult<OrchestrationGetTurnDiffResult, Error>>
+  >(),
 }));
 
 vi.mock("~/state/server", () => ({
@@ -57,7 +72,10 @@ vi.mock("~/state/review", () => ({
     diffPreview: ({ input }: { input: { baseRef?: string } }) =>
       state.previews.get(input.baseRef ?? null)!,
     branchCommits: () => state.commits,
-    diffFilePatch: () => state.patch,
+    diffFilePatch: ({ input }: { input: { request: { file: { path: string } } } }) => {
+      state.patchRequests.add(input.request.file.path);
+      return state.patches.get(input.request.file.path) ?? state.patch;
+    },
     diffFileContents: {},
   },
 }));
@@ -91,13 +109,27 @@ vi.mock("~/hooks/useTheme", () => ({
   subscribeRenderedAppearance: () => () => {},
 }));
 vi.mock("~/state/queries", () => ({
-  useCheckpointDiff: () => ({ data: state.checkpointDiff, error: null, isPending: false }),
+  useCheckpointDiff: (
+    target: { fromTurnCount: number | null; toTurnCount: number | null },
+    options: { enabled?: boolean; filesOnly?: boolean },
+  ) => {
+    state.checkpointManifestRequests.push({ target, options });
+    return { data: state.checkpointDiff, error: null, isPending: false };
+  },
   useTurnItemDetail: () => ({
     data: state.toolCallItem ? { item: state.toolCallItem } : null,
     error: null,
     isPending: false,
   }),
   useDebouncedValue: <A,>(value: A) => value,
+}));
+vi.mock("~/state/orchestration", () => ({
+  orchestrationEnvironment: {
+    turnDiff: ({ input }: { input: OrchestrationGetTurnDiffInput }) => {
+      state.checkpointPatchRequests.push(input);
+      return input.view?.kind === "file" ? state.checkpointPatches.get(input.view.path) : undefined;
+    },
+  },
 }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => async () => {} }));
 vi.mock("~/editorPreferences", () => ({ useOpenInPreferredEditor: () => async () => {} }));
@@ -149,7 +181,10 @@ function setup(failedBaseRef: string | null) {
       byThreadKey: {},
       branchBaseRefByThreadKey: {},
     });
-    useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
+    useDiffPanelSessionStore.setState({
+      collapsedFileKeysByScopeKey: {},
+      collapsedDirectoryPathsByScopeKey: {},
+    });
     useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
   };
   reset();
@@ -158,6 +193,11 @@ function setup(failedBaseRef: string | null) {
   state.toolCallItem = null;
   state.checkpoints = [];
   state.checkpointDiff = null;
+  state.checkpointManifestRequests = [];
+  state.checkpointPatchRequests = [];
+  state.checkpointPatches.clear();
+  state.patches.clear();
+  state.patchRequests.clear();
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
     AsyncResult.initial(),
   );
@@ -498,6 +538,325 @@ it("shows a turn's repositories in a folder that is not a Git repository", async
   await userEvent.click(page.getByRole("menuitemradio", { name: "web" }));
   await expect.element(web).toBeVisible();
   await expect.element(api).not.toBeInTheDocument();
+});
+
+it("shows checkpoint manifest counts before loading a selected repository file", async () => {
+  using context = setup("origin/orphan");
+  state.diffFilesCollapsed = true;
+  const repositoryPath = `${cwd}/shared`;
+  const file = { path: "renamed.ts", previousPath: "old.ts", additions: 12_000, deletions: 35 };
+  state.checkpoints = [
+    {
+      runId: RunId.make("run-manifest"),
+      checkpointTurnCount: 1,
+      checkpointRef: CheckpointRef.make("refs/t3/manifest"),
+      status: "ready",
+      files: [],
+      repositories: [
+        {
+          scopeId: CheckpointScopeId.make("scope-shared"),
+          name: "shared",
+          repositoryPath,
+          cwd: repositoryPath,
+          relativePath: "shared",
+          files: [],
+          baselineMissing: false,
+        },
+      ],
+      assistantMessageId: null,
+      completedAt: "2026-11-10T00:00:00.000Z",
+    },
+  ];
+  state.checkpointDiff = {
+    threadId: context.threadRef.threadId,
+    fromTurnCount: 0,
+    toTurnCount: 1,
+    diff: "",
+    files: [{ path: "root.ts", previousPath: null, additions: 3, deletions: 2 }],
+    repositories: [
+      { name: "shared", repositoryPath, relativePath: "shared", diff: "", files: [file] },
+    ],
+  };
+  const patch = Atom.make<AsyncResult.AsyncResult<OrchestrationGetTurnDiffResult, Error>>(
+    AsyncResult.initial(),
+  );
+  state.checkpointPatches.set(file.path, patch);
+  useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run-manifest"));
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 700, width: 900, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          mode="embedded"
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const collapsed = screen.getByRole("button", { name: "Expand shared/renamed.ts", exact: true });
+  await expect.element(collapsed).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Expand root.ts" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("group", { name: "12003 additions, 37 deletions" }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("group", { name: "12000 additions, 35 deletions" }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("group", { name: "3 additions, 2 deletions" }))
+    .toBeVisible();
+  expect(
+    state.checkpointManifestRequests.some(
+      ({ target, options }) =>
+        options.enabled &&
+        options.filesOnly &&
+        target.fromTurnCount === 0 &&
+        target.toTurnCount === 1,
+    ),
+  ).toBe(true);
+  expect(state.checkpointPatchRequests).toEqual([]);
+
+  await userEvent.click(collapsed);
+  await vi.waitFor(() =>
+    expect(state.checkpointPatchRequests.map(({ view }) => view)).toContainEqual({
+      kind: "file",
+      path: "renamed.ts",
+      previousPath: "old.ts",
+      repositoryPath,
+    }),
+  );
+  expect(
+    state.checkpointPatchRequests.every(
+      ({ view }) => view?.kind === "file" && view.path === file.path,
+    ),
+  ).toBe(true);
+  await act(() =>
+    context.registry.set(
+      patch,
+      AsyncResult.success({
+        threadId: context.threadRef.threadId,
+        fromTurnCount: 0,
+        toTurnCount: 1,
+        diff:
+          "diff --git a/old.ts b/renamed.ts\n" +
+          "similarity index 80%\nrename from old.ts\nrename to renamed.ts\n" +
+          "--- a/old.ts\n+++ b/renamed.ts\n@@ -77,2 +77,10001 @@\n context\n-old\n+new\n+partial" +
+          "\n\n[truncated]",
+      }),
+    ),
+  );
+  const expanded = screen.getByRole("button", { name: "Collapse shared/renamed.ts", exact: true });
+  await expect.element(expanded).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Partial diff preview" })).toBeVisible();
+  await expect
+    .element(screen.getByRole("group", { name: "12003 additions, 37 deletions" }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("group", { name: "12000 additions, 35 deletions" }))
+    .toBeVisible();
+  await vi.waitFor(() => {
+    const root = document
+      .querySelector('button[aria-label="Collapse shared/renamed.ts"]')
+      ?.closest("diffs-container")?.shadowRoot;
+    expect(root?.querySelector('[data-column-number="77"]')).toBeTruthy();
+    expect(root?.querySelector('[data-column-number="78"]')).toBeTruthy();
+  });
+});
+
+it("folds Git diff directories without losing file folds and reveals a turn file through folded ancestors", async () => {
+  using context = setup("origin/orphan");
+  const paths = ["docs/readme.ts", "src/nested/a.ts", "src/nested/b.ts"];
+  const diff = paths
+    .map(
+      (path) =>
+        `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`,
+    )
+    .join("");
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    diff,
+    patchesDeferred: false,
+    files: paths.map((path) => ({ path, previousPath: null, additions: 1, deletions: 1 })),
+  };
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  state.checkpoints = [
+    {
+      runId: "run",
+      checkpointTurnCount: 1,
+      checkpointRef: "ref",
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  state.checkpointDiff = { diff };
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 800, width: 390, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const folder = (path: string) => screen.getByRole("button", { name: path, exact: true });
+  const file = (path: string, collapsed: boolean) =>
+    screen.getByRole("button", {
+      name: `${collapsed ? "Expand" : "Collapse"} ${path}`,
+      exact: true,
+    });
+
+  await expect.element(folder("src/nested")).toHaveAttribute("aria-expanded", "true");
+  await expect.element(file(paths[1]!, false)).toBeVisible();
+  await expect.element(file(paths[2]!, false)).toBeVisible();
+  await expect.element(file(paths[0]!, false)).toBeVisible();
+  await userEvent.click(file(paths[2]!, false));
+  await expect.element(file(paths[2]!, true)).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(folder("src/nested"));
+  await expect.element(folder("src/nested")).toHaveAttribute("aria-expanded", "false");
+  await expect.element(file(paths[1]!, false)).not.toBeInTheDocument();
+  await expect.element(file(paths[2]!, true)).not.toBeInTheDocument();
+  await expect.element(file(paths[0]!, false)).toBeVisible();
+  await userEvent.click(folder("src/nested"));
+  await expect.element(file(paths[1]!, false)).toBeVisible();
+  await expect.element(file(paths[2]!, true)).toHaveAttribute("aria-expanded", "false");
+  await expect.element(file(paths[0]!, false)).toBeVisible();
+  const directoryButton = document.querySelector('button[aria-label="src/nested"]');
+  const directoryRoot = directoryButton?.closest("diffs-container")?.shadowRoot;
+  const nativeTitle = directoryRoot?.querySelector("[data-title]");
+  const header = directoryRoot?.querySelector("[data-diffs-header]");
+  expect(nativeTitle).toBeTruthy();
+  expect(header).toBeTruthy();
+  expect(directoryButton!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    header!.getBoundingClientRect().right,
+  );
+  expect(getComputedStyle(nativeTitle!).display).toBe("none");
+  const fileTitle = document
+    .querySelector('button[aria-label="Collapse src/nested/a.ts"]')
+    ?.closest("diffs-container")
+    ?.shadowRoot?.querySelector("[data-title]");
+  expect(fileTitle).toBeTruthy();
+  expect(getComputedStyle(fileTitle!).display).not.toBe("none");
+
+  await act(() => useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run")));
+  await expect.element(folder("src/nested")).toHaveAttribute("aria-expanded", "true");
+  await userEvent.click(folder("docs"));
+  await userEvent.click(file(paths[2]!, false));
+  await userEvent.click(folder("src/nested"));
+  await userEvent.click(folder("src"));
+  await expect.element(folder("src/nested")).not.toBeInTheDocument();
+  await act(() =>
+    useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"), paths[2]!),
+  );
+  await expect.element(folder("src")).toHaveAttribute("aria-expanded", "true");
+  await expect.element(folder("src/nested")).toHaveAttribute("aria-expanded", "true");
+  await expect.element(file(paths[2]!, false)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(folder("docs")).toHaveAttribute("aria-expanded", "false");
+  await expect.element(file(paths[0]!, false)).not.toBeInTheDocument();
+});
+
+it("keeps grouped turn diffs virtualized when revealing a distant file", async () => {
+  using context = setup("origin/orphan");
+  state.diffFilesCollapsed = true;
+  const paths = Array.from(
+    { length: 200 },
+    (_, index) => `bulk/deep/file-${String(index).padStart(3, "0")}.ts`,
+  );
+  state.checkpoints = [
+    {
+      runId: "run",
+      checkpointTurnCount: 1,
+      checkpointRef: "ref",
+      status: "ready",
+      files: [],
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  state.checkpointDiff = {
+    diff: paths
+      .map(
+        (path) =>
+          `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`,
+      )
+      .join(""),
+  };
+  useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"));
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 320, width: 390, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const first = screen.getByRole("button", { name: `Expand ${paths[0]}`, exact: true });
+  const lastCollapsed = screen.getByRole("button", { name: `Expand ${paths.at(-1)}`, exact: true });
+  const lastExpanded = screen.getByRole("button", {
+    name: `Collapse ${paths.at(-1)}`,
+    exact: true,
+  });
+  await expect
+    .element(screen.getByRole("button", { name: "bulk/deep", exact: true }))
+    .toBeVisible();
+  await expect.element(first).toBeVisible();
+  expect(document.querySelectorAll("diffs-container").length).toBeGreaterThan(0);
+  expect(document.querySelectorAll("diffs-container").length).toBeLessThan(50);
+  await expect.element(lastCollapsed).not.toBeInTheDocument();
+  await act(() =>
+    useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"), paths.at(-1)!),
+  );
+  await expect.element(lastExpanded).toBeVisible();
+  await expect.element(first).not.toBeInTheDocument();
+  expect(document.querySelectorAll("diffs-container").length).toBeLessThan(50);
+});
+
+it("continues loading an open Git directory while a sibling directory is folded", async () => {
+  using context = setup("origin/orphan");
+  const foldedPaths = Array.from({ length: 40 }, (_, i) => `a-folded/${i}.ts`);
+  const openPaths = Array.from({ length: 5 }, (_, i) => `z-open/${i}.ts`);
+  const paths = [...foldedPaths, ...openPaths];
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    files: paths.map((path) => ({ path, previousPath: null, additions: 1, deletions: 1 })),
+  };
+  const loadedPatch = (path: string) => ({
+    ...source,
+    files: source.files.filter((file) => file.path === path),
+    diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`,
+  });
+  for (const path of paths) {
+    state.patches.set(
+      path,
+      Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(AsyncResult.initial()),
+    );
+  }
+  state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 280, display: "flex", flexDirection: "column" }}>
+        <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const folded = screen.getByRole("button", { name: "a-folded", exact: true });
+  await expect.element(folded).toBeVisible();
+  expect(state.patchRequests.has(openPaths.at(-1)!)).toBe(false);
+  expect(state.patchRequests.has(foldedPaths.at(-1)!)).toBe(false);
+  await userEvent.click(folded);
+  await act(() => {
+    for (const path of openPaths) {
+      context.registry.set(state.patches.get(path)!, AsyncResult.success(loadedPatch(path)));
+    }
+  });
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse z-open/4.ts", exact: true }))
+    .toBeVisible();
+  await expect.element(folded).toHaveAttribute("aria-expanded", "false");
+  expect(state.patchRequests.has(foldedPaths.at(-1)!)).toBe(false);
 });
 
 // Paths as git's numstat reports them; the parsed patch keeps their edge whitespace.

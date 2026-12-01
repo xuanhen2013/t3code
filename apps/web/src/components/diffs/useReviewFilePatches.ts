@@ -1,16 +1,25 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { FileDiffMetadata } from "@pierre/diffs";
-import type {
-  EnvironmentId,
-  ReviewDiffPreviewInput,
-  ReviewDiffPreviewSource,
+import {
+  CHECKPOINT_DIFF_TRUNCATED_MARKER,
+  type EnvironmentId,
+  type OrchestrationGetTurnDiffInput,
+  type ReviewDiffFileStat,
+  type ReviewDiffPreviewInput,
+  type ReviewDiffPreviewSource,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useContext, useState } from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { getRenderablePatch, resolveFileDiffPath, type RenderablePatch } from "~/lib/diffRendering";
+import {
+  getRenderablePatch,
+  getRenderablePatchSections,
+  resolveFileDiffPath,
+  type RenderablePatch,
+} from "~/lib/diffRendering";
+import { orchestrationEnvironment } from "~/state/orchestration";
 import { reviewEnvironment } from "~/state/review";
 
 const filePathCollator = new Intl.Collator(undefined, {
@@ -18,6 +27,18 @@ const filePathCollator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 const INITIAL_FILE_COUNT = 4;
+
+type CheckpointFileView = Extract<OrchestrationGetTurnDiffInput["view"], { kind: "file" }>;
+
+export interface CheckpointFilePatchSource {
+  readonly input: Omit<OrchestrationGetTurnDiffInput, "view">;
+  readonly files: ReadonlyArray<
+    ReviewDiffFileStat & {
+      readonly view: CheckpointFileView;
+      readonly relativePath: string;
+    }
+  >;
+}
 
 export function useReviewFilePatches({
   environmentId,
@@ -28,6 +49,7 @@ export function useReviewFilePatches({
   theme,
   previewInput,
   preview,
+  checkpoint,
 }: {
   environmentId: EnvironmentId | undefined;
   cwd: string | undefined;
@@ -38,6 +60,7 @@ export function useReviewFilePatches({
   /** The preview the file list came from; a newer revision of it refreshes loaded patches. */
   previewInput: ReviewDiffPreviewInput | undefined;
   preview: RenderablePatch | null;
+  checkpoint?: CheckpointFilePatchSource | null;
 }) {
   const registry = useContext(RegistryContext);
   const scope = JSON.stringify([
@@ -48,9 +71,12 @@ export function useReviewFilePatches({
     source?.headRef,
     baseRef,
     ignoreWhitespace,
+    checkpoint?.input,
   ]);
-  const files = sortedReviewFiles(source);
-  const automaticPaths = files.slice(0, INITIAL_FILE_COUNT).map((file) => file.path);
+  const files = (checkpoint?.files ?? source?.files ?? []).toSorted((a, b) =>
+    filePathCollator.compare(a.path, b.path),
+  );
+  const automaticPaths = source ? files.slice(0, INITIAL_FILE_COUNT).map((file) => file.path) : [];
   const [requested, setRequested] = useState(() => ({ scope, paths: automaticPaths }));
   const previousPaths = requested.scope === scope ? requested.paths : [];
   const paths = [...new Set([...previousPaths, ...automaticPaths])];
@@ -65,16 +91,21 @@ export function useReviewFilePatches({
     ignoreWhitespace,
     previewInput,
     scope,
-    requested,
+    files,
+    paths,
+    checkpoint,
   });
   const queriedPatchesAtom = reviewPatchesAtom(
-    JSON.stringify([theme, queries.map(({ index, target }) => [index, target])]),
+    JSON.stringify([theme, queries.map(({ index, request }) => [index, request])]),
   );
   const patches = useAtomValue(queriedPatchesAtom);
   const retry = useStableCallback((path: string) => {
-    const files = sortedReviewFiles(source);
-    const query = queries.find(({ index }) => files[index]?.path === path)?.query;
-    if (query) registry.refresh(query);
+    const request = queries.find(({ index }) => files[index]?.path === path)?.request;
+    if (request?.kind === "checkpoint") {
+      registry.refresh(orchestrationEnvironment.turnDiff(request.target));
+    } else if (request?.kind === "review") {
+      registry.refresh(reviewEnvironment.diffFilePatch(request.target));
+    }
   });
   const pendingIndex = files.findIndex((_, index) => {
     const patch = patches.get(index);
@@ -103,36 +134,37 @@ export function useReviewFilePatches({
   };
   const requestFile = (path: string) =>
     requestFiles([files.findIndex((file) => file.path === path)]);
-  const renderableFiles = source
-    ? files.flatMap((file, index): FileDiffMetadata[] => {
-        const result = patches.get(index);
-        const value = result && Option.getOrUndefined(AsyncResult.value(result));
-        if (value?.patch?.kind === "files") {
-          const loaded = value.patch.files.filter(
-            (candidate) => resolveFileDiffPath(candidate) === file.path,
-          );
-          if (loaded.length > 0) return loaded;
-        }
-        return [
-          {
-            name: file.path,
-            ...(file.previousPath ? { prevName: file.previousPath } : {}),
-            type: file.changeType ?? (file.previousPath ? "rename-changed" : "change"),
-            hunks: [],
-            additionLines: [],
-            deletionLines: [],
-            additionCharacterCount: 0,
-            deletionCharacterCount: 0,
-            splitLineCount: 0,
-            unifiedLineCount: 0,
-            isPartial: true,
-            cacheKey: `${scope}:${file.path}:pending`,
-          },
-        ];
-      })
-    : (preview?.kind === "files" ? preview.files : []).toSorted((a, b) =>
-        filePathCollator.compare(resolveFileDiffPath(a), resolveFileDiffPath(b)),
-      );
+  const renderableFiles =
+    source || checkpoint
+      ? files.flatMap((file, index): FileDiffMetadata[] => {
+          const result = patches.get(index);
+          const value = result && Option.getOrUndefined(AsyncResult.value(result));
+          if (value?.patch?.kind === "files") {
+            const loaded = value.patch.files.filter(
+              (candidate) => resolveFileDiffPath(candidate) === file.path,
+            );
+            if (loaded.length > 0) return loaded;
+          }
+          return [
+            {
+              name: file.path,
+              ...(file.previousPath ? { prevName: file.previousPath } : {}),
+              type: file.changeType ?? (file.previousPath ? "rename-changed" : "change"),
+              hunks: [],
+              additionLines: [],
+              deletionLines: [],
+              additionCharacterCount: 0,
+              deletionCharacterCount: 0,
+              splitLineCount: 0,
+              unifiedLineCount: 0,
+              isPartial: true,
+              cacheKey: `${scope}:${file.path}:pending`,
+            },
+          ];
+        })
+      : (preview?.kind === "files" ? preview.files : []).toSorted((a, b) =>
+          filePathCollator.compare(resolveFileDiffPath(a), resolveFileDiffPath(b)),
+        );
   const fileStates = new Map(
     files.map((file, index) => {
       const patch = patches.get(index);
@@ -146,7 +178,7 @@ export function useReviewFilePatches({
                 !patch.value.patch.files.some(
                   (candidate) => resolveFileDiffPath(candidate) === file.path,
                 ))),
-          truncated: patch?._tag === "Success" && patch.value.source.truncated,
+          truncated: patch?._tag === "Success" && patch.value.truncated,
         },
       ] as const;
     }),
@@ -170,7 +202,9 @@ function reviewFileQueries({
   ignoreWhitespace,
   previewInput,
   scope,
-  requested,
+  files,
+  paths,
+  checkpoint,
 }: {
   environmentId: EnvironmentId | undefined;
   cwd: string | undefined;
@@ -179,54 +213,88 @@ function reviewFileQueries({
   ignoreWhitespace: boolean;
   previewInput: ReviewDiffPreviewInput | undefined;
   scope: string;
-  requested: { scope: string; paths: string[] };
+  files: ReadonlyArray<ReviewDiffFileStat | CheckpointFilePatchSource["files"][number]>;
+  paths: ReadonlyArray<string>;
+  checkpoint: CheckpointFilePatchSource | null | undefined;
 }) {
-  const files = sortedReviewFiles(source);
-  const paths = new Set([
-    ...files.slice(0, INITIAL_FILE_COUNT).map((file) => file.path),
-    ...(requested.scope === scope ? requested.paths : []),
-  ]);
-  const queries =
-    !environmentId || !cwd || !source
-      ? []
-      : files
-          .flatMap((file, index) => (paths.has(file.path) ? [{ file, index }] : []))
-          .map(({ file, index }) => {
-            const target: ReviewPatchTarget = {
-              environmentId,
-              input: {
-                cacheKey: scope,
-                ...(previewInput ? { preview: previewInput } : {}),
-                request: {
-                  cwd,
-                  ...(baseRef ? { baseRef } : {}),
-                  ...(source.kind === "commit" ? { commitSha: source.id } : {}),
-                  ...(source.mergeBase ? { mergeBase: source.mergeBase } : {}),
-                  ignoreWhitespace,
-                  file: {
-                    path: file.path,
-                    previousPath: file.previousPath,
-                    ...(file.changeType ? { changeType: file.changeType } : {}),
-                    sourceKind: source.kind,
-                  },
-                },
-              },
-            };
-            return { index, target, query: reviewEnvironment.diffFilePatch(target) };
-          });
-  return queries;
-}
-
-function sortedReviewFiles(source: ReviewDiffPreviewSource | null) {
-  return source?.files?.toSorted((a, b) => filePathCollator.compare(a.path, b.path)) ?? [];
+  if (!environmentId || (!checkpoint && (!cwd || !source))) return [];
+  const requestedPaths = new Set(paths);
+  return files.flatMap<{ index: number; request: FilePatchRequest }>((file, index) => {
+    if (!requestedPaths.has(file.path)) return [];
+    if (checkpoint && "view" in file) {
+      const target = { environmentId, input: { ...checkpoint.input, view: file.view } };
+      return [
+        {
+          index,
+          request: { kind: "checkpoint", target, relativePath: file.relativePath },
+        },
+      ];
+    }
+    if (!cwd || !source) return [];
+    const target: ReviewPatchTarget = {
+      environmentId,
+      input: {
+        cacheKey: scope,
+        ...(previewInput ? { preview: previewInput } : {}),
+        request: {
+          cwd,
+          ...(baseRef ? { baseRef } : {}),
+          ...(source.kind === "commit" ? { commitSha: source.id } : {}),
+          ...(source.mergeBase ? { mergeBase: source.mergeBase } : {}),
+          ignoreWhitespace,
+          file: {
+            path: file.path,
+            previousPath: file.previousPath,
+            ...(file.changeType ? { changeType: file.changeType } : {}),
+            sourceKind: source.kind,
+          },
+        },
+      },
+    };
+    return [
+      {
+        index,
+        request: { kind: "review", target },
+      },
+    ];
+  });
 }
 
 type ReviewPatchTarget = Parameters<typeof reviewEnvironment.diffFilePatch>[0];
+type FilePatchRequest =
+  | { readonly kind: "review"; readonly target: ReviewPatchTarget }
+  | {
+      readonly kind: "checkpoint";
+      readonly target: Parameters<typeof orchestrationEnvironment.turnDiff>[0];
+      readonly relativePath: string;
+    };
+
+interface ParsedFilePatch {
+  readonly patch: RenderablePatch | null;
+  readonly truncated: boolean;
+}
 
 const parsedPatchAtom = Atom.family((key: string) => {
-  const [theme, target] = JSON.parse(key) as ["light" | "dark", ReviewPatchTarget];
-  return Atom.map(reviewEnvironment.diffFilePatch(target), (result) =>
-    AsyncResult.map(result, (source) => {
+  const [theme, request] = JSON.parse(key) as ["light" | "dark", FilePatchRequest];
+  if (request.kind === "checkpoint") {
+    return Atom.map(orchestrationEnvironment.turnDiff(request.target), (result) =>
+      AsyncResult.map(result, (source): ParsedFilePatch => {
+        const truncated = source.diff.endsWith(CHECKPOINT_DIFF_TRUNCATED_MARKER);
+        const text = truncated
+          ? source.diff.slice(0, -CHECKPOINT_DIFF_TRUNCATED_MARKER.length)
+          : source.diff;
+        const diff = truncated ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
+        const patch = getRenderablePatchSections(
+          [{ key: request.relativePath, relativePath: request.relativePath, diff }],
+          `diff-panel:${theme}`,
+          { compactPartialHunkOffsets: true },
+        );
+        return { patch, truncated };
+      }),
+    );
+  }
+  return Atom.map(reviewEnvironment.diffFilePatch(request.target), (result) =>
+    AsyncResult.map(result, (source): ParsedFilePatch => {
       let patch = getRenderablePatch(source.diff, `diff-panel:${theme}`, {
         compactPartialHunkOffsets: true,
       });
@@ -237,7 +305,7 @@ const parsedPatchAtom = Atom.family((key: string) => {
         else delete file.prevName;
         patch = { ...patch, files: [file] };
       }
-      return { source, patch };
+      return { patch, truncated: source.truncated };
     }),
   );
 });
@@ -245,7 +313,7 @@ const parsedPatchAtom = Atom.family((key: string) => {
 const reviewPatchesAtom = Atom.family((key: string) => {
   const [theme, entries] = JSON.parse(key) as [
     "light" | "dark",
-    ReadonlyArray<readonly [number, ReviewPatchTarget]>,
+    ReadonlyArray<readonly [number, FilePatchRequest]>,
   ];
   const parsed = entries.map(
     ([index, target]) => [index, parsedPatchAtom(JSON.stringify([theme, target]))] as const,

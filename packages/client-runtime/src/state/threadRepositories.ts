@@ -12,6 +12,7 @@ import type {
   OrchestrationV2CheckpointScope,
   OrchestrationV2ThreadProjection,
   RunId,
+  ReviewDiffFileStat,
   ThreadTurnRepositoryDiff,
   VcsStatusResult,
   WorkspaceFolder,
@@ -72,6 +73,7 @@ export interface TurnDiffSection {
   /** Empty for the thread's own folder. */
   readonly relativePath: string;
   readonly diff: string;
+  readonly files?: ReadonlyArray<ReviewDiffFileStat>;
 }
 
 const ROOT_SECTION_KEY = ".";
@@ -330,12 +332,13 @@ export function repositoryFilePath(relativePath: string, filePath: string): stri
 export function turnDiffSections(
   diff: {
     readonly diff: string;
+    readonly files?: ReadonlyArray<ReviewDiffFileStat>;
     readonly repositories?: ReadonlyArray<ThreadTurnRepositoryDiff> | undefined;
   },
   rootName: string,
 ): ReadonlyArray<TurnDiffSection> {
   const root: ReadonlyArray<TurnDiffSection> =
-    diff.diff.trim() === ""
+    diff.diff.trim() === "" && !diff.files?.length
       ? []
       : [
           {
@@ -344,12 +347,13 @@ export function turnDiffSections(
             repositoryPath: null,
             relativePath: "",
             diff: diff.diff,
+            ...(diff.files === undefined ? {} : { files: diff.files }),
           },
         ];
   return [
     ...root,
     ...(diff.repositories ?? []).flatMap((repository) =>
-      repository.diff.trim() === ""
+      repository.diff.trim() === "" && !repository.files?.length
         ? []
         : [
             {
@@ -358,6 +362,7 @@ export function turnDiffSections(
               repositoryPath: repository.repositoryPath,
               relativePath: repository.relativePath,
               diff: repository.diff,
+              ...(repository.files === undefined ? {} : { files: repository.files }),
             },
           ],
     ),

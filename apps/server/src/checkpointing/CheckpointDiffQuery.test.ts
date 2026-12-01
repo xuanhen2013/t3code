@@ -251,6 +251,7 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     yield* store.captureCheckpoint({ cwd, checkpointRef: toCheckpointRef });
 
     const patchSizes: number[] = [];
+    const diffReads: CheckpointStore.DiffCheckpointsInput[] = [];
     const query = yield* CheckpointDiffQuery.make.pipe(
       Effect.provide(
         Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -273,8 +274,9 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
       ),
       Effect.provideService(CheckpointStore.CheckpointStore, {
         ...store,
-        diffCheckpoints: (input) =>
-          store.diffCheckpoints(input).pipe(
+        diffCheckpoints: (input) => {
+          diffReads.push(input);
+          return store.diffCheckpoints(input).pipe(
             Effect.tap((patch) =>
               Effect.sync(() => {
                 if (input.format !== "numstat") {
@@ -282,9 +284,31 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
                 }
               }),
             ),
-          ),
+          );
+        },
       }),
     );
+    const turnFiles = yield* query.getTurnDiff({
+      threadId,
+      fromTurnCount: 0,
+      toTurnCount: 1,
+      view: { kind: "files" },
+    });
+    const fullThreadFiles = yield* query.getFullThreadDiff({
+      threadId,
+      toTurnCount: 1,
+      view: { kind: "files" },
+    });
+    const expectedFiles = ownPaths
+      .map((path) => ({ path, previousPath: null, additions: 1, deletions: 0 }))
+      .toSorted((left, right) => left.path.localeCompare(right.path));
+    assert.strictEqual(turnFiles.diff, "");
+    assert.strictEqual(fullThreadFiles.diff, "");
+    assert.deepEqual(turnFiles.files, expectedFiles);
+    assert.deepEqual(fullThreadFiles.files, expectedFiles);
+    assert.isTrue(diffReads.length > 0);
+    assert.isTrue(diffReads.every((input) => input.format === "numstat"));
+    assert.isEmpty(patchSizes);
     const turn = yield* query.getTurnDiff({ threadId, fromTurnCount: 0, toTurnCount: 1 });
     const turnPatchSizes = patchSizes.splice(0);
     const fullThread = yield* query.getFullThreadDiff({ threadId, toTurnCount: 1 });
@@ -301,6 +325,176 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
       10_000_001,
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "lists exact Git stats and fetches a bounded literal file patch from the checkpoints",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const process = yield* VcsProcess.VcsProcess;
+      const store = yield* CheckpointStore.CheckpointStore;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-diff-files-" });
+      const git = (args: ReadonlyArray<string>) =>
+        process.run({ operation: "CheckpointDiffQuery.test.git", command: "git", cwd, args });
+      yield* git(["init"]);
+      yield* git(["config", "user.email", "test@test.com"]);
+      yield* git(["config", "user.name", "Test"]);
+      const oldPath = "old[1].txt";
+      const newPath = "new[1].txt";
+      const lines = Array.from({ length: 120 }, (_, index) => `line ${index + 1}\n`);
+      const hugeLines = Array.from({ length: 120 }, (_, index) => `huge line ${index + 1}\n`);
+      yield* fs.writeFileString(path.join(cwd, oldPath), lines.join(""));
+      yield* fs.writeFileString(path.join(cwd, "new1.txt"), "lookalike old\n");
+      yield* fs.writeFileString(path.join(cwd, "space.txt"), "const x = 1;\n");
+      yield* fs.writeFileString(path.join(cwd, "huge.txt"), hugeLines.join(""));
+      yield* git(["add", "."]);
+      yield* git(["commit", "-m", "initial"]);
+
+      const threadId = ThreadId.make("thread:file-patches");
+      const runId = RunId.make("run:file-patches");
+      const scopeId = CheckpointScopeId.make("scope:file-patches");
+      const fromCheckpointRef = yield* checkpointRefForScopeOrdinal({
+        scopeId,
+        ordinalWithinScope: 0,
+      });
+      const toCheckpointRef = CheckpointRef.make("refs/t3/test/file-patches-after");
+      yield* store.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
+      yield* fs.rename(path.join(cwd, oldPath), path.join(cwd, newPath));
+      lines[79] = "changed line 80\n";
+      yield* fs.writeFileString(path.join(cwd, newPath), lines.join(""));
+      yield* fs.writeFileString(path.join(cwd, "new1.txt"), "lookalike new\n");
+      yield* fs.writeFileString(path.join(cwd, "space.txt"), "const   x = 1;\n");
+      yield* fs.writeFileString(
+        path.join(cwd, "huge.txt"),
+        hugeLines.join("") + `${"large line ".repeat(12)}\n`.repeat(10_000),
+      );
+      yield* store.captureCheckpoint({ cwd, checkpointRef: toCheckpointRef });
+      yield* fs.writeFileString(path.join(cwd, newPath), "unsnapshotted worktree change\n");
+
+      const diffReads: CheckpointStore.DiffCheckpointsInput[] = [];
+      const query = yield* CheckpointDiffQuery.make.pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getCheckpointContext: () =>
+              Effect.succeed({
+                runs: [{ id: runId, ordinal: 1, status: "completed" }],
+                checkpointScopes: [{ id: scopeId, runId, kind: "root_run", cwd }],
+                checkpoints: [
+                  {
+                    scopeId,
+                    runId,
+                    ordinalWithinScope: 1,
+                    appRunOrdinal: 1,
+                    status: "ready",
+                    ref: toCheckpointRef,
+                  },
+                ],
+              }),
+          }),
+        ),
+        Effect.provideService(CheckpointStore.CheckpointStore, {
+          ...store,
+          diffCheckpoints: (input) => {
+            diffReads.push(input);
+            return store.diffCheckpoints(input);
+          },
+        }),
+      );
+      for (const ignoreWhitespace of [false, true]) {
+        const gitNumstat = yield* git([
+          "diff",
+          "--numstat",
+          "-z",
+          ...(ignoreWhitespace ? ["-w"] : []),
+          fromCheckpointRef,
+          toCheckpointRef,
+        ]);
+        assert.strictEqual(
+          gitNumstat.stdout,
+          `10000\t0\thuge.txt\0` +
+            `1\t1\tnew1.txt\0` +
+            `1\t1\t\0${oldPath}\0${newPath}\0` +
+            (ignoreWhitespace ? "" : "1\t1\tspace.txt\0"),
+        );
+        const result = yield* query.getFullThreadDiff({
+          threadId,
+          toTurnCount: 1,
+          ignoreWhitespace,
+          view: { kind: "files" },
+        });
+        assert.strictEqual(result.diff, "");
+        assert.deepEqual(
+          result.files,
+          [
+            { path: "huge.txt", previousPath: null, additions: 10_000, deletions: 0 },
+            { path: newPath, previousPath: oldPath, additions: 1, deletions: 1 },
+            { path: "new1.txt", previousPath: null, additions: 1, deletions: 1 },
+            ...(ignoreWhitespace
+              ? []
+              : [{ path: "space.txt", previousPath: null, additions: 1, deletions: 1 }]),
+          ].toSorted((left, right) => left.path.localeCompare(right.path)),
+        );
+      }
+      diffReads.length = 0;
+      const renamed = yield* query.getTurnDiff({
+        threadId,
+        fromTurnCount: 0,
+        toTurnCount: 1,
+        ignoreWhitespace: true,
+        view: { kind: "file", path: newPath, previousPath: oldPath },
+      });
+      const gitPatch = yield* git([
+        "diff",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "-w",
+        fromCheckpointRef,
+        toCheckpointRef,
+        "--",
+        `:(top,literal)${oldPath}`,
+        `:(top,literal)${newPath}`,
+      ]);
+      assert.strictEqual(renamed.diff, gitPatch.stdout);
+      assert.include(renamed.diff, "@@ -77,7 +77,7 @@");
+      assert.notInclude(renamed.diff, "new1.txt");
+      assert.notInclude(renamed.diff, "unsnapshotted worktree change");
+      const fullThreadRenamed = yield* query.getFullThreadDiff({
+        threadId,
+        toTurnCount: 1,
+        ignoreWhitespace: true,
+        view: { kind: "file", path: newPath, previousPath: oldPath },
+      });
+      assert.strictEqual(fullThreadRenamed.diff, renamed.diff);
+      assert.deepEqual(
+        diffReads.map(({ filePaths }) => filePaths),
+        [
+          [oldPath, newPath],
+          [oldPath, newPath],
+        ],
+      );
+
+      diffReads.length = 0;
+      const huge = yield* query.getTurnDiff({
+        threadId,
+        fromTurnCount: 0,
+        toTurnCount: 1,
+        view: { kind: "file", path: "huge.txt", previousPath: null },
+      });
+      assert.include(huge.diff, "@@ -118,3 +118,10003 @@");
+      assert.isTrue(huge.diff.endsWith("\n\n[truncated]"));
+      assert.isAtMost(Buffer.byteLength(huge.diff), 1024 * 1024);
+      assert.deepEqual(
+        diffReads.map(({ filePaths }) => filePaths),
+        [["huge.txt"]],
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("truncates a storage-cut UTF-8 character without replacement text", () => {
@@ -411,6 +605,48 @@ it.effect("adds a patch for each tracked repository that changed in the range", 
     assert.deepEqual(
       diffCheckpoints.mock.calls.find(([input]) => input.cwd === "/work/app")?.[0].excludePaths,
       ["packages/ui"],
+    );
+    diffCheckpoints.mockClear();
+    const manifest = yield* query.getTurnDiff({
+      threadId,
+      fromTurnCount: 0,
+      toTurnCount: 2,
+      view: { kind: "files" },
+    });
+    assert.strictEqual(manifest.diff, "");
+    assert.deepEqual(manifest.files, [
+      { path: "file.ts", previousPath: null, additions: 1, deletions: 0 },
+    ]);
+    assert.deepEqual(manifest.repositories, [
+      {
+        name: "shared",
+        repositoryPath: "/work/shared",
+        relativePath: "../shared",
+        diff: "",
+        files: [{ path: "file.ts", previousPath: null, additions: 1, deletions: 0 }],
+      },
+    ]);
+    assert.isTrue(diffCheckpoints.mock.calls.every(([input]) => input.format === "numstat"));
+    assert.deepEqual(
+      diffCheckpoints.mock.calls.find(([input]) => input.cwd === "/work/app")?.[0].excludePaths,
+      ["packages/ui"],
+    );
+    diffCheckpoints.mockClear();
+    const repositoryFile = yield* query.getTurnDiff({
+      threadId,
+      fromTurnCount: 0,
+      toTurnCount: 2,
+      view: {
+        kind: "file",
+        path: "file.ts",
+        previousPath: null,
+        repositoryPath: "/work/shared",
+      },
+    });
+    assert.strictEqual(repositoryFile.diff, "patch of /work/shared");
+    assert.deepEqual(
+      diffCheckpoints.mock.calls.map(([input]) => ({ cwd: input.cwd, filePaths: input.filePaths })),
+      [{ cwd: "/work/shared", filePaths: ["file.ts"] }],
     );
   }).pipe(Effect.provide(layer));
 });
