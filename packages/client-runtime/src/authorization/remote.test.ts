@@ -8,6 +8,7 @@ import {
   exchangeRemoteDpopAccessToken,
   issueRemoteDpopWebSocketTicket,
   issueRemoteWebSocketTicket,
+  resolveDirectBearerWebSocketConnection,
   resolveRemoteDpopWebSocketConnectionUrl,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
@@ -209,6 +210,42 @@ describe("remote environment authorization", () => {
       expect(url).toBe(
         "wss://remote.example.com/ws?wsTicket=ws-ticket&clientSurface=mobile&clientAppVersion=1.2.3&clientDeviceType=phone&clientOs=Android&clientOsMajorVersion=15&clientDeviceModel=Pixel+9&connectionMethod=relay",
       );
+    }),
+  );
+
+  it.effect("connects directly with bearer authorization without analytics identifiers", () =>
+    Effect.gen(function* () {
+      const connection = yield* resolveDirectBearerWebSocketConnection({
+        wsBaseUrl: "wss://remote.example.com/",
+        bearerToken: "synthetic-bearer-token",
+        clientMetadata: {
+          surface: "mobile",
+          appVersion: "1.2.3",
+          deviceType: "mobile",
+          os: "Android",
+          osMajorVersion: 15,
+          deviceModel: "Pixel 9",
+        },
+        connectionMethod: "direct",
+      }).pipe(
+        Effect.provideService(ClientCapabilities.CloudSession, {
+          identity: Effect.succeedSome({ accountId: "synthetic-account-id" }),
+          clerkToken: Effect.succeed("synthetic-clerk-token"),
+        }),
+        Effect.provideService(ClientCapabilities.RelayDeviceIdentity, {
+          deviceId: Effect.succeedSome("synthetic-device-id"),
+        }),
+      );
+
+      const url = new URL(connection.socketUrl);
+      expect(connection.socketHeaders).toEqual({ authorization: "Bearer synthetic-bearer-token" });
+      expect(connection.socketUrl).toBe(
+        "wss://remote.example.com/ws?clientSurface=mobile&clientAppVersion=1.2.3&clientDeviceType=phone&clientOs=Android&clientOsMajorVersion=15&clientDeviceModel=Pixel+9&connectionMethod=direct",
+      );
+      expect(url.searchParams.has("clientOwner")).toBe(false);
+      expect(url.searchParams.has("clientDevice")).toBe(false);
+      expect(connection.socketUrl).not.toContain("synthetic-account-id");
+      expect(connection.socketUrl).not.toContain("synthetic-device-id");
     }),
   );
 

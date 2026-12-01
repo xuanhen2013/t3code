@@ -48,6 +48,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       yield* Effect.gen(function* () {
         const analytics = yield* AnalyticsService.AnalyticsService;
         assert.isFalse(yield* analytics.record("server.boot.heartbeat", { threadCount: 1 }));
+        assert.isFalse(
+          yield* analytics.record("mcp.tool.invoked", {
+            tool: "t3_thread_read",
+            outcome: "error",
+            errorCode: "thread_not_found",
+          }),
+        );
+        assert.isFalse(
+          yield* analytics.record(
+            "agent.feedback",
+            {
+              kind: "bug",
+              subject: "t3_thread_read",
+              errorCode: "thread_not_found",
+              trace: null,
+              userRequested: false,
+              source: "mcp",
+            },
+            { anonymous: true },
+          ),
+        );
         yield* analytics.flush;
       }).pipe(Effect.provide(analyticsLayer));
 
