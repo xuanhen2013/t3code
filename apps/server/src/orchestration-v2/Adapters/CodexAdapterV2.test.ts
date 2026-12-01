@@ -5841,28 +5841,30 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           undefined,
           undefined,
           undefined,
-          Effect.succeed<ReadonlyArray<ServerProviderModel>>([
-            {
-              slug: CODEX_TEST_MODEL_SELECTION.model,
-              name: CODEX_TEST_MODEL_SELECTION.model,
-              isCustom: false,
-              capabilities: {
-                optionDescriptors: [
-                  {
-                    id: "reasoningEffort",
-                    label: "Reasoning",
-                    type: "select",
-                    options: [
-                      { id: "low", label: "Low" },
-                      { id: "medium", label: "Medium", isDefault: true },
-                      { id: "high", label: "High" },
-                    ],
-                    currentValue: "medium",
-                  },
-                ],
+          {
+            models: Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+              {
+                slug: CODEX_TEST_MODEL_SELECTION.model,
+                name: CODEX_TEST_MODEL_SELECTION.model,
+                isCustom: false,
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      id: "reasoningEffort",
+                      label: "Reasoning",
+                      type: "select",
+                      options: [
+                        { id: "low", label: "Low" },
+                        { id: "medium", label: "Medium", isDefault: true },
+                        { id: "high", label: "High" },
+                      ],
+                      currentValue: "medium",
+                    },
+                  ],
+                },
               },
-            },
-          ]),
+            ]),
+          },
         );
         const threadStart = requests.get("thread/start") as {
           readonly config?: Record<string, unknown>;

@@ -197,7 +197,6 @@ it.effect("a failure whose result is only its message still reports its code", (
               record: (event, properties) =>
                 Deferred.succeed(recorded, { event, properties: properties ?? {} }),
               flush: Effect.void,
-              recordOwners: () => Effect.void,
             }),
           ),
         ),
