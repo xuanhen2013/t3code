@@ -4,17 +4,17 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>T3 Code (Nightly)</title>
         <item>
-            <title>0.1.14-nightly.20261201.1</title>
-            <pubDate>Tue, 01 Dec 2026 02:41:43 +0000</pubDate>
-            <link>https://github.com/xuanhen2013/t3code/releases/tag/mac-v0.1.14-nightly.20261201.1</link>
-            <sparkle:version>17</sparkle:version>
-            <sparkle:shortVersionString>0.1.14-nightly.20261201.1</sparkle:shortVersionString>
+            <title>0.1.14-nightly.20261202.1</title>
+            <pubDate>Tue, 01 Dec 2026 17:47:06 +0000</pubDate>
+            <link>https://github.com/xuanhen2013/t3code/releases/tag/mac-v0.1.14-nightly.20261202.1</link>
+            <sparkle:version>18</sparkle:version>
+            <sparkle:shortVersionString>0.1.14-nightly.20261202.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261201.1/T3-Code-0.1.14-nightly.20261201.1-arm64.zip" length="267983759" type="application/octet-stream" sparkle:edSignature="rUaxQz+geStB5HE8Lc2K8Gc74TZ9e1u2qsUpdUcB7bip2hQeotmnMjGun4geK0MQ+9lHt9i/Q0FHmbBC/pFkDw=="></enclosure>
+            <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261202.1/T3-Code-0.1.14-nightly.20261202.1-arm64.zip" length="268047045" type="application/octet-stream" sparkle:edSignature="mPCziq7bI+2J6W83zQj1fXptV2hcWO+ZgZ9SVX7hVidaUTTLTwWnGXEVjA7iIesX1losrVVtvDT4Kx7DnSdRDQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: H+5z2h5jKyCarrGHcDOSRmlXjyM42LfK7VYVT0/jI83cM0TuouU+WVez7XZXQWWUwW1puoXRaPErBgBPT5PUCQ==
+edSignature: DTaLAcWA6NWwwhOFNksGH7l6cs3+YMl4Od9Yhb6FJKjOvcTy0tSgDN0ibmkkX6UKiSIPHl0ZxWt5Tz1vI5XfDA==
 length: 1329
 -->
