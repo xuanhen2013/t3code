@@ -1,20 +1,24 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>T3 Code (Nightly)</title>
         <item>
-            <title>0.1.14-nightly.20261202.1</title>
-            <pubDate>Tue, 01 Dec 2026 17:47:06 +0000</pubDate>
-            <link>https://github.com/xuanhen2013/t3code/releases/tag/mac-v0.1.14-nightly.20261202.1</link>
-            <sparkle:version>18</sparkle:version>
-            <sparkle:shortVersionString>0.1.14-nightly.20261202.1</sparkle:shortVersionString>
+            <title>0.1.14-nightly.20261202.2</title>
+            <pubDate>Wed, 02 Dec 2026 02:56:56 +0000</pubDate>
+            <link>https://github.com/xuanhen2013/t3code/releases/tag/mac-v0.1.14-nightly.20261202.2</link>
+            <sparkle:version>19</sparkle:version>
+            <sparkle:shortVersionString>0.1.14-nightly.20261202.2</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261202.1/T3-Code-0.1.14-nightly.20261202.1-arm64.zip" length="268047045" type="application/octet-stream" sparkle:edSignature="mPCziq7bI+2J6W83zQj1fXptV2hcWO+ZgZ9SVX7hVidaUTTLTwWnGXEVjA7iIesX1losrVVtvDT4Kx7DnSdRDQ=="></enclosure>
+            <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261202.2/T3-Code-0.1.14-nightly.20261202.2-arm64.zip" length="268085255" type="application/octet-stream" sparkle:edSignature="9uVSHG8Mfqoe2DI7QID59a8XQSHADfmzZElv4bgzRjVxOc3irCx1fswJTz6TnWE1Pq3rOLwKNbIeV7SG9CuZAA=="></enclosure>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261202.2/T3-Code-0.1.14-nightly.20261202.2-arm64-from-build-18.delta" sparkle:deltaFrom="18" length="2480446" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977616" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="n5sEzQcPW9yEQQC1TjOXikdxBugw36QwLd5mL+U6J3VklKNMP+oRIoMgRf85lNVfgvvBDftt4ZMuaef/ANIvDg=="></enclosure>
+                <enclosure url="https://github.com/xuanhen2013/t3code/releases/download/mac-v0.1.14-nightly.20261202.2/T3-Code-0.1.14-nightly.20261202.2-arm64-from-build-17.delta" sparkle:deltaFrom="17" length="4588550" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977616" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="YrMmachY95mYRvH1Bt+HzUsFzzTT7AftA4UOZM3J4G72UUh2v0vIJAJ/PAA5nYuueeJ5eN8g1SgBar2ci1dNBw=="></enclosure>
+            </sparkle:deltas>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: DTaLAcWA6NWwwhOFNksGH7l6cs3+YMl4Od9Yhb6FJKjOvcTy0tSgDN0ibmkkX6UKiSIPHl0ZxWt5Tz1vI5XfDA==
-length: 1329
+edSignature: 661WadNpTwYBjNKh8NhVq2hXQCCUGEEjLuGcvLyYc0vlrdtqBIgVu6T7AzRFKS5IXAtFVwd5e+AAhQ49occqCQ==
+length: 2363
 -->
