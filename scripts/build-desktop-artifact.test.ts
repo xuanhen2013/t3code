@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -27,6 +28,7 @@ import {
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  resolveBuildOptions,
   resolveMergedStageDependencies,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
@@ -315,7 +317,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it.effect("configures release update feeds for signed Mac and Windows, but not previews", () =>
     Effect.gen(function* () {
-      const config = (platform: "mac" | "win", version: string, signed: boolean) =>
+      const identity = "0123456789ABCDEF0123456789ABCDEF01234567";
+      const config = (
+        platform: "mac" | "win",
+        version: string,
+        signed: boolean,
+        selfSigningIdentity?: string,
+      ) =>
         createBuildConfig(
           platform,
           platform === "mac" ? "dmg" : "nsis",
@@ -324,13 +332,20 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           false,
           undefined,
           undefined,
+          false,
+          undefined,
+          selfSigningIdentity,
         );
       const releaseVersion = "0.0.38-nightly.20261026.3740";
       const unsignedMac = yield* config("mac", releaseVersion, false);
       const signedMac = yield* config("mac", releaseVersion, true);
       const windows = yield* config("win", releaseVersion, false);
+      const selfSignedMac = yield* config("mac", releaseVersion, false, identity);
+      const appleSignedMac = yield* config("mac", releaseVersion, true, identity);
+      const windowsWithIdentity = yield* config("win", releaseVersion, false, identity);
       const preview = yield* config("mac", "0.0.33-pr.8182.1", true);
       const previewChannel = yield* config("mac", "0.0.41-preview.20260912.1589", true);
+      const selfSignedPreview = yield* config("mac", "0.0.33-pr.8182.1", false, identity);
       const windowsPreview = yield* config("win", "0.0.33-pr.8182.1", false);
 
       const forkFeed = [
@@ -344,10 +359,36 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       ];
       assert.isNull(unsignedMac.publish);
       assert.deepStrictEqual(signedMac.publish, forkFeed);
+      assert.deepStrictEqual(selfSignedMac.publish, forkFeed);
+      assert.deepStrictEqual(appleSignedMac.publish, forkFeed);
       assert.deepStrictEqual(windows.publish, forkFeed);
+      assert.deepStrictEqual(windowsWithIdentity.publish, forkFeed);
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
+      assert.isNull(selfSignedPreview.publish);
       assert.isNull(windowsPreview.publish);
+
+      const mac = selfSignedMac.mac as Record<string, unknown>;
+      assert.equal(selfSignedMac.appId, "com.t3tools.t3code");
+      assert.equal(selfSignedMac.productName, "T3 Code (Nightly)");
+      assert.equal(selfSignedMac.artifactName, "T3-Code-${version}-${arch}.${ext}");
+      assert.deepEqual(mac.target, ["dmg", "zip"]);
+      assert.equal(mac.identity, identity);
+      assert.isTrue(selfSignedMac.forceCodeSigning);
+      assert.isFalse(mac.hardenedRuntime);
+      assert.isFalse(mac.preAutoEntitlements);
+      assert.isFalse(mac.notarize);
+      assert.isUndefined(mac.sign);
+
+      const appleMac = appleSignedMac.mac as Record<string, unknown>;
+      assert.match(String(appleMac.sign), /scripts[\\/]sign-macos\.ts$/);
+      assert.isUndefined(appleMac.identity);
+      assert.isUndefined(appleMac.notarize);
+      assert.isUndefined(appleMac.hardenedRuntime);
+      assert.isUndefined(appleSignedMac.forceCodeSigning);
+      assert.isUndefined(unsignedMac.forceCodeSigning);
+      assert.isUndefined((unsignedMac.mac as Record<string, unknown>).identity);
+      assert.isUndefined(windowsWithIdentity.forceCodeSigning);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
@@ -362,12 +403,70 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("resolves only valid Mac self-signing fingerprints for unsigned Mac builds", () =>
+    Effect.gen(function* () {
+      const input = {
+        platform: Option.some("mac" as const),
+        target: Option.none(),
+        arch: Option.none(),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        mockUpdates: Option.none(),
+        mockUpdateServerPort: Option.none(),
+        wslRuntime: Option.none(),
+      };
+      const fingerprint = "0123456789abcdef0123456789abcdef01234567";
+      const resolve = (platform: "mac" | "win", signed: boolean, identity?: string) =>
+        resolveBuildOptions({
+          ...input,
+          platform: Option.some(platform),
+          signed: Option.some(signed),
+        }).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env:
+                  identity === undefined ? {} : { T3CODE_DESKTOP_MAC_SELF_SIGN_IDENTITY: identity },
+              }),
+            ),
+          ),
+        );
+
+      assert.equal(
+        (yield* resolve("mac", false, fingerprint)).macSelfSigningIdentity,
+        fingerprint.toUpperCase(),
+      );
+      assert.isUndefined((yield* resolve("mac", false)).macSelfSigningIdentity);
+      assert.isUndefined((yield* resolve("mac", true, fingerprint)).macSelfSigningIdentity);
+      assert.isUndefined((yield* resolve("win", false, fingerprint)).macSelfSigningIdentity);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve("mac", false, "invalid"))));
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
-      const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
-        createBuildConfig(platform, target, "0.0.33", signed, false, undefined, undefined).pipe(
-          Effect.map((config) => config.electronFuses),
-        );
+      const fuses = (
+        platform: "mac" | "linux" | "win",
+        target: string,
+        signed: boolean,
+        identity?: string,
+      ) =>
+        createBuildConfig(
+          platform,
+          target,
+          "0.0.33",
+          signed,
+          false,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          identity,
+        ).pipe(Effect.map((config) => config.electronFuses));
 
       // The desktop app starts its server and the `t3` shim by running its own binary as Node.
       assert.deepEqual(yield* fuses("linux", "AppImage", false), {
@@ -387,6 +486,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         enableNodeCliInspectArguments: false,
         resetAdHocDarwinSignature: false,
       });
+      assert.deepEqual(
+        yield* fuses("mac", "dmg", false, "0123456789ABCDEF0123456789ABCDEF01234567"),
+        {
+          enableNodeCliInspectArguments: false,
+          resetAdHocDarwinSignature: false,
+        },
+      );
     }),
   );
 
