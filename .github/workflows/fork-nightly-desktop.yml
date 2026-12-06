@@ -198,6 +198,7 @@ jobs:
           path: wsl-runtime
 
       - name: Build installer
+        id: build
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
           TARGET_ARCH: ${{ matrix.arch }}
@@ -223,7 +224,6 @@ jobs:
             args+=(--wsl-runtime "wsl-runtime/t3-$BUILD_VERSION-linux-x64.tar.gz")
           fi
           signed_mac=false
-          self_signed_mac=false
           if [[ "$TARGET_PLATFORM" == mac && ( -n "$MAC_SELF_SIGN_P12" || -n "$MAC_SELF_SIGN_PASSWORD" || -n "$MAC_SELF_SIGN_CERTIFICATE" ) ]]; then
             : "${MAC_SELF_SIGN_P12:?Missing Mac self-signing identity}"
             : "${MAC_SELF_SIGN_PASSWORD:?Missing Mac self-signing identity password}"
@@ -231,23 +231,19 @@ jobs:
             signing_dir="$(mktemp -d "$RUNNER_TEMP/t3-self-sign.XXXXXX")"
             certificate_path="$signing_dir/certificate.pem"
             identity_path="$signing_dir/identity.p12"
-            function clean_self_sign() {
-              sudo security remove-trusted-cert -d "$certificate_path" >/dev/null 2>&1 || true
-              rm -rf "$signing_dir"
-            }
-            trap clean_self_sign EXIT
+            trap 'rm -rf "$signing_dir"' EXIT
             (umask 077 && printf '%s' "$MAC_SELF_SIGN_P12" | base64 -D > "$identity_path")
             (umask 077 && printf '%s\n' "$MAC_SELF_SIGN_CERTIFICATE" > "$certificate_path")
             identity_sha1="$(openssl x509 -in "$certificate_path" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
             [[ "$identity_sha1" =~ ^[[:xdigit:]]{40}$ ]]
-            # The hosted runner must trust this certificate to resolve the imported signing identity.
+            # Trust the signer for code signing on this disposable hosted runner.
             sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$certificate_path"
             export CSC_LINK="$identity_path"
             export CSC_KEY_PASSWORD="$MAC_SELF_SIGN_PASSWORD"
             export T3CODE_DESKTOP_MAC_SELF_SIGN_IDENTITY="$identity_sha1"
             unset MAC_SELF_SIGN_P12 MAC_SELF_SIGN_PASSWORD
             signed_mac=true
-            self_signed_mac=true
+            printf 'mac_self_sign_sha1=%s\n' "$identity_sha1" >> "$GITHUB_OUTPUT"
           elif [[ "$TARGET_PLATFORM" == mac && -n "$CSC_LINK" ]]; then
             : "${CSC_KEY_PASSWORD:?Missing signing certificate password}"
             : "${APPLE_API_KEY:?Missing Apple notarization key}"
@@ -269,16 +265,6 @@ jobs:
             signed_mac=true
           fi
           vp run dist:desktop:artifact "${args[@]}"
-          if [[ "$self_signed_mac" == true ]]; then
-            archive="installers/T3-Code-$BUILD_VERSION-$TARGET_ARCH.zip"
-            test -s "$archive.blockmap"
-            ditto -x -k "$archive" "$signing_dir/verify"
-            app="$signing_dir/verify/T3 Code (Nightly).app"
-            fingerprint="$(printf '%s' "$identity_sha1" | tr 'A-F' 'a-f')"
-            requirement="identifier \"com.t3tools.t3code\" and certificate leaf = H\"$fingerprint\""
-            codesign --verify --deep --strict -R="$requirement" "$app"
-            test -s "$app/Contents/Resources/app-update.yml"
-          fi
           mkdir -p release-assets
           cp installers/*."${{ matrix.extension }}" release-assets/
           if [[ "$TARGET_PLATFORM" == win ]]; then
@@ -288,6 +274,25 @@ jobs:
             shopt -s nullglob
             for blockmap in installers/*.blockmap; do cp "$blockmap" release-assets/; done
           fi
+
+      - name: Verify self-signed Mac update ZIP
+        if: steps.build.outputs.mac_self_sign_sha1 != ''
+        timeout-minutes: 3
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          CERTIFICATE_SHA1: ${{ steps.build.outputs.mac_self_sign_sha1 }}
+        run: |
+          archive="release-assets/T3-Code-$BUILD_VERSION-$TARGET_ARCH.zip"
+          test -s "$archive.blockmap"
+          test -s release-assets/nightly-mac.yml
+          verify_dir="$(mktemp -d "$RUNNER_TEMP/t3-mac-verify.XXXXXX")"
+          trap 'rm -rf "$verify_dir"' EXIT
+          ditto -x -k "$archive" "$verify_dir"
+          app="$verify_dir/T3 Code (Nightly).app"
+          fingerprint="$(printf '%s' "$CERTIFICATE_SHA1" | tr 'A-F' 'a-f')"
+          requirement="identifier \"com.t3tools.t3code\" and certificate leaf = H\"$fingerprint\""
+          codesign --verify --deep --strict -R="$requirement" "$app"
+          test -s "$app/Contents/Resources/app-update.yml"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
