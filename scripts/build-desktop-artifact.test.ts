@@ -377,6 +377,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.isTrue(selfSignedMac.forceCodeSigning);
       assert.isFalse(mac.hardenedRuntime);
       assert.isFalse(mac.preAutoEntitlements);
+      assert.equal(mac.timestamp, "none");
       assert.isFalse(mac.notarize);
       assert.isUndefined(mac.sign);
 

@@ -2960,6 +2960,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
             identity: selfSigningIdentity,
             hardenedRuntime: false,
             preAutoEntitlements: false,
+            timestamp: "none",
             notarize: false,
           }
         : {}),
