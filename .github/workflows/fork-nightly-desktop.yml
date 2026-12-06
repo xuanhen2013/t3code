@@ -37,7 +37,6 @@ jobs:
     outputs:
       sha: ${{ steps.config.outputs.sha }}
       version: ${{ steps.config.outputs.version }}
-      mac_sparkle: ${{ steps.config.outputs.mac_sparkle }}
       desktop_matrix: ${{ steps.config.outputs.desktop_matrix }}
       clerk_publishable_key: ${{ steps.config.outputs.T3CODE_CLERK_PUBLISHABLE_KEY }}
       clerk_jwt_template: ${{ steps.config.outputs.T3CODE_CLERK_JWT_TEMPLATE }}
@@ -59,20 +58,12 @@ jobs:
         env:
           BUILD_VERSION: ${{ inputs.version }}
           PLATFORMS: ${{ inputs.platforms }}
-          SPARKLE_PUBLIC_KEY: ${{ vars.T3CODE_MAC_SPARKLE_PUBLIC_KEY }}
         run: |
           if [[ ! "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]; then
             echo 'Expected a Nightly version in the form 0.1.12-nightly.YYYYMMDD.NNNN.' >&2
             exit 1
           fi
           printf 'sha=%s\nversion=%s\n' "$(git rev-parse HEAD)" "$BUILD_VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "$PLATFORMS" == mac && -z "$SPARKLE_PUBLIC_KEY" ]]; then
-            echo 'Set the T3CODE_MAC_SPARKLE_PUBLIC_KEY repository variable for the Mac update build.' >&2
-            exit 1
-          fi
-          sparkle=false
-          if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then sparkle=true; fi
-          printf 'mac_sparkle=%s\n' "$sparkle" >> "$GITHUB_OUTPUT"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
           import { parseEnv } from "node:util";
@@ -212,14 +203,13 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           INSTALLER_TARGET: ${{ matrix.target }}
           RUST_TARGET: ${{ matrix.rust-target }}
-          SPARKLE_PUBLIC_KEY: ${{ matrix.platform == 'mac' && vars.T3CODE_MAC_SPARKLE_PUBLIC_KEY || '' }}
-          CSC_LINK: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.CSC_KEY_PASSWORD || '' }}
-          APPLE_API_KEY: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.APPLE_API_KEY || '' }}
-          APPLE_API_KEY_ID: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.APPLE_API_KEY_ID || '' }}
-          APPLE_API_ISSUER: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.APPLE_API_ISSUER || '' }}
-          APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && vars.APPLE_TEAM_ID || '' }}
-          MACOS_PROVISIONING_PROFILE: ${{ matrix.platform == 'mac' && needs.prepare.outputs.mac_sparkle != 'true' && secrets.MACOS_PROVISIONING_PROFILE || '' }}
+          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ matrix.platform == 'mac' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.platform == 'mac' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && vars.APPLE_TEAM_ID || '' }}
+          MACOS_PROVISIONING_PROFILE: ${{ matrix.platform == 'mac' && secrets.MACOS_PROVISIONING_PROFILE || '' }}
         run: |
           args=(--platform "$TARGET_PLATFORM" --arch "$TARGET_ARCH" --target "$INSTALLER_TARGET" --build-version "$BUILD_VERSION" --output-dir installers --verbose)
           if [[ "$TARGET_PLATFORM" == win ]]; then
@@ -230,11 +220,7 @@ jobs:
             args+=(--wsl-runtime "wsl-runtime/t3-$BUILD_VERSION-linux-x64.tar.gz")
           fi
           signed_mac=false
-          if [[ "$TARGET_PLATFORM" == mac && -n "$SPARKLE_PUBLIC_KEY" ]]; then
-            export T3CODE_MAC_SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY"
-            export T3CODE_MAC_SPARKLE_FEED_URL="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/mac-update-feed/appcast.xml"
-            export T3CODE_MAC_SPARKLE_BUILD_NUMBER="$GITHUB_RUN_NUMBER"
-          elif [[ "$TARGET_PLATFORM" == mac && -n "$CSC_LINK" ]]; then
+          if [[ "$TARGET_PLATFORM" == mac && -n "$CSC_LINK" ]]; then
             : "${CSC_KEY_PASSWORD:?Missing signing certificate password}"
             : "${APPLE_API_KEY:?Missing Apple notarization key}"
             : "${APPLE_API_KEY_ID:?Missing Apple notarization key ID}"
@@ -259,8 +245,6 @@ jobs:
           cp installers/*."${{ matrix.extension }}" release-assets/
           if [[ "$TARGET_PLATFORM" == win ]]; then
             cp installers/nightly.yml installers/*.exe.blockmap release-assets/
-          elif [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
-            cp installers/*.zip release-assets/
           elif [[ "$signed_mac" == true ]]; then
             cp installers/nightly-mac.yml installers/*.zip release-assets/
             shopt -s nullglob
@@ -277,7 +261,6 @@ jobs:
   release:
     name: Publish fork Nightly and update files
     needs: [prepare, desktop]
-    if: inputs.platforms != 'mac'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -285,7 +268,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: t3-code-nightly-${{ needs.prepare.outputs.mac_sparkle == 'true' && 'win-*' || '*' }}
+          pattern: t3-code-nightly-*
           merge-multiple: true
           path: release-assets
 
@@ -295,231 +278,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
           BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           cd release-assets
-          test -s nightly.yml
+          test -s "T3-Code-$BUILD_VERSION-arm64.dmg"
           tag="v$BUILD_VERSION"
+          if [[ "$PLATFORMS" == mac ]]; then
+            # A Mac-only release must not replace the nightly offered to Windows.
+            tag="mac-$tag"
+          else
+            test -s nightly.yml
+            test -s "T3-Code-$BUILD_VERSION-x64.exe"
+          fi
           gh release create "$tag" ./* --target "$SOURCE_SHA" --draft --prerelease --latest=false \
             --title "T3 Code Fork $BUILD_VERSION" --notes "Desktop Nightly built from $SOURCE_SHA."
           gh release edit "$tag" --draft=false
-
-  release-mac:
-    name: Publish signed Mac updates
-    needs: [prepare, desktop]
-    if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      needs.desktop.result == 'success' && needs.prepare.outputs.mac_sparkle == 'true'
-    runs-on: macos-26
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-      BUILD_VERSION: ${{ needs.prepare.outputs.version }}
-      MAC_DELTA_BASE_COUNT: "2"
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: t3-code-nightly-mac-arm64
-          path: release-assets
-
-      - name: Verify the packaged Mac app and prepare pinned signing tools
-        env:
-          SPARKLE_PUBLIC_KEY: ${{ vars.T3CODE_MAC_SPARKLE_PUBLIC_KEY }}
-        run: |
-          zip="release-assets/T3-Code-$BUILD_VERSION-arm64.zip"
-          test -s "release-assets/T3-Code-$BUILD_VERSION-arm64.dmg"
-          ditto -x -k "$zip" "$RUNNER_TEMP/mac-bundle"
-          app="$RUNNER_TEMP/mac-bundle/T3 Code (Nightly).app"
-          info="$app/Contents/Info.plist"
-          codesign --verify --deep --strict "$app"
-          test "$(plutil -extract CFBundleVersion raw "$info")" = "$GITHUB_RUN_NUMBER"
-          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$BUILD_VERSION"
-          test "$(plutil -extract SUFeedURL raw "$info")" = "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/mac-update-feed/appcast.xml"
-          test "$(plutil -extract SUPublicEDKey raw "$info")" = "$SPARKLE_PUBLIC_KEY"
-          test "$(plutil -extract SURequireSignedFeed raw "$info")" = true
-          test "$(plutil -extract SUSignedFeedFailureExpirationInterval raw "$info")" = 0
-          test "$(plutil -extract SUVerifyUpdateBeforeExtraction raw "$info")" = true
-          test "$(plutil -extract SUEnableSystemProfiling raw "$info")" = false
-          test -f "$app/Contents/Frameworks/electron_sparkle.node"
-          test -d "$app/Contents/Frameworks/Sparkle.framework"
-
-          # These tools sign with the release key. Check the same archive integrity as pnpm-lock.yaml.
-          tarball="$RUNNER_TEMP/electron-sparkle.tgz"
-          curl --fail --silent --show-error --location https://registry.npmjs.org/electron-sparkle/-/electron-sparkle-0.2.0.tgz -o "$tarball"
-          test "$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)" = 'h7JKIEsTuKJGruzNE7IDfRcl6wFdRTIqLg9RbZmu7/r+ZhivIm4I+LYVv621NEcck5ibHEjxxJnpG9wR/1KDfg=='
-          tar -xOzf "$tarball" package/dist/Sparkle-2.9.6.zip > "$RUNNER_TEMP/sparkle.zip"
-          unzip -q "$RUNNER_TEMP/sparkle.zip" bin/generate_appcast bin/sign_update -d "$RUNNER_TEMP/sparkle"
-
-      - name: Stage the latest published Mac archives for deltas
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir mac-feed mac-bases
-          cp "release-assets/T3-Code-$BUILD_VERSION-arm64.zip" mac-feed/
-          : > mac-bases/enclosures.tsv
-
-          feed="repos/$GH_REPO/contents/appcast.xml"
-          error_log="$RUNNER_TEMP/mac-appcast-read.log"
-          if ! gh api "$feed?ref=mac-update-feed" --silent 2>"$error_log"; then
-            if [[ "$(< "$error_log")" == *"(HTTP 404)"* ]]; then
-              echo "No previous Mac feed. Publishing the full ZIP."
-              exit 0
-            fi
-            cat "$error_log" >&2
-            exit 1
-          fi
-
-          # The feed lists only the current build. Its history records the last published builds.
-          revisions="$(gh api "repos/$GH_REPO/commits?sha=mac-update-feed&path=appcast.xml&per_page=$MAC_DELTA_BASE_COUNT" --jq '.[].sha')"
-          test -n "$revisions"
-          item="/rss/channel/item[1]"
-          while IFS= read -r revision; do
-            previous_feed="$RUNNER_TEMP/previous-appcast.xml"
-            gh api "$feed?ref=$revision" --jq .content | base64 -D > "$previous_feed"
-            build="$(xmllint --nonet --xpath "string($item/*[local-name()='version'])" "$previous_feed")"
-            [[ "$build" =~ ^[1-9][0-9]*$ ]]
-            if (( build >= GITHUB_RUN_NUMBER )); then
-              echo "The Mac feed already serves this build or a newer one."
-              break
-            fi
-            version="$(xmllint --nonet --xpath "string($item/*[local-name()='shortVersionString'])" "$previous_feed")"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]
-            zip="T3-Code-$version-arm64.zip"
-            tag="mac-v$version"
-            url="$(xmllint --nonet --xpath "string($item/enclosure/@url)" "$previous_feed")"
-            test "$url" = "https://github.com/$GH_REPO/releases/download/$tag/$zip"
-            signature="$(xmllint --nonet --xpath "string($item/enclosure/@*[local-name()='edSignature'])" "$previous_feed")"
-            [[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]]
-            gh release download "$tag" --pattern "$zip" --dir mac-feed
-            mv "$previous_feed" "mac-bases/$build.xml"
-            printf '%s\t%s\t%s\n' "$build" "$zip" "$signature" >> mac-bases/enclosures.tsv
-          done <<< "$revisions"
-
-      - name: Sign the update ZIP, deltas, and appcast
-        env:
-          SPARKLE_PRIVATE_KEY: ${{ secrets.T3CODE_MAC_SPARKLE_PRIVATE_KEY }}
-        run: |
-          : "${SPARKLE_PRIVATE_KEY:?Missing Sparkle signing secret}"
-          sign_update="$RUNNER_TEMP/sparkle/bin/sign_update"
-          while IFS=$'\t' read -r build zip signature; do
-            printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - --verify "mac-bases/$build.xml"
-            printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - --verify "mac-feed/$zip" "$signature"
-          done < mac-bases/enclosures.tsv
-
-          release="https://github.com/$GH_REPO/releases"
-          tag="mac-v$BUILD_VERSION"
-          download_prefix="$release/download/$tag/"
-          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/generate_appcast" \
-            --ed-key-file - --versions "$GITHUB_RUN_NUMBER" --maximum-versions 1 \
-            --maximum-deltas "$MAC_DELTA_BASE_COUNT" \
-            --download-url-prefix "$download_prefix" --link "$release/tag/$tag" mac-feed
-
-          # GitHub can rename release assets with spaces. Use our ZIP naming convention for deltas.
-          python3 - "$download_prefix" > mac-bases/deltas.tsv <<'PY'
-          import os
-          import sys
-          import xml.etree.ElementTree as ET
-          from pathlib import Path
-          from urllib.parse import unquote
-
-          namespace = "http://www.andymatuschak.org/xml-namespaces/sparkle"
-          ET.register_namespace("sparkle", namespace)
-          sparkle = "{" + namespace + "}"
-          build = os.environ["GITHUB_RUN_NUMBER"]
-          version = os.environ["BUILD_VERSION"]
-          prefix = sys.argv[1]
-          previous_builds = {
-              line.split("\t", 1)[0] for line in Path("mac-bases/enclosures.tsv").read_text().splitlines()
-          }
-
-          appcast = Path("mac-feed/appcast.xml")
-          tree = ET.parse(appcast)
-          items = tree.findall("./channel/item")
-          if len(items) != 1 or items[0].findtext(sparkle + "version") != build:
-              raise SystemExit("Expected the appcast to offer only the current build.")
-          item = items[0]
-          enclosure = item.find("enclosure")
-          zip_url = prefix + f"T3-Code-{version}-arm64.zip"
-          if (
-              enclosure is None
-              or enclosure.get("url") != zip_url
-              or not enclosure.get(sparkle + "edSignature")
-          ):
-              raise SystemExit("The appcast must include the signed full ZIP.")
-
-          deltas = item.findall(f"{sparkle}deltas/enclosure")
-          for delta in deltas:
-              previous = delta.get(sparkle + "deltaFrom")
-              signature = delta.get(sparkle + "edSignature")
-              original_name = f"T3 Code (Nightly){build}-{previous}.delta"
-              if (
-                  previous not in previous_builds
-                  or not signature
-                  or unquote(delta.get("url", "")) != prefix + original_name
-              ):
-                  raise SystemExit("Unexpected delta in the generated appcast.")
-              source = appcast.parent / original_name
-              if source.stat().st_size != int(delta.attrib["length"]):
-                  raise SystemExit("The delta length differs from the appcast.")
-              asset_name = f"T3-Code-{version}-arm64-from-build-{previous}.delta"
-              source.rename(Path("release-assets") / asset_name)
-              delta.set("url", prefix + asset_name)
-              print(f"{asset_name}\t{signature}")
-          if deltas:
-              tree.write(appcast, encoding="utf-8", xml_declaration=True)
-          PY
-
-          while IFS=$'\t' read -r delta signature; do
-            printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - --verify "release-assets/$delta" "$signature"
-          done < mac-bases/deltas.tsv
-          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - mac-feed/appcast.xml
-          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$sign_update" --ed-key-file - --verify mac-feed/appcast.xml
-
-      - name: Publish the Mac release and advance the update feed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="mac-v$BUILD_VERSION"
-          shopt -s nullglob
-          assets=(
-            "release-assets/T3-Code-$BUILD_VERSION-arm64.dmg"
-            "release-assets/T3-Code-$BUILD_VERSION-arm64.zip"
-            release-assets/T3-Code-"$BUILD_VERSION"-arm64-from-build-*.delta
-          )
-          if release="$(gh release view "$tag" --json isDraft,targetCommitish)"; then
-            if [[ "$(jq -r .isDraft <<< "$release")" == true ]]; then
-              test "$(jq -r .targetCommitish <<< "$release")" = "$SOURCE_SHA"
-              gh release upload "$tag" "${assets[@]}" --clobber
-            else
-              # A retry can advance the feed only for the exact assets already published.
-              test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$SOURCE_SHA"
-              for asset in "${assets[@]}"; do
-                digest="$(shasum -a 256 "$asset" | cut -d ' ' -f 1)"
-                published="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq ".assets[] | select(.name == \"$(basename "$asset")\") | .digest")"
-                test "$published" = "sha256:$digest"
-              done
-            fi
-          else
-            gh release create "$tag" "${assets[@]}" --target "$SOURCE_SHA" --draft --prerelease --latest=false \
-              --title "T3 Code Fork Mac $BUILD_VERSION" --notes "Mac Nightly with Sparkle updates, built from $SOURCE_SHA."
-          fi
-          gh release edit "$tag" --draft=false
-
-          branch=mac-update-feed
-          if ! gh api "repos/$GH_REPO/git/ref/heads/$branch" --silent; then
-            gh api "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$branch" -f "sha=$SOURCE_SHA" --silent
-          fi
-          feed="repos/$GH_REPO/contents/appcast.xml"
-          update=(-f "branch=$branch" -f "message=Publish Mac Nightly $BUILD_VERSION")
-          if previous="$(gh api "$feed?ref=$branch")"; then
-            previous_version="$(jq -r .content <<< "$previous" | base64 -D | xmllint --xpath 'string((//*[local-name()="version"])[1])' -)"
-            [[ "$previous_version" =~ ^[1-9][0-9]*$ ]]
-            if (( previous_version >= GITHUB_RUN_NUMBER )); then
-              echo 'The Mac feed already serves this build or a newer one.'
-              exit 0
-            fi
-            update+=(-f "sha=$(jq -r .sha <<< "$previous")")
-          fi
-          gh api --method PUT "$feed" "${update[@]}" -f "content=$(base64 < mac-feed/appcast.xml | tr -d '\n')" --silent

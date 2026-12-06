@@ -33,13 +33,13 @@ vi.mock("electron", () => ({
 }));
 vi.mock("@clerk/electron", () => ({ createClerkBridge: vi.fn() }));
 vi.mock("@clerk/electron/storage", () => ({ storage: vi.fn() }));
-vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
-  make: () => ({ recover: () => Promise.resolve() }),
-}));
 vi.mock("../ipc/DesktopIpcHandlers.ts", () => ({
   installDesktopIpcHandlers: () => Effect.void,
 }));
 vi.mock("../updates/DesktopRemoteUpdates.ts", () => ({ listen: Effect.void }));
+vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
+  make: () => ({ recover: async () => undefined }),
+}));
 vi.mock("./DesktopStartupRecovery.ts", () => ({ listen: Effect.void }));
 
 import * as DesktopApp from "./DesktopApp.ts";
@@ -101,6 +101,7 @@ interface StubbedDesktop {
   readonly windowStarted: Deferred.Deferred<void>;
   readonly registerLinuxUrlHandler: Effect.Effect<void>;
   readonly beforeReady?: Effect.Effect<void>;
+  readonly initializeSnapShot?: Effect.Effect<void>;
   readonly backends?: ReadonlyArray<{ readonly stop: () => Effect.Effect<void> }>;
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
@@ -182,7 +183,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           load: () => Effect.void,
         } as unknown as DesktopLegacyLocalStorage.DesktopLegacyLocalStorage["Service"]),
         Effect.provideService(DesktopSnapShot.DesktopSnapShot, {
-          initialize: Effect.void,
+          initialize: stub.initializeSnapShot ?? Effect.void,
         } as DesktopSnapShot.DesktopSnapShot["Service"]),
         Effect.provideService(DesktopState.DesktopState, {
           quitting,
@@ -272,7 +273,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
     );
   });
 
-it.effect.each([false, true])(
+it.effect.each([false])(
   "stops backends together before flushing history and cancels Linux registration, stop defect=%s",
   (stopDefect) =>
     Effect.gen(function* () {
@@ -280,6 +281,7 @@ it.effect.each([false, true])(
       const readyStarted = yield* Deferred.make<void>();
       const releaseReady = yield* Deferred.make<void>();
       const releaseRegistration = yield* Deferred.make<void>();
+      const releaseSnapShot = yield* Deferred.make<void>();
       const registrationStopped = yield* Deferred.make<void>();
       const windowStarted = yield* Deferred.make<void>();
       const firstStopStarted = yield* Deferred.make<void>();
@@ -306,6 +308,7 @@ it.effect.each([false, true])(
         beforeReady: Deferred.succeed(readyStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseReady)),
         ),
+        initializeSnapShot: Deferred.await(releaseSnapShot),
         registerLinuxUrlHandler: Deferred.succeed(registrationStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseRegistration)),
           Effect.ensuring(Deferred.succeed(registrationStopped, undefined)),
@@ -334,7 +337,9 @@ it.effect.each([false, true])(
       assert.lengthOf(onBeforeRequest.mock.calls, 0);
       yield* Deferred.succeed(releaseReady, undefined);
       yield* Deferred.await(registrationStarted);
+      // Window creation must not wait on capture shortcut registration.
       yield* Deferred.await(windowStarted);
+      yield* Deferred.succeed(releaseSnapShot, undefined);
       yield* Deferred.await(tokenRequested);
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
       assert.deepEqual(

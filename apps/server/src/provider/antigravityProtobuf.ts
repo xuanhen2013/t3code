@@ -1,12 +1,17 @@
 type FieldValue = number | bigint | Uint8Array;
 export type Fields = Map<number, FieldValue[]>;
 
-export function fields(bytes: Uint8Array): Fields {
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+export function fields(bytes: Uint8Array, wanted?: ReadonlySet<number>): Fields {
   let offset = 0;
   const result: Fields = new Map();
   const varint = () => {
-    let value = 0n;
-    for (let shift = 0n; shift < 70n; shift += 7n) {
+    const first = bytes[offset++];
+    if (first === undefined) throw new Error("Invalid Antigravity protobuf varint");
+    if (first < 128) return first;
+    let value = BigInt(first & 127);
+    for (let shift = 7n; shift < 70n; shift += 7n) {
       const byte = bytes[offset++];
       if (byte === undefined || (shift === 63n && byte > 1)) {
         throw new Error("Invalid Antigravity protobuf varint");
@@ -31,15 +36,19 @@ export function fields(bytes: Uint8Array): Fields {
       const length = wire === 2 ? varint() : wire === 1 ? 8 : 4;
       if (typeof length !== "number") throw new Error("Invalid protobuf field length");
       if (length > bytes.length - offset) throw new Error("Truncated protobuf field");
+      if (wire !== 2 || (wanted !== undefined && !wanted.has(number))) {
+        offset += length;
+        continue;
+      }
       value = bytes.subarray(offset, offset + length);
       offset += length;
-      if (wire !== 2) continue;
     } else {
       throw new Error("Unsupported protobuf wire type");
     }
-    const entries = result.get(number) ?? [];
-    entries.push(value);
-    result.set(number, entries);
+    if (wanted !== undefined && !wanted.has(number)) continue;
+    const entries = result.get(number);
+    if (entries === undefined) result.set(number, [value]);
+    else entries.push(value);
   }
   return result;
 }
@@ -52,14 +61,19 @@ export const bytesAt = (value: Fields, key: number) => {
   const entry = value.get(key)?.[0];
   return entry instanceof Uint8Array ? entry : undefined;
 };
-export const nested = (value: Fields, key: number) => {
+export const nested = (value: Fields, key: number, wanted?: ReadonlySet<number>) => {
   const bytes = bytesAt(value, key);
-  return bytes === undefined ? new Map<number, FieldValue[]>() : fields(bytes);
+  return bytes === undefined ? new Map<number, FieldValue[]>() : fields(bytes, wanted);
 };
 export const textAt = (value: Fields, key: number) => {
   const bytes = bytesAt(value, key);
-  return bytes === undefined ? "" : new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+  return bytes === undefined ? "" : utf8Decoder.decode(bytes).trim();
 };
+export const timestamp = (value: Fields) => {
+  const seconds = numberAt(value, 1);
+  return seconds > 0 ? seconds * 1000 + Math.floor(numberAt(value, 2) / 1_000_000) : null;
+};
+
 export function durationFieldMs(value: Fields, key: number): number | null {
   const bytes = bytesAt(value, key);
   if (bytes === undefined) return null;
@@ -70,8 +84,3 @@ export function durationFieldMs(value: Fields, key: number): number | null {
     return null;
   }
 }
-
-export const timestamp = (value: Fields) => {
-  const seconds = numberAt(value, 1);
-  return seconds > 0 ? seconds * 1000 + Math.floor(numberAt(value, 2) / 1_000_000) : null;
-};

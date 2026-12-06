@@ -1,7 +1,9 @@
-import { afterEach, expect, it, vi } from "@effect/vitest";
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as Effect from "effect/Effect";
-// Load the runtime's module graph once outside the test timeout.
+import * as Tracer from "effect/Tracer";
+// Load the runtime's module graph once at collection, outside the per-test timeout;
+// each case re-evaluates it from that cache after vi.resetModules().
 import "./runtime";
 
 afterEach(() => {
@@ -9,30 +11,89 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([
-  { surface: "desktop", desktopBridge: { getRelayTelemetryEnabled: () => true } },
-  { surface: "browser", desktopBridge: undefined },
-])(
-  "keeps $surface traces in memory even when a Relay exporter is configured",
-  async ({ desktopBridge }) => {
+const answers = (...values: Array<boolean | null>) => {
+  let call = 0;
+  return () => values[Math.min(call++, values.length - 1)] ?? null;
+};
+
+describe("web runtime relay telemetry policy", () => {
+  it.each([
+    {
+      surface: "desktop opt-out",
+      desktopBridge: { getRelayTelemetryEnabled: () => false },
+    },
+    {
+      surface: "desktop enabled",
+      desktopBridge: { getRelayTelemetryEnabled: () => true },
+    },
+    {
+      surface: "desktop opt-out found in the login shell",
+      desktopBridge: { getRelayTelemetryEnabled: answers(null, false, true) },
+    },
+    {
+      surface: "browser before its server has answered",
+      desktopBridge: undefined,
+    },
+    {
+      surface: "browser whose server opted out",
+      desktopBridge: undefined,
+      server: false,
+    },
+    {
+      surface: "browser whose server opted in",
+      desktopBridge: undefined,
+      server: true,
+    },
+  ])("keeps $surface relay spans local", async (surface) => {
+    const { desktopBridge } = surface;
     vi.resetModules();
+    vi.stubEnv("T3CODE_TELEMETRY_ENABLED", "false");
+    vi.stubEnv("T3CODE_OTEL_SDK_DISABLED", "true");
+    vi.stubEnv("OTEL_SDK_DISABLED", "true");
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_URL", "https://telemetry.example.test/v1/traces");
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_DATASET", "relay-test");
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_TOKEN", "test-token");
-    vi.stubGlobal("window", { desktopBridge });
+    vi.stubEnv("VITE_HOSTED_APP_URL", "https://app.example.test");
+    vi.stubGlobal("window", {
+      desktopBridge,
+      location: "location" in surface ? surface.location : undefined,
+    });
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
     vi.stubGlobal("fetch", fetchFn);
-    const { runtime } = await import("./runtime");
+    // Re-import after setting runtime policy: static initialization creates the exporter layer.
+    const { runtime: freshRuntime } = await import("./runtime");
+    const { setDelegate } = await import("../observability/clientTracer");
+    if ("server" in surface) {
+      (await import("../cloud/publicConfig")).setServerRelayTelemetry(surface.server);
+    }
+    const userSpans: Array<string> = [];
 
     try {
-      const span = await runtime.runPromise(
-        Effect.currentSpan.pipe(Effect.withSpan("relay.first-operation"), withRelayClientTracing),
+      expect(
+        await freshRuntime.runPromise(
+          Effect.succeed("relay operation completed").pipe(
+            Effect.withSpan("relay.first-operation"),
+            withRelayClientTracing,
+          ),
+        ),
+      ).toBe("relay operation completed");
+
+      setDelegate(
+        Tracer.make({
+          span(options) {
+            userSpans.push(options.name);
+            return new Tracer.NativeSpan(options);
+          },
+        }),
       );
-      expect(span.name).toBe("relay.first-operation");
+      await freshRuntime.runPromise(Effect.void.pipe(Effect.withSpan("user.work")));
+      expect(userSpans).toEqual(["user.work"]);
     } finally {
-      await runtime.dispose();
+      setDelegate(null);
+      // Closing the runtime flushes the exporter without waiting for its batch timer.
+      await freshRuntime.dispose();
     }
 
     expect(fetchFn).not.toHaveBeenCalled();
-  },
-);
+  });
+});

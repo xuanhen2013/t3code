@@ -14,7 +14,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService", (it) => {
-  it.effect("discards analytics even with an enabled legacy configuration", () =>
+  it.effect("discards analytics even with enabled ingest configuration", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-analytics-disabled-" });
@@ -38,6 +38,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
               T3CODE_TELEMETRY_ENABLED: true,
+              T3CODE_TELEMETRY_KEY: "test-ingest-key",
+              T3CODE_TELEMETRY_HOST: "http://localhost",
               T3CODE_POSTHOG_KEY: "test-key",
               T3CODE_POSTHOG_HOST: "http://localhost",
             }),
@@ -69,6 +71,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
             { anonymous: true },
           ),
         );
+        yield* analytics.recordOwners([{ source: "connect", ownerId: "owner-id" }], "server");
+        yield* analytics.recordOwners([{ source: "device", ownerId: "device-id" }], "client");
         yield* analytics.flush;
       }).pipe(Effect.provide(analyticsLayer));
 
