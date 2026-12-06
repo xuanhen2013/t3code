@@ -1427,7 +1427,7 @@ describe("UsageService", () => {
   it.effect("reads Codex speed across separate and shared account homes", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;
-      const summary = yield* Effect.gen(function* () {
+      const [summary, reread] = yield* Effect.gen(function* () {
         for (const [id, output, directory] of [
           ["codex", 217, "shared-codex"],
           ["codex-personal", 223, "shared-codex"],
@@ -1460,7 +1460,9 @@ describe("UsageService", () => {
           });
         }
         const service = yield* UsageService.make;
-        return yield* service.readSummary(WINDOW);
+        const first = yield* service.readSummary(WINDOW);
+        const cached = yield* service.readSummary(WINDOW);
+        return [first, cached] as const;
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1518,6 +1520,10 @@ describe("UsageService", () => {
           { outputTokens: 300, durationMs: 3_000 },
           { outputTokens: 440, durationMs: 6_000 },
         ],
+      );
+      assert.deepStrictEqual(
+        reread.buckets.map((bucket) => bucket.throughput),
+        summary.buckets.map((bucket) => bucket.throughput),
       );
       assert.strictEqual(
         summary.sources.filter(

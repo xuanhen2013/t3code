@@ -71,8 +71,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
             { anonymous: true },
           ),
         );
-        yield* analytics.recordOwners([{ source: "connect", ownerId: "owner-id" }], "server");
-        yield* analytics.recordOwners([{ source: "device", ownerId: "device-id" }], "client");
         yield* analytics.flush;
       }).pipe(Effect.provide(analyticsLayer));
 

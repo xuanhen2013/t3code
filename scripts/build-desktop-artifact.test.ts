@@ -313,51 +313,50 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
   );
 
-  it.effect("omits update feeds for pull request preview builds", () =>
+  it.effect("configures release update feeds for signed Mac and Windows, but not previews", () =>
     Effect.gen(function* () {
-      const preview = yield* createBuildConfig(
-        "mac",
-        "dmg",
-        "0.0.33-pr.8182.1",
-        false,
-        false,
-        undefined,
-        undefined,
-      );
-      const release = yield* createBuildConfig(
-        "mac",
-        "dmg",
-        "0.0.33",
-        false,
-        false,
-        undefined,
-        undefined,
-      );
+      const config = (platform: "mac" | "win", version: string, signed: boolean) =>
+        createBuildConfig(
+          platform,
+          platform === "mac" ? "dmg" : "nsis",
+          version,
+          signed,
+          false,
+          undefined,
+          undefined,
+        );
+      const releaseVersion = "0.0.38-nightly.20261026.3740";
+      const unsignedMac = yield* config("mac", releaseVersion, false);
+      const signedMac = yield* config("mac", releaseVersion, true);
+      const windows = yield* config("win", releaseVersion, false);
+      const preview = yield* config("mac", "0.0.33-pr.8182.1", true);
+      const previewChannel = yield* config("mac", "0.0.41-preview.20260912.1589", true);
+      const windowsPreview = yield* config("win", "0.0.33-pr.8182.1", false);
 
-      const previewChannel = yield* createBuildConfig(
-        "mac",
-        "dmg",
-        "0.0.41-preview.20260912.1589",
-        false,
-        false,
-        undefined,
-        undefined,
-      );
-
-      assert.isNull(preview.publish);
-      assert.isNull(previewChannel.publish);
-      assert.deepStrictEqual(release.publish, [
+      const forkFeed = [
         {
           provider: "github",
-          owner: "pingdotgg",
+          owner: "xuanhen2013",
           repo: "t3code",
-          releaseType: "release",
+          releaseType: "prerelease",
+          channel: "nightly",
         },
-      ]);
+      ];
+      assert.isNull(unsignedMac.publish);
+      assert.deepStrictEqual(signedMac.publish, forkFeed);
+      assert.deepStrictEqual(windows.publish, forkFeed);
+      assert.isNull(preview.publish);
+      assert.isNull(previewChannel.publish);
+      assert.isNull(windowsPreview.publish);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ConfigProvider.fromEnv({
+            env: {
+              GITHUB_REPOSITORY: "pingdotgg/t3code",
+              T3CODE_DESKTOP_UPDATE_REPOSITORY: "xuanhen2013/t3code",
+            },
+          }),
         ),
       ),
     ),
