@@ -4,8 +4,6 @@ This build disables product usage uploads, built-in Relay connection trace expor
 crash and startup reporting. Environment variables that enable T3 telemetry do not enable those
 uploads in this build.
 
-The server sends usage events to `ingest.t3.codes` under a hashed random install ID (plus a hashed T3 Connect account ID when signed in, and random client device IDs). Events contain provider, catalog model name (non-catalog models report as custom), reasoning effort, permission mode, turn/request outcome, duration, release channel, and token counts.
-
 Feedback prepared with **Agent feedback** or `t3 feedback` stays on your machine because this
 build disables the upload used by that feature. Use `t3 feedback list` to inspect saved reports.
 
@@ -16,6 +14,8 @@ names, activity status, and environment and thread identifiers to the T3 Connect
 [mobile notifications and live activities](./mobile-notifications.md). Publish agent activity controls these updates.
 
 ## Export diagnostics to your own OpenTelemetry receiver
+
+The desktop and web clients send diagnostic spans to their connected T3 server, which records them locally and forwards them when an OTLP trace receiver is configured.
 
 Open **Settings → Maintenance → Diagnostics** (per environment) and enter OTLP HTTP endpoints (e.g. `http://localhost:4318/v1/traces`), save, and restart the server. Use **Test** to verify connectivity.
 

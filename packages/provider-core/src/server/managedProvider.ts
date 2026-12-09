@@ -433,14 +433,19 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           return [null, state] as const;
         }
         const complete = update.complete && update.windows.length > 0;
-        const usageLimits = complete
-          ? makeUsageLimits(update)
-          : applyUsageLimitsUpdate({
-              previous: state.snapshot.usageLimits,
-              update,
-              checkedAt: update.checkedAt,
-              acceptStreamedUsageLimits: input.acceptStreamedUsageLimits === true,
-            });
+        const previous = state.snapshot.usageLimits;
+        const usageLimits = update.needsUsageAccess
+          ? previous?.needsUsageAccess
+            ? previous
+            : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
+          : complete
+            ? makeUsageLimits(update)
+            : applyUsageLimitsUpdate({
+                previous,
+                update,
+                checkedAt: update.checkedAt,
+                acceptStreamedUsageLimits: input.acceptStreamedUsageLimits === true,
+              });
         const label = update.windows.length > 0 ? update.authLabel : undefined;
         const relabel =
           (label !== undefined || (complete && state.usageAuthLabel !== undefined)) &&
@@ -758,7 +763,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       .resolveMaintenance({ fresh: true })
       .pipe(Effect.andThen(refreshSnapshot), Effect.tapError(Effect.logError), Effect.orDie),
     applyUsageLimits,
-    refreshUsage: refreshUsage(),
+    refreshUsage: () => refreshUsage(),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

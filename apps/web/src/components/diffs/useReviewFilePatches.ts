@@ -41,6 +41,7 @@ export interface CheckpointFilePatchSource {
 }
 
 export function useReviewFilePatches({
+  enabled = true,
   environmentId,
   cwd,
   source,
@@ -51,6 +52,7 @@ export function useReviewFilePatches({
   preview,
   checkpoint,
 }: {
+  enabled?: boolean;
   environmentId: EnvironmentId | undefined;
   cwd: string | undefined;
   source: ReviewDiffPreviewSource | null;
@@ -83,22 +85,42 @@ export function useReviewFilePatches({
   if (requested.scope !== scope || paths.length !== previousPaths.length) {
     setRequested({ scope, paths });
   }
-  const queries = reviewFileQueries({
-    environmentId,
-    cwd,
-    source,
-    baseRef,
-    ignoreWhitespace,
-    previewInput,
-    scope,
-    files,
-    paths,
-    checkpoint,
-  });
+  const queries = enabled
+    ? reviewFileQueries({
+        environmentId,
+        cwd,
+        source,
+        baseRef,
+        ignoreWhitespace,
+        previewInput,
+        scope,
+        files,
+        paths,
+        checkpoint,
+      })
+    : [];
   const queriedPatchesAtom = reviewPatchesAtom(
     JSON.stringify([theme, queries.map(({ index, request }) => [index, request])]),
   );
-  const patches = useAtomValue(queriedPatchesAtom);
+  const livePatches = useAtomValue(queriedPatchesAtom);
+  const [retainedPatches, setRetainedPatches] = useState<{
+    readonly scope: string;
+    readonly patches: typeof livePatches;
+  } | null>(null);
+  const hasPatchSource = source !== null || checkpoint != null;
+  if (
+    enabled &&
+    hasPatchSource &&
+    (retainedPatches?.scope !== scope || retainedPatches.patches !== livePatches)
+  ) {
+    setRetainedPatches({ scope, patches: livePatches });
+  } else if (retainedPatches !== null && (!hasPatchSource || retainedPatches.scope !== scope)) {
+    setRetainedPatches(null);
+  }
+  const patches =
+    !enabled && hasPatchSource && retainedPatches?.scope === scope
+      ? retainedPatches.patches
+      : livePatches;
   const retry = useStableCallback((path: string) => {
     const request = queries.find(({ index }) => files[index]?.path === path)?.request;
     if (request?.kind === "checkpoint") {
@@ -185,7 +207,9 @@ export function useReviewFilePatches({
   );
   return {
     fileStates,
-    isPending: [...patches.values()].some((patch) => patch._tag === "Initial" || patch.waiting),
+    isPending:
+      enabled &&
+      [...livePatches.values()].some((patch) => patch._tag === "Initial" || patch.waiting),
     retry,
     requestFile,
     renderableFiles,

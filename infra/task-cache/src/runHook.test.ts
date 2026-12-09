@@ -102,7 +102,29 @@ it("rejects invalid setup credentials before installing anything and never print
 
 it("installs without masking .profile and configures CI through bash", async () => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "task-cache-login-"));
-  const server = NodeHttp.createServer((_request, response) => response.writeHead(204).end());
+  const token = "test-credential-for-isolated-http-server";
+  const requests: Array<{
+    method: string | undefined;
+    url: string | undefined;
+    authorization: string | undefined;
+    body: string;
+  }> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      requests.push({
+        method: request.method,
+        url: request.url,
+        authorization: request.headers.authorization,
+        body,
+      });
+      response.writeHead(400, { "Content-Type": "text/plain" }).end("Invalid request");
+    });
+  });
   const run = (args: string[], env: NodeJS.ProcessEnv) =>
     new Promise<string>((resolve, reject) => {
       const child = NodeChildProcess.spawn(args[0]!, args.slice(1), {
@@ -138,9 +160,17 @@ it("installs without masking .profile and configures CI through bash", async () 
       {
         T3_CACHE_SETUP_URL: `http://127.0.0.1:${address.port}/projects/test`,
         T3_CACHE_SETUP_NAME: "maria",
-        T3_CACHE_SETUP_TOKEN: "test-credential-for-isolated-http-server",
+        T3_CACHE_SETUP_TOKEN: token,
       },
     );
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        url: "/projects/test/store",
+        authorization: `Basic ${btoa(`maria:${token}`)}`,
+        body: "",
+      },
+    ]);
     expect(await NodeFSP.readdir(home)).not.toContain(".bash_profile");
     expect(await NodeFSP.readFile(NodePath.join(home, ".profile"), "utf8")).toContain(
       "EXISTING_PROFILE=preserved",
