@@ -932,6 +932,71 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("reads Pi throughput from projected history without losing untimed usage", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      const dir = NodePath.join(home, "pi", "sessions", "project");
+      const examples = [
+        { model: "timed", output: 300, durationMs: 4_500 },
+        { model: "missing", output: 300 },
+        { model: "invalid-type", output: 300, durationMs: "4500" },
+        { model: "zero", output: 300, durationMs: 0 },
+        { model: "too-few-tokens", output: 199, durationMs: 4_500 },
+      ];
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(dir, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(dir, "session.jsonl"),
+          [
+            { type: "session", id: "throughput" },
+            ...examples.map(({ model, output, ...duration }) => ({
+              type: "message",
+              id: model,
+              timestamp: "2026-08-01T10:00:00Z",
+              message: {
+                role: "assistant",
+                provider: "anthropic",
+                model,
+                ...duration,
+                usage: { input: 10, output },
+              },
+            })),
+          ]
+            .map((entry) => encodeUnknownJsonString(entry))
+            .join("\n") + "\n",
+        );
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const summary = yield* service.readSummary(WINDOW);
+        const pi = summary.buckets.filter((bucket) => bucket.provider === "pi");
+        assert.strictEqual(pi.length, examples.length);
+        for (const example of examples) {
+          const bucket = pi.find((item) => item.model === `anthropic/${example.model}`);
+          assert.strictEqual(bucket?.totals.uncachedInputTokens, 10);
+          assert.strictEqual(bucket?.totals.outputTokens, example.output);
+          assert.deepStrictEqual(
+            bucket?.throughput,
+            example.model === "timed" ? { outputTokens: 300, durationMs: 4_500 } : undefined,
+          );
+        }
+        yield* service.awaitPersisted;
+        const restarted = yield* UsageService.make;
+        assert.deepStrictEqual((yield* restarted.readSummary(WINDOW)).buckets, summary.buckets);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "usage-pi-throughput",
+            home,
+            settings: withDefaultInstances(settings, "pi"),
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect(
     "reads Muse inference history once, persists appended usage, and reprices unknown models",
     () =>
@@ -2620,7 +2685,7 @@ describe("UsageService", () => {
             60 + 20 * (version === 4 ? 1 : 2),
           );
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v19.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v20.json");
           assert.deepStrictEqual(
             (yield* Effect.promise(() => NodeFSP.readdir(stateDir)))
               .filter((name) => name.startsWith("usage-scan-cache"))
@@ -2647,6 +2712,101 @@ describe("UsageService", () => {
           ),
         );
       }),
+  );
+
+  it.effect("upgrades v19 Pi history by rereading live files and keeping deleted usage", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-08-02T12:00:00Z"));
+      const { home, settings } = yield* setup;
+      const dir = NodePath.join(home, "pi", "sessions", "project");
+      const live = NodePath.join(dir, "live.jsonl");
+      const deleted = NodePath.join(dir, "deleted.jsonl");
+      const transcript = (model: string, output: number, durationMs: number) =>
+        [
+          { type: "session", id: model },
+          {
+            type: "message",
+            id: model,
+            timestamp: "2026-08-01T10:00:00Z",
+            message: {
+              role: "assistant",
+              provider: "anthropic",
+              model,
+              durationMs,
+              usage: { input: 10, output, cost: { total: 0.02 } },
+            },
+          },
+        ]
+          .map((entry) => encodeUnknownJsonString(entry))
+          .join("\n") + "\n";
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(dir, { recursive: true });
+        await NodeFSP.writeFile(live, transcript("live", 300, 4_500));
+        await NodeFSP.writeFile(deleted, transcript("deleted", 250, 4_000));
+      });
+
+      yield* Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const cachePath = NodePath.join(stateDir, SCAN_CACHE_FILE_NAME);
+        const legacyPath = NodePath.join(stateDir, "usage-scan-cache-v19.json");
+        const first = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* first.readSummary(WINDOW)), 550);
+        yield* first.awaitPersisted;
+
+        yield* Effect.promise(async () => {
+          const document = decodeUnknownJsonString(await NodeFSP.readFile(cachePath, "utf8")) as {
+            files: Record<string, { p: string; r: unknown[][]; t: unknown[][] }>;
+          };
+          for (const file of Object.values(document.files)) {
+            if (file.p === "pi") {
+              file.r = file.r.map((row) => row.slice(0, 15));
+              file.t = file.t.map((row) => row.slice(0, 15));
+            }
+          }
+          await NodeFSP.writeFile(
+            legacyPath,
+            encodeUnknownJsonString({ ...document, version: 19 }),
+          );
+          await NodeFSP.rm(cachePath);
+          await NodeFSP.rm(deleted);
+        });
+
+        const upgraded = yield* UsageService.make;
+        const summary = yield* upgraded.readSummary(WINDOW);
+        const pi = summary.buckets.filter((bucket) => bucket.provider === "pi");
+        const liveBucket = pi.find((bucket) => bucket.model === "anthropic/live");
+        const deletedBucket = pi.find((bucket) => bucket.model === "anthropic/deleted");
+        assert.strictEqual(pi.length, 2);
+        assert.strictEqual(liveBucket?.totals.outputTokens, 300);
+        assert.strictEqual(liveBucket?.records, 1);
+        assert.deepStrictEqual(liveBucket?.throughput, { outputTokens: 300, durationMs: 4_500 });
+        assert.strictEqual(deletedBucket?.totals.uncachedInputTokens, 10);
+        assert.strictEqual(deletedBucket?.totals.outputTokens, 250);
+        assert.strictEqual(deletedBucket?.costUsd, 0.02);
+        assert.strictEqual(deletedBucket?.records, 1);
+        assert.isUndefined(deletedBucket?.throughput);
+        yield* upgraded.awaitPersisted;
+        assert.isFalse(
+          yield* Effect.promise(() =>
+            NodeFSP.stat(legacyPath).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        );
+        const restarted = yield* UsageService.make;
+        assert.deepStrictEqual((yield* restarted.readSummary(WINDOW)).buckets, summary.buckets);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "usage-pi-v19-upgrade",
+            home,
+            settings: withDefaultInstances(settings, "pi"),
+          }),
+        ),
+      );
+    }),
   );
 
   it.effect("preserves saved tokens, costs and sessions after transcript cleanup and restart", () =>

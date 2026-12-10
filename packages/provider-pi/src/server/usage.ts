@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
+  estimateUsageThroughput,
   parseTimestampMs,
   tokenCount,
   totalTokens,
@@ -37,6 +38,7 @@ const Entry = Schema.Union([
         ...Model,
         role: Schema.Literal("assistant"),
         responseModel: Schema.optional(Schema.NonEmptyString),
+        durationMs: Schema.optional(Schema.Unknown),
         usage: Usage,
       }),
       Schema.Struct({ role: Schema.Literal("toolResult"), usage: Usage }),
@@ -72,6 +74,9 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
       : undefined;
   const model = "provider" in source ? `${source.provider}/${rateModel}` : "Tools/summaries";
   const outputTokens = tokenCount(usage.output);
+  const durationMs = "durationMs" in source ? source.durationMs : undefined;
+  const throughput =
+    typeof durationMs === "number" ? estimateUsageThroughput(outputTokens, durationMs) : undefined;
   const totals = {
     // Pi's input/cache counters are already disjoint.
     uncachedInputTokens: tokenCount(usage.input),
@@ -95,6 +100,7 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
       totals,
       reportedCostUsd,
       speed: "standard",
+      ...(throughput === undefined ? {} : { throughput }),
       // Forks preserve IDs/timestamps; short random IDs need timestamp/model to avoid cross-session collisions.
       dedupeKey: JSON.stringify(["pi", entry.id, entry.timestamp, model]),
     },
@@ -109,7 +115,14 @@ export const piUsageFormat: TranscriptUsageFormat<typeof PiScanState.Type> = {
     provider: true,
     model: true,
     usage: true,
-    message: { role: true, provider: true, model: true, responseModel: true, usage: true },
+    message: {
+      role: true,
+      provider: true,
+      model: true,
+      responseModel: true,
+      durationMs: true,
+      usage: true,
+    },
   },
   usageMarkers: ['"usage"', '"session"'],
   parseLine: (line, state) => {

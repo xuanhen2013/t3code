@@ -260,17 +260,57 @@ describe("scan cache round trip", () => {
         size: -1,
         position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
       });
-      expect(restored.get("/gone-pi.jsonl")).toEqual(
-        version >= 6
-          ? original.get("/gone-pi.jsonl")
-          : {
-              ...original.get("/gone-pi.jsonl"),
-              size: -1,
-              position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-            },
-      );
+      expect(restored.get("/gone-pi.jsonl")).toEqual({
+        ...original.get("/gone-pi.jsonl"),
+        size: -1,
+        position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+      });
     },
   );
+
+  it("re-parses only Pi entries from v19 while retaining saved records", () => {
+    const pi: CachedFile = {
+      size: 256,
+      mtimeMs: 100,
+      provider: "pi",
+      records: [record({ provider: "pi", model: "anthropic/model", dedupeKey: "pi-message" })],
+      tailRecords: [record({ provider: "pi", model: "anthropic/model", dedupeKey: "pi-tail" })],
+      malformedRecords: [1],
+      position: position({ state: { sessionId: "session-a" } }),
+    };
+    const codex: CachedFile = {
+      size: 256,
+      mtimeMs: 100,
+      provider: "codex",
+      records: [
+        record({
+          provider: "codex",
+          model: "gpt-6-astra",
+          dedupeKey: null,
+          throughput: { outputTokens: 300, durationMs: 4_500 },
+        }),
+      ],
+      tailRecords: [],
+      malformedRecords: [],
+      position: position({ state: initialCodexScanState() }),
+    };
+    const original = cacheWith([["/claude.jsonl", 100, [record()]]]);
+    original.set("/pi.jsonl", pi);
+    original.set("/codex.jsonl", codex);
+    const v19 = { ...parse(makeScanCacheWriter()(original, {})), version: 19 };
+
+    const restored = decodeScanCache(v19, TEST_FORMAT_MAP);
+    expect(restored.get("/pi.jsonl")).toEqual({
+      ...pi,
+      size: -1,
+      position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+    });
+    expect(restored.get("/claude.jsonl")).toEqual(original.get("/claude.jsonl"));
+    expect(restored.get("/codex.jsonl")).toEqual(codex);
+    expect(decodeScanCache(parse(makeScanCacheWriter()(restored, {})), TEST_FORMAT_MAP)).toEqual(
+      restored,
+    );
+  });
 
   it("re-parses v14 Codex entries for request timing and retains history", () => {
     const codex = (malformedRecords: readonly number[]): CachedFile => ({
