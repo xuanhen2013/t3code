@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read the native SQLite conversation log.
+// oxlint-disable effecttsgo/node-builtin-import -- Read the native SQLite conversation log.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
