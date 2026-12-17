@@ -12,6 +12,11 @@ on:
         type: choice
         options: [all, mac]
         default: all
+      mac_runner:
+        description: GitHub-hosted Mac to build the ARM64 installer
+        type: choice
+        options: [macos-26, macos-15, macos-26-intel]
+        default: macos-26
 
 concurrency:
   group: fork-nightly-desktop-release
@@ -58,6 +63,7 @@ jobs:
         env:
           BUILD_VERSION: ${{ inputs.version }}
           PLATFORMS: ${{ inputs.platforms }}
+          MAC_RUNNER: ${{ inputs.mac_runner }}
         run: |
           if [[ ! "$BUILD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]; then
             echo 'Expected a Nightly version in the form 0.1.12-nightly.YYYYMMDD.NNNN.' >&2
@@ -80,8 +86,13 @@ jobs:
             if (!value || /[\r\n]/.test(value)) throw new Error(`Missing or invalid ${key} in .env.example`);
             appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
           }
+          // Keep signing credentials on known hosted runners, including for API dispatches.
+          const macRunner = process.env.MAC_RUNNER || "macos-26";
+          if (!["macos-26", "macos-15", "macos-26-intel"].includes(macRunner)) {
+            throw new Error("Unsupported Mac runner");
+          }
           const include = [{
-            label: "macOS ARM64", runner: "macos-26", platform: "mac", arch: "arm64",
+            label: "macOS ARM64", runner: macRunner, platform: "mac", arch: "arm64",
             "rust-target": "aarch64-apple-darwin", target: "dmg", extension: "dmg",
           }];
           if (process.env.PLATFORMS !== "mac") {
@@ -289,6 +300,10 @@ jobs:
           trap 'rm -rf "$verify_dir"' EXIT
           ditto -x -k "$archive" "$verify_dir"
           app="$verify_dir/T3 Code (Nightly).app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "$TARGET_ARCH"
+          lipo "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" -verify_arch "$TARGET_ARCH"
+          lipo "$app/Contents/Resources/resource-monitor/t3-resource-monitor" -verify_arch "$TARGET_ARCH"
           fingerprint="$(printf '%s' "$CERTIFICATE_SHA1" | tr 'A-F' 'a-f')"
           requirement="identifier \"com.t3tools.t3code\" and certificate leaf = H\"$fingerprint\""
           codesign --verify --deep --strict -R="$requirement" "$app"
