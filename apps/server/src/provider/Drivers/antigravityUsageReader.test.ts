@@ -210,6 +210,15 @@ describe("readAntigravityUsage", () => {
               ]),
             ),
           ]);
+          yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+            4,
+            new Uint8Array(
+              protoBytes(1, [
+                ...protoText(19, "gemini-4-neon-h"),
+                ...protoBytes(4, [...protoNumber(2, 20), ...protoText(11, "response-h")]),
+              ]),
+            ),
+          ]);
         }),
       );
       const result = yield* readAntigravityUsage(dir, 0);
@@ -221,9 +230,10 @@ describe("readAntigravityUsage", () => {
           ["gemini-3.8-flash-medium", "gemini-3.8-flash"],
           ["gemini-3.5-flash-high", "gemini-3.5-flash"],
           ["gemini-3.8-flash-high", "gemini-3.8-flash"],
+          ["gemini-4-neon-h", "gemini-4-neon"],
         ],
       );
-      assert.deepStrictEqual(records(result).at(-1)?.throughput, {
+      assert.deepStrictEqual(records(result)[3]?.throughput, {
         outputTokens: 300,
         durationMs: 6_000,
       });
@@ -231,13 +241,14 @@ describe("readAntigravityUsage", () => {
         "gemini-3.7-flash": { input_cost_per_token: 0.75e-6, output_cost_per_token: 3.75e-6 },
         "gemini-3.8-flash": { input_cost_per_token: 0.75e-6, output_cost_per_token: 3.75e-6 },
         "gemini-3.5-flash": { input_cost_per_token: 0.5e-6, output_cost_per_token: 3e-6 },
+        "gemini-4-neon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
       });
       const priced = records(result).map((record) => priceUsage(table, record));
       assert.deepStrictEqual(
         priced.map(({ costSource }) => costSource),
-        Array(4).fill("modelPriced"),
+        Array(5).fill("modelPriced"),
       );
-      for (const [index, expected] of [7.5e-6, 8.25e-6, 6e-6, 1_200e-6].entries()) {
+      for (const [index, expected] of [7.5e-6, 8.25e-6, 6e-6, 1_200e-6, 40e-6].entries()) {
         assert.closeTo(priced[index]!.costUsd, expected, 1e-12);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -286,7 +297,12 @@ describe("readAntigravityUsage", () => {
         const dir = yield* fs.realPath(yield* tempDir);
         const stamp1 = [...protoNumber(1, 1780000000), ...protoNumber(2, 0)];
         const stamp2 = [...protoNumber(1, 1780500000), ...protoNumber(2, 0)];
-        const usage1 = [...protoNumber(1, 1026), ...protoNumber(2, 50), ...protoText(11, "r-1")];
+        const usage1 = [
+          ...protoNumber(1, 1026),
+          ...protoNumber(2, 50),
+          ...protoNumber(3, 300),
+          ...protoText(11, "r-1"),
+        ];
         const usage2 = [...protoNumber(1, 1026), ...protoNumber(2, 80), ...protoText(11, "r-2")];
         yield* seedDatabase(path.join(dir, "cached-session.db"), (db) =>
           Effect.gen(function* () {
@@ -298,6 +314,8 @@ describe("readAntigravityUsage", () => {
                   ...protoBytes(4, usage1),
                   ...protoText(19, "Claude Opus 4.6"),
                   ...protoBytes(9, protoBytes(4, stamp1)),
+                  ...protoBytes(11, protoNumber(1, 2)),
+                  ...protoBytes(12, protoNumber(1, 4)),
                 ]),
               ),
             ]);
@@ -351,15 +369,37 @@ describe("readAntigravityUsage", () => {
         );
         assert.strictEqual(diskShared?.sessionId, "nested");
         assert.strictEqual(diskShared?.model, "claude-opus-4-6");
+        const expectedThroughput = { outputTokens: 300, durationMs: 6_000 };
+        assert.deepStrictEqual(
+          records(first).find((record) => record.dedupeKey === "antigravity:11:r-1")?.throughput,
+          expectedThroughput,
+        );
 
         const encodedPayload = JSON.parse(encodeAntigravityUsageCache(firstCache)) as {
+          readonly version: number;
           readonly databases: Record<string, { readonly c?: unknown[][] }>;
         };
+        assert.strictEqual(encodedPayload.version, 3);
+        const cachedRows = encodedPayload.databases[path.join(dir, "cached-session.db")]?.c;
+        assert.strictEqual(cachedRows?.find((row) => row[8] === "antigravity:11:r-1")?.[13], 6_000);
+        assert.isNull(cachedRows?.find((row) => row[8] === "antigravity:11:r-2")?.[13]);
         const reloadedCache = makeAntigravityUsageCache();
         const decoded = decodeAntigravityUsageCache(encodedPayload);
+        assert.deepStrictEqual(
+          decoded
+            .get(path.join(dir, "cached-session.db"))
+            ?.data?.candidates.find(({ record }) => record.dedupeKey === "antigravity:11:r-1")
+            ?.record.throughput,
+          expectedThroughput,
+        );
         for (const [canonical, entry] of decoded) reloadedCache.databases.set(canonical, entry);
 
         const fromMemoryFull = yield* readAntigravityUsageFromCache([dir], 0, reloadedCache);
+        assert.deepStrictEqual(
+          records(fromMemoryFull).find((record) => record.dedupeKey === "antigravity:11:r-1")
+            ?.throughput,
+          expectedThroughput,
+        );
         const cachedShared = records(fromMemoryFull).find(
           (record) => record.dedupeKey === "antigravity:11:r-shared",
         );
@@ -426,5 +466,29 @@ describe("readAntigravityUsage", () => {
         assert.include(afterCorrupt.errors, path.join(dir, "cached-session.db"));
         assert.isFalse(reloadedCache.databases.has(path.join(dir, "cached-session.db")));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("an empty WAL left by the reader's own read-only open keeps the cache valid", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      const file = path.join(dir, "wal-session.db");
+      yield* seedDatabase(file, (db) =>
+        Effect.gen(function* () {
+          yield* db.exec("PRAGMA journal_mode=WAL");
+          yield* createTables(db);
+        }),
+      );
+      assert.isFalse(yield* fs.exists(`${file}-wal`));
+
+      const cache = makeAntigravityUsageCache();
+      yield* readAntigravityUsage(dir, 0, cache);
+      assert.strictEqual((yield* fs.stat(`${file}-wal`)).size, 0n);
+
+      cache.dirty = false;
+      yield* readAntigravityUsage(dir, 0, cache);
+      assert.isFalse(cache.dirty);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -97,12 +97,16 @@ const MODEL_IDS: Record<number, string> = {
   1681: "gemini-pro-orchestrator-argon",
 };
 
-// Effort and routing variants share the base model's price.
+// Effort and routing variants share the base model's price. `-h` is
+// Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
 export const antigravityRateModel = (model: string) => {
-  const base = model.replace(
-    /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,
-    "",
-  );
+  const base =
+    model.startsWith("gemini-") && model.endsWith("-h")
+      ? model.slice(0, -2)
+      : model.replace(
+          /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,
+          "",
+        );
   return /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
     ? "gemini-3.5-flash"
     : model === "gemini-3.7-flash-safety-le"
@@ -466,7 +470,7 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 1 as const;
+const ANTIGRAVITY_CACHE_VERSION = 3 as const;
 
 type SerializedCandidate = readonly [
   timestampMs: number,
@@ -482,6 +486,7 @@ type SerializedCandidate = readonly [
   modelQuality: number,
   timestampQuality: number,
   keys: readonly string[],
+  durationMs: number | null,
 ];
 
 interface SerializedDatabaseEntry {
@@ -530,6 +535,7 @@ export function encodeAntigravityUsageCache(cache: AntigravityUsageCache): strin
         candidate.modelQuality,
         candidate.timestampQuality,
         candidate.keys,
+        candidate.record.throughput?.durationMs ?? null,
       ]),
     };
   }
@@ -586,7 +592,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
     if (!valid) continue;
     const candidates: UsageCandidate[] = [];
     for (const row of entry.c) {
-      if (!Array.isArray(row) || row.length !== 13) {
+      if (!Array.isArray(row) || row.length !== 14) {
         valid = false;
         break;
       }
@@ -604,6 +610,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         modelQuality,
         timestampQuality,
         keys,
+        durationMs,
       ] = row as readonly unknown[];
       const model = stringAt(modelIndex);
       const sessionId = stringAt(sessionIndex);
@@ -622,9 +629,16 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         !isNonNegativeInt(modelId) ||
         !isNonNegativeInt(modelQuality) ||
         !isNonNegativeInt(timestampQuality) ||
+        (durationMs !== null && !isFiniteNumber(durationMs)) ||
         !Array.isArray(keys) ||
         !keys.every((key): key is string => typeof key === "string")
       ) {
+        valid = false;
+        break;
+      }
+      const throughput =
+        durationMs === null ? undefined : estimateUsageThroughput(outputTokens, durationMs);
+      if (durationMs !== null && throughput === undefined) {
         valid = false;
         break;
       }
@@ -643,6 +657,7 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
           },
           reportedCostUsd: null,
           speed: "standard",
+          ...(throughput === undefined ? {} : { throughput }),
           dedupeKey,
         },
         modelId,
@@ -803,7 +818,8 @@ async function statDatabases(discovered: readonly DiscoveredDb[]): Promise<reado
         let walPart = "-";
         try {
           const wal = await statFile(`${item.path}-wal`);
-          walPart = `${wal.size}:${wal.mtimeMs}:${wal.ctimeMs}`;
+          // Our own read-only open creates an empty WAL; it holds no commits, so match a missing one.
+          if (wal.size > 0) walPart = `${wal.size}:${wal.mtimeMs}:${wal.ctimeMs}`;
         } catch {}
         results[index] = {
           ...item,
