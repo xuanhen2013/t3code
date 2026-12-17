@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
 import { makeManagedServerProvider } from "./managedProvider.ts";
+import { usageProbeTime } from "./usageLimits.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -986,7 +987,9 @@ describe("makeManagedServerProvider", () => {
           windows: [{ ...weekly }],
         });
         assert.strictEqual(yield* provider.getSnapshot, partial);
-        assert.deepStrictEqual((yield* provider.refresh).usageLimits, failedLimits);
+        const afterFailedRefresh = yield* provider.refresh;
+        assert.deepStrictEqual(afterFailedRefresh.usageLimits, partial.usageLimits);
+        assert.strictEqual(usageProbeTime(afterFailedRefresh), failedLimits.checkedAt);
 
         const completeLimits = {
           checkedAt: "2026-04-10T00:00:04.000Z",
