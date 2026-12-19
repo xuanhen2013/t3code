@@ -473,9 +473,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                           AND busy.status = 'starting'
                       ))`
                   }
-                  AND json_extract(m.payload_json, '$.createdBy') = 'agent'
-                  AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
+                  AND (json_extract(t.payload_json, '$.lineage.workbenchWorker') IS 1 OR
+                    (json_extract(m.payload_json, '$.createdBy') = 'agent'
+                    AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                    OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)))
               )`
             : sql`1 = 1`
         }

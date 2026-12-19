@@ -95,6 +95,8 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { WorkbenchToolkit } from "./toolkits/workbench/tools.ts";
+import * as WorkbenchHandlers from "./toolkits/workbench/handlers.ts";
 import { TeamToolkit } from "./toolkits/team/tools.ts";
 import * as TeamHandlers from "./toolkits/team/handlers.ts";
 import * as TeamToolPolicy from "../team/TeamToolPolicy.ts";
@@ -1760,6 +1762,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   servedToolkitRegistration(TeamToolkit, TeamHandlers.layer),
+  servedToolkitRegistration(WorkbenchToolkit, WorkbenchHandlers.layer),
 );
 
 const enabledWhenFallbackClient = {
@@ -1969,7 +1972,11 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (target.startsWith("t3_team_") && providerSessionId === undefined) return false;
+      if (
+        (target.startsWith("t3_team_") || Object.hasOwn(WorkbenchToolkit.tools, target)) &&
+        providerSessionId === undefined
+      )
+        return false;
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }

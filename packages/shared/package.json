@@ -243,6 +243,7 @@
       "import": "./src/Struct.ts"
     },
     "./teamCapabilities": "./src/teamCapabilities.ts",
+    "./workbench": "./src/workbench.ts",
     "./teamGraph": "./src/teamGraph.ts",
     "./teamLedger": "./src/teamLedger.ts",
     "./serverSettings": {

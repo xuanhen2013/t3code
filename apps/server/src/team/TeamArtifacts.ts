@@ -160,26 +160,9 @@ const make = Effect.gen(function* () {
         if (n === 0) break;
         count += n;
       }
-      const continuation = (index: number) => ((buffer[index] ?? 0) & 0xc0) === 0x80;
-      let start = 0;
-      while (start < count && continuation(start)) start++;
-      let end = Math.min(count, limit);
-      while (end > start && end < count && continuation(end)) end--;
-      if (start > end || (!tail && end === 0 && offset < totalBytes))
-        return yield* new TeamArtifactError({ reason: "invalid_range" });
-      const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-        buffer.subarray(start, end),
-      );
-      return {
-        teamId,
-        artifactId,
-        kind,
-        text,
-        byteOffset: offset + start,
-        nextByteOffset: offset + end,
-        totalBytes,
-        eof: offset + end === totalBytes,
-      };
+      const page = utf8Page(buffer, count, limit, offset, totalBytes, tail);
+      if (!page) return yield* new TeamArtifactError({ reason: "invalid_range" });
+      return { teamId, artifactId, kind, ...page };
     },
     Effect.scoped,
     Effect.mapError(artifactError),
@@ -193,3 +176,27 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(TeamArtifacts, make);
+
+export function utf8Page(
+  buffer: Uint8Array,
+  count: number,
+  limit: number,
+  offset: number,
+  totalBytes: number,
+  tail = false,
+) {
+  const continuation = (index: number) => ((buffer[index] ?? 0) & 0xc0) === 0x80;
+  let start = 0;
+  while (start < count && continuation(start)) start++;
+  let end = Math.min(count, limit);
+  while (end > start && end < count && continuation(end)) end--;
+  if (start > end || (!tail && end === 0 && offset < totalBytes)) return null;
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(start, end));
+  return {
+    text,
+    byteOffset: offset + start,
+    nextByteOffset: offset + end,
+    totalBytes,
+    eof: offset + end === totalBytes,
+  };
+}

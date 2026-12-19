@@ -1838,6 +1838,7 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
 });
 
 it("updates the gate log when a team delta reports more output", async () => {
+  await page.viewport(1400, 900);
   const thread = threadWithHistory("team-gate-live", 1);
   let output = "Initial gate output\n";
   const initialBytes = output.length;
@@ -1868,6 +1869,9 @@ it("updates the gate log when a team delta reports more output", async () => {
     run,
     Stream.concat(Stream.fromEffect(Effect.promise(() => liveUpdate)), Stream.never),
   );
+  using _history = answerRpc(WS_METHODS.teamHistory, () =>
+    Effect.succeed({ parentThreadId: thread.id, teamId: run.teamId, attempts: [], events: [] }),
+  );
   const reads: TeamReadArtifactInput[] = [];
   using _read = answerRpc(WS_METHODS.teamReadArtifact, (input: TeamReadArtifactInput) => {
     reads.push(input);
@@ -1897,9 +1901,18 @@ it("updates the gate log when a team delta reports more output", async () => {
     router: false,
   });
 
-  await expect.element(screen.getByRole("button", { name: "Inspect" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Open Studio" })).toBeVisible();
   expect(reads).toEqual([]);
-  await screen.getByRole("button", { name: "Inspect" }).click();
+  await screen.getByRole("button", { name: "Open Studio" }).click();
+  await expect.element(screen.getByRole("region", { name: "Team Studio" })).toBeVisible();
+  await vi.waitFor(() =>
+    expect(
+      screen.container.querySelector(`#team-gate-${run.teamId}-verify .font-mono`),
+    ).not.toBeNull(),
+  );
+  screen.container
+    .querySelector<HTMLElement>(`#team-gate-${run.teamId}-verify .font-mono`)!
+    .scrollIntoView({ block: "nearest" });
   await vi.waitFor(() => expect(screen.container.textContent).toContain("Initial gate output"));
   expect(reads).toEqual([
     { teamId: run.teamId, artifactId: "gate-log", byteOffset: 0, byteLimit: 65_536 },
@@ -2017,8 +2030,13 @@ it("opens a managed worker from its node and stops its team from the side pane",
     router: false,
   });
 
-  await screen.getByRole("button", { name: "Inspect" }).click();
-  await screen.getByRole("button", { name: "Implement the feature" }).click();
+  await screen.getByRole("button", { name: "Open Studio" }).click();
+  const studio = screen.getByRole("region", { name: "Team Studio" });
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[data-team-node="build"]')).not.toBeNull(),
+  );
+  await page.elementLocator(screen.container.querySelector('[data-team-node="build"]')!).click();
+  await studio.getByRole("button", { name: "Open worker thread" }).click();
   const pane = screen.getByTestId("side-thread-pane");
   await expect.element(pane.getByText("Thread team-worker-live")).toBeVisible();
   await expect
@@ -2030,16 +2048,22 @@ it("opens a managed worker from its node and stops its team from the side pane",
   await expect
     .element(pane.getByRole("button", { name: "Back to subagents" }))
     .not.toBeInTheDocument();
-  expect(reads).toEqual([]);
-  await pane.getByRole("button", { name: "Back to Team Studio" }).click();
-  const studio = screen.getByRole("region", { name: "Team Studio" });
-  await expect.element(studio.getByText(/Started the build/)).toBeVisible();
   expect(reads).toEqual([{ threadId: thread.id, teamId: run.teamId }]);
-  await studio.getByRole("button", { name: "Dependency graph" }).click();
-  const graph = studio.getByRole("group", { name: "Dependency graph" });
+  await pane.getByRole("button", { name: "Back to Team Studio" }).click();
+  await studio.getByRole("button", { name: "Timeline", exact: true }).click();
+  await expect.element(studio.getByText(/Started the build/)).toBeVisible();
+  expect(reads).toEqual([
+    { threadId: thread.id, teamId: run.teamId },
+    { threadId: thread.id, teamId: run.teamId },
+  ]);
+  await studio.getByRole("button", { name: "Graph", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.container.querySelectorAll(".react-flow__node")).toHaveLength(2),
+  );
+  const graph = page.elementLocator(screen.container.querySelector(".react-flow")!);
   await expect.element(graph.getByText("Implement the feature")).toBeVisible();
-  await expect.element(graph.getByText("Verify the build")).toBeVisible();
-  await studio.getByRole("button", { name: "Implement the feature" }).click();
+  await expect.element(graph.getByText("Verify the build").first()).toBeVisible();
+  await studio.getByRole("button", { name: "Open worker thread" }).click();
   await pane.getByRole("button", { name: "Stop the entire team run" }).click();
   await vi.waitFor(() => expect(commands).toHaveLength(1));
   expect(commands[0]).toMatchObject({

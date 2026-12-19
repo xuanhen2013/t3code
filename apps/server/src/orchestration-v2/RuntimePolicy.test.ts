@@ -75,6 +75,7 @@ function makeThread(input: {
 }
 
 const grokInstanceId = ProviderInstanceId.make("grok");
+const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
 const antigravityInstanceId = ProviderInstanceId.make("antigravity");
 const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArray<RuntimeMode>>([
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
@@ -82,6 +83,12 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
 ]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
+    driverKind:
+      instanceId === claudeInstanceId
+        ? "claudeAgent"
+        : instanceId === providerInstanceId
+          ? "codex"
+          : "grok",
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -180,6 +187,47 @@ const layerWithPolicy = (
   );
 
 const layerTest = layerWithPolicy();
+
+it.effect(
+  "limits workbench workers to supported read-only providers in approval-required mode",
+  () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const base = makeThread({
+        now: yield* DateTime.now,
+        worktreePath: "/workspace",
+        runtimeMode: "approval-required",
+      });
+      const worker = { ...base, lineage: { ...base.lineage, workbenchWorker: true } };
+      const codex = yield* policy.resolve({ thread: worker, modelSelection });
+      assert.include(codex, {
+        runtimeMode: "approval-required",
+        workbenchReadOnly: true,
+        approvalPolicy: "never",
+      });
+      assert.deepEqual(codex.sandboxPolicy, { type: "readOnly" });
+      const claudeSelection = { instanceId: claudeInstanceId, model: "claude-sonnet" };
+      const claude = yield* policy.resolve({
+        thread: {
+          ...worker,
+          providerInstanceId: claudeInstanceId,
+          modelSelection: claudeSelection,
+        },
+        modelSelection: claudeSelection,
+      });
+      assert.deepEqual(claude.sandboxPolicy, { type: "readOnly", access: { type: "fullAccess" } });
+      const unsupported = { instanceId: grokInstanceId, model: "grok" };
+      for (const thread of [
+        { ...worker, runtimeMode: "full-access" as const },
+        { ...worker, providerInstanceId: grokInstanceId, modelSelection: unsupported },
+      ]) {
+        const error = yield* policy
+          .resolve({ thread, modelSelection: thread.modelSelection })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "RuntimePolicyResolveError");
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
 
 // The real folder resolution over a recorded task folder, for a project that tracks `/tracked/api`.
 const layerTaskFolderDb = seededProjectStoreLayer([{ name: "api", path: "/tracked/api" }]);

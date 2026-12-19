@@ -287,7 +287,11 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
-    const { capabilityProfiles, ...rest } = entry;
+    const {
+      capabilityProfiles,
+      workbenchPreferences = current[projectId]?.workbenchPreferences,
+      ...rest
+    } = entry;
     const profiles = mergeSettingsEntries(
       {},
       { ...current[projectId]?.capabilityProfiles, ...capabilityProfiles },
@@ -296,6 +300,9 @@ function mergeProjectSettingsOverridesPatch(
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
       ...pickOverrideKeys(rest, true),
+      ...(workbenchPreferences && Object.keys(workbenchPreferences).length
+        ? { workbenchPreferences }
+        : {}),
       ...(Object.keys(profiles).length > 0 ? { capabilityProfiles: profiles } : {}),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
@@ -442,6 +449,7 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    workbenchPreferences,
     capabilityProfiles: capabilityProfilesPatch,
     removeProjectMcpServer,
     rememberCodexMcpToolApproval,
@@ -725,6 +733,7 @@ export function applyServerSettingsPatch(
     ...(mcpServersPatch !== undefined
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
+    ...(workbenchPreferences === undefined ? {} : { workbenchPreferences }),
     ...(capabilityProfilesPatch !== undefined
       ? {
           capabilityProfiles: mergeSettingsEntries(

@@ -1272,7 +1272,24 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" });
-      const directory = path.join(root, ...Array.from({ length: 16 }, () => "d".repeat(200)));
+      const originalDirectory = path.join(
+        root,
+        ...Array.from({ length: 16 }, () => "d".repeat(200)),
+      );
+      yield* decodeCreateUrlInput({
+        resource: {
+          _tag: "workspace-file",
+          threadId: "thread-1",
+          path: path.join(originalDirectory, "diagram.png"),
+        },
+      });
+      // macOS limits real paths to about 1 KiB. Control characters are legal
+      // filename bytes but escape to six JSON bytes in the signed token.
+      const segment =
+        HostProcess.Platform.defaultValue() === "darwin"
+          ? `d${"\u0001".repeat(34)}`
+          : "d".repeat(200);
+      const directory = path.join(root, ...Array.from({ length: 16 }, () => segment));
       yield* fileSystem.makeDirectory(directory, { recursive: true });
       const filePath = path.join(directory, "diagram.png");
       yield* fileSystem.writeFileString(filePath, "png bytes");
@@ -1280,6 +1297,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         resource: { _tag: "workspace-file", threadId: "thread-1", path: filePath },
       });
       const result = yield* issueAssetUrl({ ...input, workspaceRoot: root });
+      expect(result.relativeUrl.length).toBeGreaterThan(4096);
       yield* decodeCreateUrlResult(result);
     }).pipe(Effect.provide(layerTest)),
   );

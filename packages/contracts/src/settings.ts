@@ -27,6 +27,11 @@ import {
 } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import {
+  WorkbenchPreferences,
+  WorkbenchPreferencesOverride,
+  DEFAULT_WORKBENCH_PREFERENCES,
+} from "./workbench.ts";
+import {
   CapabilityId,
   CapabilityProfile,
   CapabilityProfileProjectOverrides,
@@ -1292,6 +1297,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
+  "workbenchPreferences",
   "capabilityProfiles",
   "mcpServers",
   "disabledSkills",
@@ -1337,6 +1343,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
   // Sparse: merged per name over the environment's value, not a replacement.
+  workbenchPreferences: ForwardCompatibleOptional(WorkbenchPreferencesOverride),
   capabilityProfiles: ForwardCompatibleOptional(CapabilityProfileProjectOverrides),
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
@@ -1767,6 +1774,9 @@ export const ServerSettings = Schema.Struct({
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  workbenchPreferences: WorkbenchPreferences.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKBENCH_PREFERENCES)),
+  ),
   capabilityProfiles: Schema.Record(CapabilityId, CapabilityProfile).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2492,6 +2502,7 @@ export const ServerSettingsPatch = Schema.Struct({
    * sent back with `valueRedacted` and no value keeps its stored secret.
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
+  workbenchPreferences: Schema.optionalKey(WorkbenchPreferences),
   capabilityProfiles: Schema.optionalKey(CapabilityProfileProjectOverrides),
   /** Remove just this server under the settings write lock, preserving concurrent project edits. */
   removeProjectMcpServer: Schema.optionalKey(

@@ -213,6 +213,8 @@ describe("team RPC contracts", () => {
     expect(worker.relationshipToParent).toBeNull();
     expect(isListedThreadLineage(worker)).toBe(false);
     expect(isListedThreadLineage(decodeLineage({ ...base, teamWorker: true }))).toBe(false);
+    expect(isListedThreadLineage(decodeLineage({ ...base, workbenchWorker: true }))).toBe(false);
+    expect(isListedThreadLineage(decodeLineage({ ...base, workbenchWorker: false }))).toBe(true);
     expect(isListedThreadLineage(decodeLineage({ ...base, workflowStep: true }))).toBe(false);
   });
 });

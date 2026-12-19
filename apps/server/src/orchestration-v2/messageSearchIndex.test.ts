@@ -19,9 +19,9 @@ const layerTest = Layer.mergeAll(
   ProjectStore.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
-it.effect(
-  "excludes team workers from title search and both message indexes, including after rebuild",
-  () =>
+it.effect.each(["teamWorker", "workbenchWorker"] as const)(
+  "excludes %s from title search and both message indexes, including after rebuild",
+  (workerKind) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const projects = yield* ProjectStore.ProjectStoreV2;
@@ -70,7 +70,7 @@ it.effect(
                     parentThreadId: visible,
                     rootThreadId: visible,
                     relationshipToParent: null,
-                    teamWorker: true,
+                    [workerKind]: true,
                   },
                 }
               : {}),
@@ -125,13 +125,13 @@ it.effect(
       assert.deepEqual(yield* indexed, { trigram: [visible], cjk: [visible] });
 
       yield* sql`UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_set(payload_json, '$.lineage.teamWorker', 1)
+      SET payload_json = json_set(payload_json, ${`$.lineage.${workerKind}`}, 1)
       WHERE thread_id = ${visible}`;
       assert.deepEqual(yield* indexed, { trigram: [], cjk: [] });
       yield* rebuildMessageSearch(sql);
       assert.deepEqual(yield* indexed, { trigram: [], cjk: [] });
       yield* sql`UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_remove(payload_json, '$.lineage.teamWorker')
+      SET payload_json = json_remove(payload_json, ${`$.lineage.${workerKind}`})
       WHERE thread_id = ${visible}`;
       assert.deepEqual(yield* indexed, { trigram: [visible], cjk: [visible] });
     }).pipe(Effect.provide(layerTest)),

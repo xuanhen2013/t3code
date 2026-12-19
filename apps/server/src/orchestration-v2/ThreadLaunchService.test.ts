@@ -241,143 +241,163 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
-it.live("only server-created system workers can claim a live coordinator's lineage", () =>
-  withGitRepo("launch-team-lineage-", ({ repo }) => {
-    const fixture = makeLaunchFixture({ workspaceRoot: repo });
-    return Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const coordinator = yield* launches.launch(
-        launchInput({ command: "team:coordinator", thread: "thread:team-coordinator" }),
-      );
-      const worker = yield* launches.launch({
-        ...launchInput({
-          command: "team:worker",
-          thread: "thread:team-worker",
-          message: "Carry out the task",
-        }),
-        teamCoordinatorId: coordinator.threadId,
-        createdBy: "system",
-        creationSource: "server",
-      });
-      const projection = yield* preparationSettled(worker.threadId);
-      assert.equal(projection.thread.createdBy, "system");
-      assert.equal(projection.thread.creationSource, "server");
-      assert.deepEqual(projection.thread.lineage, {
-        parentThreadId: coordinator.threadId,
-        relationshipToParent: null,
-        rootThreadId: coordinator.threadId,
-        workflowStep: true,
-        teamWorker: true,
-      });
-      assert.equal(projection.messages[0]?.createdBy, "system");
-      assert.equal(projection.messages[0]?.creationSource, "server");
-      assert.equal(projection.runs[0]?.status, "starting");
-
-      const deletedCoordinator = ThreadId.make("thread:team-deleted");
-      const archivedCoordinator = ThreadId.make("thread:team-archived");
-      const limitedCoordinator = ThreadId.make("thread:team-limited");
-      const otherCoordinator = ThreadId.make("thread:team-other-project");
-      for (const [threadId, parentProject, runtimeMode, interactionMode] of [
-        [deletedCoordinator, projectId, "full-access", "default"],
-        [archivedCoordinator, projectId, "full-access", "default"],
-        [limitedCoordinator, projectId, "auto", "plan"],
-        [otherCoordinator, ProjectId.make("project:another"), "full-access", "default"],
-      ] as const) {
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`team:create:${threadId}`),
-          threadId,
-          projectId: parentProject,
-          title: "Another coordinator",
-          modelSelection,
-          runtimeMode,
-          interactionMode,
-          branch: null,
-          worktreePath: null,
-          createdBy: "user",
-          creationSource: "web",
+it.live.each([
+  { coordinatorKey: "teamCoordinatorId", workerKey: "teamWorker" },
+  { coordinatorKey: "workbenchCoordinatorId", workerKey: "workbenchWorker" },
+] as const)(
+  "only server-created system $workerKey workers can claim a live coordinator's lineage",
+  ({ coordinatorKey, workerKey }) =>
+    withGitRepo("launch-team-lineage-", ({ repo }) => {
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      return Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const coordinator = yield* launches.launch(
+          launchInput({ command: "team:coordinator", thread: "thread:team-coordinator" }),
+        );
+        const worker = yield* launches.launch({
+          ...launchInput({
+            command: "team:worker",
+            thread: "thread:team-worker",
+            message: "Carry out the task",
+          }),
+          [coordinatorKey]: coordinator.threadId,
+          createdBy: "system",
+          creationSource: "server",
         });
-      }
-      yield* threads.dispatch({
-        type: "thread.delete",
-        commandId: CommandId.make("team:delete-coordinator"),
-        threadId: deletedCoordinator,
-      });
-      yield* threads.dispatch({
-        type: "thread.archive",
-        commandId: CommandId.make("team:archive-coordinator"),
-        threadId: archivedCoordinator,
-      });
+        const projection = yield* preparationSettled(worker.threadId);
+        assert.equal(projection.thread.createdBy, "system");
+        assert.equal(projection.thread.creationSource, "server");
+        assert.deepEqual(projection.thread.lineage, {
+          parentThreadId: coordinator.threadId,
+          relationshipToParent: null,
+          rootThreadId: coordinator.threadId,
+          workflowStep: true,
+          [workerKey]: true,
+        });
+        assert.equal(projection.messages[0]?.createdBy, "system");
+        assert.equal(projection.messages[0]?.creationSource, "server");
+        assert.equal(projection.runs[0]?.status, "starting");
 
-      for (const attempt of [
-        { name: "agent", createdBy: "agent", creationSource: "mcp", parent: coordinator.threadId },
-        { name: "user", createdBy: "user", creationSource: "server", parent: coordinator.threadId },
-        {
-          name: "source",
-          createdBy: "system",
-          creationSource: "mcp",
-          parent: coordinator.threadId,
-        },
-        {
-          name: "missing",
-          createdBy: "system",
-          creationSource: "server",
-          parent: ThreadId.make("thread:missing-coordinator"),
-        },
-        { name: "nested", createdBy: "system", creationSource: "server", parent: worker.threadId },
-        {
-          name: "deleted",
-          createdBy: "system",
-          creationSource: "server",
-          parent: deletedCoordinator,
-        },
-        {
-          name: "archived",
-          createdBy: "system",
-          creationSource: "server",
-          parent: archivedCoordinator,
-        },
-        {
-          name: "runtime-escalation",
-          createdBy: "system",
-          creationSource: "server",
-          parent: limitedCoordinator,
-          runtimeMode: "full-access",
-          interactionMode: "plan",
-        },
-        {
-          name: "interaction-escalation",
-          createdBy: "system",
-          creationSource: "server",
-          parent: limitedCoordinator,
-          runtimeMode: "auto",
-          interactionMode: "default",
-        },
-        {
-          name: "other-project",
-          createdBy: "system",
-          creationSource: "server",
-          parent: otherCoordinator,
-        },
-      ] as const) {
-        const id = ThreadId.make(`thread:team-invalid-${attempt.name}`);
-        const error = yield* launches
-          .launch({
-            ...launchInput({ command: `team:invalid:${attempt.name}`, thread: id }),
-            ...("runtimeMode" in attempt ? { runtimeMode: attempt.runtimeMode } : {}),
-            ...("interactionMode" in attempt ? { interactionMode: attempt.interactionMode } : {}),
-            teamCoordinatorId: attempt.parent,
-            createdBy: attempt.createdBy,
-            creationSource: attempt.creationSource,
-          })
-          .pipe(Effect.flip);
-        assert.equal(error._tag, "ThreadLaunchError");
-        if (error._tag === "ThreadLaunchError") assert.equal(error.operation, "create-thread");
-        assert.isNull(yield* threads.getThreadShell(id));
-      }
-    }).pipe(Effect.provide(fixture.layer));
-  }),
+        const deletedCoordinator = ThreadId.make("thread:team-deleted");
+        const archivedCoordinator = ThreadId.make("thread:team-archived");
+        const limitedCoordinator = ThreadId.make("thread:team-limited");
+        const otherCoordinator = ThreadId.make("thread:team-other-project");
+        for (const [threadId, parentProject, runtimeMode, interactionMode] of [
+          [deletedCoordinator, projectId, "full-access", "default"],
+          [archivedCoordinator, projectId, "full-access", "default"],
+          [limitedCoordinator, projectId, "auto", "plan"],
+          [otherCoordinator, ProjectId.make("project:another"), "full-access", "default"],
+        ] as const) {
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`team:create:${threadId}`),
+            threadId,
+            projectId: parentProject,
+            title: "Another coordinator",
+            modelSelection,
+            runtimeMode,
+            interactionMode,
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        yield* threads.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("team:delete-coordinator"),
+          threadId: deletedCoordinator,
+        });
+        yield* threads.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("team:archive-coordinator"),
+          threadId: archivedCoordinator,
+        });
+
+        for (const attempt of [
+          {
+            name: "agent",
+            createdBy: "agent",
+            creationSource: "mcp",
+            parent: coordinator.threadId,
+          },
+          {
+            name: "user",
+            createdBy: "user",
+            creationSource: "server",
+            parent: coordinator.threadId,
+          },
+          {
+            name: "source",
+            createdBy: "system",
+            creationSource: "mcp",
+            parent: coordinator.threadId,
+          },
+          {
+            name: "missing",
+            createdBy: "system",
+            creationSource: "server",
+            parent: ThreadId.make("thread:missing-coordinator"),
+          },
+          {
+            name: "nested",
+            createdBy: "system",
+            creationSource: "server",
+            parent: worker.threadId,
+          },
+          {
+            name: "deleted",
+            createdBy: "system",
+            creationSource: "server",
+            parent: deletedCoordinator,
+          },
+          {
+            name: "archived",
+            createdBy: "system",
+            creationSource: "server",
+            parent: archivedCoordinator,
+          },
+          {
+            name: "runtime-escalation",
+            createdBy: "system",
+            creationSource: "server",
+            parent: limitedCoordinator,
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+          },
+          {
+            name: "interaction-escalation",
+            createdBy: "system",
+            creationSource: "server",
+            parent: limitedCoordinator,
+            runtimeMode: "auto",
+            interactionMode: "default",
+          },
+          {
+            name: "other-project",
+            createdBy: "system",
+            creationSource: "server",
+            parent: otherCoordinator,
+          },
+        ] as const) {
+          const id = ThreadId.make(`thread:team-invalid-${attempt.name}`);
+          const error = yield* launches
+            .launch({
+              ...launchInput({ command: `team:invalid:${attempt.name}`, thread: id }),
+              ...("runtimeMode" in attempt ? { runtimeMode: attempt.runtimeMode } : {}),
+              ...("interactionMode" in attempt ? { interactionMode: attempt.interactionMode } : {}),
+              [coordinatorKey]: attempt.parent,
+              createdBy: attempt.createdBy,
+              creationSource: attempt.creationSource,
+            })
+            .pipe(Effect.flip);
+          assert.equal(error._tag, "ThreadLaunchError");
+          if (error._tag === "ThreadLaunchError") assert.equal(error.operation, "create-thread");
+          assert.isNull(yield* threads.getThreadShell(id));
+        }
+      }).pipe(Effect.provide(fixture.layer));
+    }),
 );
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>

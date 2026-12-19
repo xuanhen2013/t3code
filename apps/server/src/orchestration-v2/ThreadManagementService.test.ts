@@ -112,6 +112,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
     commandId: CommandId.make("command:thread-management:create"),
     threadId: ThreadId.make("thread:thread-management:create"),
     projectId: ProjectId.make("project:thread-management"),
+    workbenchCoordinatorId: ThreadId.make("thread:forged-workbench-coordinator"),
     title: "Thread management",
     modelSelection,
     runtimeMode: "full-access",
@@ -153,6 +154,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("workbenchCoordinatorId");
 });
 
 it.effect(

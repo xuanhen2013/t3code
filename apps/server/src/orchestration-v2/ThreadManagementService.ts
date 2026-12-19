@@ -113,6 +113,7 @@ export function withCreationProvenance(
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
         teamCoordinatorId: _teamCoordinatorId,
+        workbenchCoordinatorId: _workbenchCoordinatorId,
         ...rest
       } = command;
       return { ...rest, ...provenance };

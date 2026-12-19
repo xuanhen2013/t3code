@@ -244,6 +244,8 @@ import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
+import * as Workbench from "./workbench/WorkbenchService.ts";
+import * as WorkbenchRpcHandlers from "./workbench/WorkbenchRpcHandlers.ts";
 import * as TeamRuntime from "./team/TeamRuntime.ts";
 import * as TeamRpcHandlers from "./team/TeamRpcHandlers.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -2330,6 +2332,7 @@ export const layerServerConfigWsRpc = (options: {
         });
 
         return {
+          workbenchProtocolVersion: 1,
           teamProtocolVersion: 1,
           environment:
             directFileAttachments && environment.capabilities.fileAttachments !== undefined
@@ -3354,6 +3357,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
+        const workbench = yield* Workbench.WorkbenchService;
         const team = yield* TeamRuntime.TeamRuntime;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3596,6 +3600,7 @@ const layerWsRpc = (
         });
 
         const handlers = RemainingWsRpcGroup.of({
+          ...WorkbenchRpcHandlers.make(workbench),
           ...TeamRpcHandlers.make(team, currentSession.scopes),
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),

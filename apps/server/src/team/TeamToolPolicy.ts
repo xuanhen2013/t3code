@@ -2,6 +2,8 @@ import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { CapabilityProfile, ThreadId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as TeamStore from "./TeamStore.ts";
@@ -67,7 +69,20 @@ export function teamToolAllowed(
   return reads.has(name);
 }
 
+export function workbenchToolAllowed(
+  grant: readonly string[],
+  name: string,
+  payload: unknown,
+): boolean {
+  if (name !== "tool_call") return grant.includes(name);
+  if (!isRecord(payload) || typeof payload.name !== "string") return false;
+  const inner = payload.name.trim();
+  return inner !== "tool_call" && grant.includes(inner);
+}
 export const make = Effect.gen(function* () {
+  const workbench = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorkbenchStore.WorkbenchStore),
+  );
   const store = yield* TeamStore.TeamStore;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const allowed = Effect.fn("TeamToolPolicy.allowed")(function* (
@@ -82,6 +97,15 @@ export const make = Effect.gen(function* () {
       visited.add(current);
       const shell: OrchestrationV2ThreadShell | null = yield* threads.getThreadShell(current);
       if (!shell) return false;
+      if (shell.lineage.workbenchWorker) {
+        if (!workbench || current !== threadId) return false;
+        const active = yield* workbench.grant(current);
+        return (
+          !!active &&
+          shell.lineage.parentThreadId === active.wave.parentThreadId &&
+          workbenchToolAllowed(active.context.grant.tools, name, payload)
+        );
+      }
       if (shell.lineage.teamWorker) {
         const parent = shell.lineage.parentThreadId;
         if (!parent) return false;

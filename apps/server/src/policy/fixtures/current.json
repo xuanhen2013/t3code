@@ -17,6 +17,13 @@
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
     "branchNamingMode": { "value": "static", "locked": true },
+    "workbenchPreferences": {
+      "value": {
+        "models": { "execute": null, "challenge": null, "explore": null },
+        "diversity": "prefer"
+      },
+      "locked": true
+    },
     "capabilityProfiles": {
       "value": {
         "coder": {

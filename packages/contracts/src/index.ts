@@ -24,6 +24,8 @@ export * from "./usageLimitSourceId.ts";
 export * from "./providerPolicy.ts";
 export * from "./modelSelection.ts";
 export * from "./capabilityProfiles.ts";
+export * from "./workbench.ts";
+export * from "./workbenchRpc.ts";
 export * from "./team.ts";
 export * from "./teamRpc.ts";
 export * from "./chatAttachment.ts";

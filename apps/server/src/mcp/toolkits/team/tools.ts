@@ -23,7 +23,7 @@ const common = {
 };
 const propose = Tool.make("t3_team_propose", {
   ...common,
-  description: "Propose a team for this thread. Returns immediately. Only the user can accept.",
+  description: "Propose a team here. Only the user can accept.",
   parameters: Schema.Struct({
     goal: TrimmedNonEmptyString,
     reason: Schema.String,
@@ -36,8 +36,7 @@ const propose = Tool.make("t3_team_propose", {
 
 const read = Tool.make("t3_team_read", {
   ...common,
-  description:
-    "Read this team's capabilities, revision, ledger, DAG, progress and artifact references.",
+  description: "Read team capabilities, revision, ledger, DAG, status and refs.",
   success: Schema.Json,
 })
   .annotate(Tool.Readonly, true)
@@ -45,8 +44,7 @@ const read = Tool.make("t3_team_read", {
 
 const apply = Tool.make("t3_team_apply", {
   ...common,
-  description:
-    "Coordinator only. Apply a plan or amendment as JSON text, or control this run. Reuse clientRequestId only on retry.",
+  description: "Coordinator only. Submit JSON plans or control the run. Reuse request ID on retry.",
   parameters: Schema.Struct({
     operation: Schema.Literals(["plan", "amend", "pause", "resume", "cancel", "finish"]),
     clientRequestId: TrimmedNonEmptyString,

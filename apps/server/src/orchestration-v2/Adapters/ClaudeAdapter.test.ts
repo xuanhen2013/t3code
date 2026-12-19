@@ -602,6 +602,43 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it("does not let workbench launch arguments widen read-only tools or MCP access", () => {
+    const tools = [...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS];
+    const options = ClaudeAdapter.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-workbench-read-only",
+      resume: false,
+      cwd: "/workspace",
+      workbenchReadOnly: true,
+      permissionMode: "dontAsk",
+      tools,
+      allowedTools: tools,
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--permission-mode bypassPermissions --dangerously-skip-permissions --allow-dangerously-skip-permissions --mcp-config /tmp/external-mcp.json --tools Bash --allowed-tools Bash --plugin-dir ./plugin --verbose",
+      },
+    });
+
+    assert.isTrue(options.strictMcpConfig);
+    assert.equal(options.permissionMode, "dontAsk");
+    assert.deepEqual(options.tools, tools);
+    assert.deepEqual(options.allowedTools, tools);
+    assert.isUndefined(options.plugins);
+    for (const key of [
+      "permission-mode",
+      "dangerously-skip-permissions",
+      "allow-dangerously-skip-permissions",
+      "mcp-config",
+      "tools",
+      "allowed-tools",
+      "plugin-dir",
+    ]) {
+      assert.notProperty(options.extraArgs ?? {}, key);
+    }
+    assert.property(options.extraArgs ?? {}, "verbose");
+  });
+
   it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapter.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
@@ -767,6 +804,19 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       mcpServers: T3_MCP_SERVERS,
     });
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD));
+    const workbench = ClaudeAdapter.claudeMcpQueryOverrides({
+      mcpSession,
+      readOnlySandbox: true,
+      workbenchReadOnly: true,
+      allowedTools: [...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS],
+    });
+    assert.deepEqual(workbench.allowedTools, [
+      ...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+      "mcp__t3-code__t3_spec_read",
+      "mcp__t3-code__t3_submit_output",
+    ]);
+    assert.notInclude(workbench.allowedTools ?? [], "mcp__t3-code__t3_thread_read");
+    assert.notInclude(workbench.allowedTools ?? [], ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD);
 
     const readOnlyToolNames = [
       ...Object.values(OrchestratorToolkit.tools),

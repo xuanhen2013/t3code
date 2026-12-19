@@ -25,6 +25,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
   TEAM_WS_METHODS,
+  WORKBENCH_WS_METHODS,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -118,6 +119,143 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+});
+
+describe("workbench RPC grants", () => {
+  const tested = [
+    WORKBENCH_WS_METHODS.workbenchStartWave,
+    WORKBENCH_WS_METHODS.workbenchResolveAction,
+    WORKBENCH_WS_METHODS.workbenchReadArtifact,
+  ] as const;
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+        !(tested as ReadonlyArray<string>).includes(tag),
+    ),
+  );
+  const threadId = ThreadId.make("thread:workbench");
+  const start = { threadId, requestId: "start", kind: "council" as const, intent: "Audit" };
+  const resolve = {
+    threadId,
+    requestId: "resolve",
+    actionId: "action",
+    digest: "a".repeat(64),
+    decision: "accept" as const,
+  };
+
+  it.effect(
+    "requires filesystem and terminal scopes before sensitive workbench operations reach handlers",
+    () =>
+      Effect.gen(function* () {
+        const handled: string[] = [];
+        const handlers = group.toLayer({
+          [WORKBENCH_WS_METHODS.workbenchStartWave]: () =>
+            Effect.sync(() => (handled.push("start"), { seq: 1, specRevision: 1 })),
+          [WORKBENCH_WS_METHODS.workbenchResolveAction]: () =>
+            Effect.sync(() => (handled.push("resolve"), { seq: 2, specRevision: 1 })),
+          [WORKBENCH_WS_METHODS.workbenchReadArtifact]: (input) =>
+            Effect.sync(
+              () => (
+                handled.push("artifact"),
+                {
+                  artifactId: input.artifactId,
+                  kind: input.kind,
+                  text: "",
+                  byteOffset: 0,
+                  nextByteOffset: 0,
+                  totalBytes: 0,
+                  eof: true,
+                }
+              ),
+            ),
+        });
+        const clientWith = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+          RpcTest.makeClient(group).pipe(
+            Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+          );
+        const unprivileged = yield* clientWith([]);
+        expect(
+          yield* unprivileged[WORKBENCH_WS_METHODS.workbenchStartWave](start).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+        expect(
+          yield* unprivileged[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
+            threadId,
+            artifactId: "a",
+            kind: "evidence",
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
+        const read = yield* clientWith([AuthOrchestrationReadScope]);
+        for (const [kind, requiredPermission] of [
+          ["diff", AuthFilesystemReadScope],
+          ["gate_log", AuthTerminalReadScope],
+        ] as const) {
+          expect(
+            yield* read[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
+              threadId,
+              artifactId: "a",
+              kind,
+            }).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission });
+        }
+        const operator = yield* clientWith([AuthOrchestrationOperateScope]);
+        expect(
+          yield* operator[WORKBENCH_WS_METHODS.workbenchStartWave]({
+            ...start,
+            target: { kind: "diff" },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthFilesystemReadScope });
+        for (const [kind, requiredPermission] of [
+          ["execute_gate", AuthTerminalOperateScope],
+          ["publish_checkout", AuthSourceControlWriteScope],
+        ] as const) {
+          expect(
+            yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({ ...resolve, kind }).pipe(
+              Effect.flip,
+            ),
+          ).toMatchObject({ requiredPermission });
+        }
+        expect(handled).toEqual([]);
+
+        yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...resolve,
+          kind: "execute_gate",
+          decision: "reject",
+        });
+        expect(handled).toEqual(["resolve"]);
+
+        const authorized = yield* clientWith([
+          AuthOrchestrationReadScope,
+          AuthOrchestrationOperateScope,
+          AuthFilesystemReadScope,
+          AuthTerminalReadScope,
+          AuthTerminalOperateScope,
+          AuthSourceControlWriteScope,
+        ]);
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchStartWave]({
+          ...start,
+          target: { kind: "diff" },
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
+          threadId,
+          artifactId: "a",
+          kind: "diff",
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
+          threadId,
+          artifactId: "a",
+          kind: "gate_log",
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...resolve,
+          kind: "execute_gate",
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...resolve,
+          kind: "publish_checkout",
+        });
+        expect(handled).toEqual(["resolve", "start", "artifact", "artifact", "resolve", "resolve"]);
+      }).pipe(Effect.scoped),
+  );
 });
 
 describe("team RPC action grants", () => {

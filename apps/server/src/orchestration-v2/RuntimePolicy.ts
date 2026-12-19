@@ -182,6 +182,30 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        if (input.thread.lineage.workbenchWorker) {
+          if (
+            (instance?.driverKind !== "codex" && instance?.driverKind !== "claudeAgent") ||
+            input.thread.providerInstanceId !== input.modelSelection.instanceId ||
+            input.thread.runtimeMode !== "approval-required"
+          )
+            return yield* new RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: "Unsupported read-only worker.",
+            });
+          return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: input.thread.interactionMode,
+            cwd,
+            workbenchReadOnly: true,
+            approvalPolicy: "never",
+            sandboxPolicy:
+              instance.driverKind === "claudeAgent"
+                ? { type: "readOnly", access: { type: "fullAccess" } }
+                : { type: "readOnly" },
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          });
+        }
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,

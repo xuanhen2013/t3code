@@ -18,6 +18,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
 import type * as TeamRecovery from "./TeamRecovery.ts";
 import * as TeamStore from "./TeamStore.ts";
 import * as TeamToolPolicy from "./TeamToolPolicy.ts";
@@ -132,6 +133,85 @@ describe("Team worker MCP tool policy", () => {
     expect(teamToolAllowed(restricted, "tool_search", { query: "team" })).toBe(true);
   });
 });
+
+it.effect(
+  "enforces a workbench worker's frozen grant for direct, proxied and descendant calls",
+  () =>
+    Effect.gen(function* () {
+      const parent = ThreadId.make("thread:workbench-parent");
+      const worker = ThreadId.make("thread:workbench-worker");
+      const descendant = ThreadId.make("thread:workbench-descendant");
+      const shells = new Map([
+        [parent, McpToolAccessTestkit.liveThreadShell(parent)],
+        [
+          worker,
+          {
+            ...McpToolAccessTestkit.liveThreadShell(worker),
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: parent,
+              relationshipToParent: null,
+              workbenchWorker: true,
+            },
+          },
+        ],
+        [
+          descendant,
+          {
+            ...McpToolAccessTestkit.liveThreadShell(descendant),
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: worker,
+              relationshipToParent: "subagent" as const,
+            },
+          },
+        ],
+      ]);
+      let active = true;
+      const workbench = {
+        grant: (id: ThreadId) =>
+          Effect.succeed(
+            id === worker && active
+              ? {
+                  wave: { parentThreadId: parent },
+                  context: { grant: { tools: ["t3_spec_read", "t3_submit_output"] } },
+                }
+              : null,
+          ),
+      } as unknown as WorkbenchStore.WorkbenchStore["Service"];
+      const threads = {
+        getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
+      const team = {} as TeamStore.TeamStore["Service"];
+      const policy = yield* TeamToolPolicy.make.pipe(
+        Effect.provideService(WorkbenchStore.WorkbenchStore, workbench),
+        Effect.provideService(ThreadManagement.ThreadManagementService, threads),
+        Effect.provideService(TeamStore.TeamStore, team),
+      );
+      for (const request of directAndProxy("t3_spec_read")) {
+        expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(true);
+        expect(yield* policy(descendant, request.name, { arguments: request.payload })).toBe(false);
+      }
+      for (const name of [
+        "t3_thread_read",
+        "t3_wave",
+        "delegate_task",
+        "workbench.resolveAction",
+      ]) {
+        for (const request of directAndProxy(name)) {
+          expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(false);
+        }
+      }
+      expect(
+        yield* policy(worker, "tool_call", {
+          arguments: { name: "tool_call", arguments: { name: "t3_spec_read" } },
+        }),
+      ).toBe(false);
+      active = false;
+      expect(yield* policy(worker, "t3_spec_read", { arguments: {} })).toBe(false);
+      expect(yield* policy(parent, "t3_thread_read", { arguments: {} })).toBe(true);
+    }),
+);
 
 it.effect("enforces worker policy on direct and proxied MCP calls, including descendants", () =>
   Effect.gen(function* () {

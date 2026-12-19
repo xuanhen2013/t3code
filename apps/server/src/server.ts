@@ -147,6 +147,8 @@ import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as WorkbenchService from "./workbench/WorkbenchService.ts";
+import * as WorkbenchStore from "./workbench/WorkbenchStore.ts";
 import * as TeamRuntime from "./team/TeamRuntime.ts";
 import * as TeamStore from "./team/TeamStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -703,6 +705,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provideMerge(WorkbenchStore.layer),
   Layer.provideMerge(TeamStore.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -1462,10 +1465,21 @@ const layerMakeServer = Layer.unwrap(
       Layer.effectDiscard(
         Effect.gen(function* () {
           const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+          const workbench = yield* WorkbenchService.WorkbenchService;
           const team = yield* TeamRuntime.TeamRuntime;
           yield* startup.awaitCommandReady.pipe(
-            Effect.andThen(team.recover),
-            Effect.ignoreCause({ log: true }),
+            Effect.andThen(
+              Effect.all(
+                [
+                  team.recover.pipe(Effect.ignoreCause({ log: true })),
+                  workbench.recover.pipe(Effect.ignoreCause({ log: true })),
+                ],
+                {
+                  concurrency: "unbounded",
+                  discard: true,
+                },
+              ),
+            ),
             Effect.forkScoped,
           );
         }),
@@ -1483,7 +1497,7 @@ const layerMakeServer = Layer.unwrap(
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(
-        TeamRuntime.layer.pipe(
+        Layer.merge(TeamRuntime.layer, WorkbenchService.layer).pipe(
           Layer.provide(RuntimeLayer.layerEventSink),
           Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
         ),
