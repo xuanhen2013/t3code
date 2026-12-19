@@ -1759,6 +1759,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  servedToolkitRegistration(TeamToolkit, TeamHandlers.layer),
 );
 
 const enabledWhenFallbackClient = {
@@ -1950,7 +1951,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 /**
  * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
  * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
- * Calls are never gated, and every other client lists everything except `tool_search`/`tool_call`.
+ * Other thread clients discover tools through their harness and omit the search and proxy tools.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
@@ -1968,10 +1969,7 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (target.startsWith("t3_team_"))
-        return (
-          providerSessionId !== undefined && exposure.isListed(providerSessionId, target, mode)
-        );
+      if (target.startsWith("t3_team_") && providerSessionId === undefined) return false;
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
@@ -2077,11 +2075,7 @@ export const layerTeamToolPolicy = McpServer.middleware(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(
-    layerTools,
-    layerToolSearch,
-    layerMilestoneEvents,
-    servedToolkitRegistration(TeamToolkit, TeamHandlers.layer),
-    layerTeamToolPolicy,
-  ).pipe(Layer.provide(ToolFailures.layer)),
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerTeamToolPolicy).pipe(
+    Layer.provide(ToolFailures.layer),
+  ),
 );

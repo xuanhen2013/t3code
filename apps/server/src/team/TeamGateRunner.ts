@@ -12,6 +12,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { TeamArtifacts } from "./TeamArtifacts.ts";
 
 export type GateCommand = NonNullable<Extract<TeamDagNode, { kind: "gate" }>["command"]>;
+export function parseGateScript(script: string | undefined): GateCommand | undefined {
+  if (!script || !/^[\w.\-/:@+= ]+$/.test(script)) return;
+  const [executable, ...args] = script.trim().split(/ +/);
+  if (executable) return { executable, args, cwd: "integration" };
+}
+
 type Progress = NonNullable<TeamNodeState["gate"]>;
 interface GateRequest {
   readonly teamId: string;

@@ -47,6 +47,9 @@ export const TeamContext = Schema.Struct({
   resolverAttempts: Schema.Number,
   finishRequested: Schema.Boolean,
   pendingChanges: Schema.optionalKey(Schema.Array(Schema.String)),
+  pendingChangeTurn: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ runId: RunId, count: Schema.Number })),
+  ),
   milestones: Schema.Array(Schema.String),
   verifiedAfterConflict: Schema.optionalKey(Schema.Boolean),
   approvedScripts: Schema.Record(Schema.String, Schema.String),
@@ -56,6 +59,16 @@ export const TeamContext = Schema.Struct({
   ),
 });
 export type TeamContext = typeof TeamContext.Type;
+
+export function acknowledgeChanges(ctx: TeamContext, runId: RunId | null) {
+  const turn = ctx.pendingChangeTurn;
+  if (!turn || turn.runId !== runId) return ctx;
+  return {
+    ...ctx,
+    pendingChanges: (ctx.pendingChanges ?? []).slice(turn.count),
+    pendingChangeTurn: null,
+  };
+}
 
 export const terminal = (status: TeamRunStatus) =>
   status === "completed" || status === "cancelled" || status === "failed";

@@ -2,6 +2,7 @@ import { digestText as keyOf, uniqueId } from "./TeamIdentity.ts";
 import {
   TeamDag,
   TeamRpcError,
+  type RunId,
   type TeamCommandInput,
   type TeamCommandResult,
   type TeamFrame,
@@ -40,10 +41,11 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
 import * as TeamEngine from "./TeamEngine.ts";
+import { parseGateScript } from "./TeamGateRunner.ts";
 import { gitResult } from "./TeamGitSnapshot.ts";
 import * as TeamService from "./TeamService.ts";
 import * as TeamStore from "./TeamStore.ts";
-import { terminal, type TeamContext } from "./TeamRecovery.ts";
+import { acknowledgeChanges, terminal, type TeamContext } from "./TeamRecovery.ts";
 import { amendRun, changeIntent, invalid, nodesOf, pending, planStates } from "./TeamDispatcher.ts";
 import { projectCommandsForAgent } from "../workspace/TaskFolders.ts";
 
@@ -255,6 +257,7 @@ const make = Effect.gen(function* () {
         status: "declined",
       });
       yield* engine.notify(threadId);
+      yield* engine.agents.continueDirectly(threadId, proposalId);
       return { status: closed.status };
     }
     const proposal = (yield* store.getThreadState({ threadId })).proposals.find(
@@ -277,7 +280,9 @@ const make = Effect.gen(function* () {
 
   const modify = Effect.fn("TeamRuntime.modify")(function* (
     ref: { threadId: ThreadId; teamId: string; requestId: string; expectedRevision: number },
-    command: TeamCommand | { type: "plan" | "amend" | "finish"; json?: string | undefined },
+    command:
+      | TeamCommand
+      | { type: "plan" | "amend" | "finish"; runId: RunId | null; json?: string | undefined },
   ) {
     const { threadId, teamId, requestId, expectedRevision } = ref;
     const prior = yield* store.receipt(threadId, requestId);
@@ -306,7 +311,9 @@ const make = Effect.gen(function* () {
           return yield* invalid("This team already has a plan.");
         const value = yield* decodePlan(command.json);
         const input = "dag" in value ? value : { dag: value };
-        const nodeStates = yield* safe(() => planStates(input.dag, run.reqVersion));
+        const nodeStates = yield* safe(() =>
+          planStates(input.dag, run.reqVersion, ctx.scripts ?? ctx.approvedScripts),
+        );
         const ledger = {
           ...run.ledger,
           goal: input.goal ?? run.ledger.goal,
@@ -316,7 +323,7 @@ const make = Effect.gen(function* () {
         };
         return yield* save(
           { ledger, dag: input.dag, nodeStates, status: "running" },
-          { ...ctx, pendingChanges: [] },
+          acknowledgeChanges(ctx, command.runId),
         );
       }
       case "amend": {
@@ -340,14 +347,15 @@ const make = Effect.gen(function* () {
             { reqVersion, summary: value.summary, updatedAt: yield* TeamEngine.timestamp },
           ],
         };
-        const { changes, effects } = yield* safe(() => amendRun(run, ledger, value.dag));
+        const { changes, effects } = yield* safe(() =>
+          amendRun(run, ledger, ctx.scripts ?? ctx.approvedScripts, value.dag),
+        );
         const { changedKeys } = diffTaskLedgers(run.ledger, ledger);
         return yield* save(
           changes,
           {
-            ...ctx,
+            ...acknowledgeChanges(ctx, command.runId),
             finishRequested: false,
-            pendingChanges: [],
             changes: [...ctx.changes, { reqVersion, changedKeys }],
           },
           effects,
@@ -366,11 +374,16 @@ const make = Effect.gen(function* () {
         const withdraw = run.pendingActions.length > 0 || ctx.finishRequested;
         return yield* save(
           withdraw ? { pendingActions: [], status: "running" } : {},
-          { ...ctx, pendingChanges, finishRequested: false },
+          {
+            ...ctx,
+            pendingChanges,
+            finishRequested: false,
+            milestones: ctx.milestones.filter((key) => !key.startsWith("synthesis/")),
+          },
           [
             TeamEngine.wake(
               "change/" + id,
-              "Read the pending requirement changes. Incorporate them in the initial plan or apply an amendment.\n" +
+              "Read the pending requirement changes. Plan or amend if needed. If the plan already covers them, explain why.\n" +
                 command.text,
             ),
           ],
@@ -535,7 +548,9 @@ const make = Effect.gen(function* () {
                 ? {
                     instructions: TeamService.coordinatorGuide,
                     pendingChanges: ctx?.pendingChanges ?? [],
-                    gateIds: Object.keys(ctx?.scripts ?? {}),
+                    gateIds: Object.entries(ctx?.scripts ?? ctx?.approvedScripts ?? {}).flatMap(
+                      ([id, script]) => (parseGateScript(script) ? [id] : []),
+                    ),
                   }
                 : {}),
             }
@@ -545,7 +560,7 @@ const make = Effect.gen(function* () {
     apply: Effect.fn("TeamRuntime.apply")(
       function* (input: Parameters<TeamService.TeamService["Service"]["apply"]>[0]) {
         const { threadId, operation, expectedRevision } = input;
-        yield* coordinator(threadId);
+        const parent = yield* coordinator(threadId);
         const requestId = "mcp/apply/" + keyOf(input.clientRequestId);
         const prior = yield* store.receipt(threadId, requestId);
         if (prior?.type === "changed")
@@ -556,7 +571,7 @@ const make = Effect.gen(function* () {
         const receipt = yield* modify(
           ref,
           operation === "plan" || operation === "amend" || operation === "finish"
-            ? { type: operation, json: input.json }
+            ? { type: operation, json: input.json, runId: parent.activeRunId }
             : { type: operation },
         );
         yield* engine.start(ref);

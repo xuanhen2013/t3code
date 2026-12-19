@@ -65,6 +65,9 @@ const stockNames = new Map([
   ["reviewer", msg("Reviewer")],
 ]);
 
+const AUTO_VALUE = -1;
+const UNLISTED_VALUE = -2;
+
 function ModelChoice({
   label,
   providers,
@@ -85,11 +88,13 @@ function ModelChoice({
   const index = choices.findIndex(
     (item) => item.instanceId === value?.instanceId && item.model === value.model,
   );
+  const unlisted = value !== null && index < 0;
   return (
     <Select
-      value={index}
+      value={unlisted ? UNLISTED_VALUE : value === null ? AUTO_VALUE : index}
       onValueChange={(next) => {
-        if (next !== null) onChange(choices[next] ?? null);
+        if (next === AUTO_VALUE) onChange(null);
+        else if (next !== null && choices[next]) onChange(choices[next]);
       }}
     >
       <SelectTrigger size="sm" aria-label={label}>
@@ -98,7 +103,12 @@ function ModelChoice({
         </span>
       </SelectTrigger>
       <SelectPopup>
-        {!fallback ? <SelectItem value={-1}>{gt`Auto`}</SelectItem> : null}
+        {!fallback ? <SelectItem value={AUTO_VALUE}>{gt`Auto`}</SelectItem> : null}
+        {unlisted ? (
+          <SelectItem value={UNLISTED_VALUE} disabled>
+            {value.instanceId} / {value.model}
+          </SelectItem>
+        ) : null}
         {choices.map((item, i) => (
           <SelectItem key={JSON.stringify([item.instanceId, item.model])} value={i}>
             {item.instanceId} / {item.model}

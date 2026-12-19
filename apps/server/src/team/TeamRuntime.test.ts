@@ -27,12 +27,14 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeRun } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -181,11 +183,8 @@ const git = (cwd: string, ...args: readonly string[]) =>
 const withRuntime = <A, E, R>(
   run: (fixture: {
     readonly root: string;
-    readonly sent: Queue.Queue<{
-      readonly threadId: ThreadId;
-      readonly mode: string;
-      readonly text: string;
-    }>;
+    readonly sent: Queue.Queue<ThreadManagement.ThreadManagementSendInput & { runId: RunId }>;
+    readonly turns: Map<RunId, ReturnType<typeof makeRun>>;
     readonly prompts: Queue.Queue<string>;
     readonly notices: Queue.Queue<unknown>;
     readonly workerLookups: Queue.Queue<ThreadId>;
@@ -197,7 +196,11 @@ const withRuntime = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
-    const sent = yield* Queue.unbounded<{ threadId: ThreadId; mode: string; text: string }>();
+    const sent = yield* Queue.unbounded<
+      ThreadManagement.ThreadManagementSendInput & { runId: RunId }
+    >();
+    const turns = new Map<RunId, ReturnType<typeof makeRun>>();
+    const receipts = new Set<string>();
     const prompts = yield* Queue.unbounded<string>();
     const notices = yield* Queue.unbounded<unknown>();
     const workerLookups = yield* Queue.unbounded<ThreadId>();
@@ -213,61 +216,84 @@ const withRuntime = <A, E, R>(
       git(root, "add", ".");
       git(root, "commit", "-qm", "base");
     }
-    const shell = { ...McpToolAccessTestkit.liveThreadShell(threadId), projectId };
+    const shell = {
+      ...McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null }),
+      projectId,
+    };
     const projection = McpToolAccessTestkit.idleThreadProjection(shell);
     const at = DateTime.makeUnsafe(now);
-    let childShell: ReturnType<typeof McpToolAccessTestkit.liveThreadShell> | undefined;
-    let childProjection: ReturnType<typeof McpToolAccessTestkit.idleThreadProjection> | undefined;
-    let childRun: ReturnType<typeof makeRun> | undefined;
-    let requestPending = false;
-    let workerCompleted = false;
+    const children = new Map<
+      ThreadId,
+      {
+        shell: ReturnType<typeof McpToolAccessTestkit.liveThreadShell>;
+        run: ReturnType<typeof makeRun>;
+        completed: boolean;
+      }
+    >();
     const completeWorker = Effect.sync(() => {
-      requestPending = false;
-      workerCompleted = true;
+      for (const child of children.values()) child.completed = true;
     });
     const threads = {
       getThreadShell: (id: ThreadId) =>
         id === threadId
-          ? Effect.succeed(shell)
-          : childShell?.id === id
-            ? Effect.succeed(childShell)
+          ? Effect.succeed({
+              ...shell,
+              latestRunId: Array.from(turns.keys()).at(-1) ?? null,
+              activeRunId:
+                Array.from(turns.values()).findLast((turn) => turn.status === "running")?.id ??
+                null,
+            })
+          : children.has(id)
+            ? Effect.succeed(children.get(id)!.shell)
             : Queue.offer(workerLookups, id).pipe(Effect.as(null)),
       getThreadSnapshotWindow: () => Effect.succeed({ projection: { visibleTurnItems: [] } }),
       getThreadRecords: (id: ThreadId) =>
-        Effect.sync(() =>
-          id !== threadId && childProjection
-            ? {
-                ...childProjection,
-                runtimeRequests: requestPending
-                  ? [
-                      {
-                        id: RuntimeRequestId.make("worker-approval"),
-                        nodeId: NodeId.make("approval-node"),
-                        providerTurnId: null,
-                        nativeRequestRef: null,
-                        kind: "command" as const,
-                        status: "pending" as const,
-                        responseCapability: {
-                          type: "live" as const,
-                          providerSessionId: ProviderSessionId.make("worker-session"),
-                        },
-                        createdAt: at,
-                        resolvedAt: null,
-                      },
-                    ]
-                  : [],
-              }
-            : projection,
-        ),
-      getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
-      waitForThread: () =>
         Effect.sync(() => {
-          if (!childRun || !workerCompleted) return { run: null, timedOut: true };
-          return { run: childRun, timedOut: false };
+          const child = children.get(id);
+          if (!child) return { ...projection, runs: Array.from(turns.values()) };
+          return {
+            ...McpToolAccessTestkit.idleThreadProjection(child.shell),
+            runs: [child.run],
+            runtimeRequests: !child.completed
+              ? [
+                  {
+                    id: RuntimeRequestId.make("worker-approval"),
+                    nodeId: NodeId.make("approval-node"),
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "command" as const,
+                    status: "pending" as const,
+                    responseCapability: {
+                      type: "live" as const,
+                      providerSessionId: ProviderSessionId.make("worker-session"),
+                    },
+                    createdAt: at,
+                    resolvedAt: null,
+                  },
+                ]
+              : [],
+          };
         }),
-      hasReceipt: () => Effect.succeed(false),
-      sendToThread: (input: { threadId: ThreadId; mode: string; text: string }) =>
-        Queue.offer(sent, input),
+      getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
+      waitForThread: ({ threadId }: ThreadManagement.ThreadManagementWaitInput) =>
+        Effect.sync(() => {
+          const child = children.get(threadId);
+          if (!child?.completed) return { run: null, timedOut: true };
+          return { run: child.run, timedOut: false };
+        }),
+      hasReceipt: (id: string) => Effect.succeed(receipts.has(id)),
+      sendToThread: (input: ThreadManagement.ThreadManagementSendInput) =>
+        Effect.gen(function* () {
+          const runId = RunId.make("run:" + input.messageId);
+          const turn = makeRun(input.threadId, runId, at, {
+            userMessageId: input.messageId,
+            status: "running",
+          });
+          turns.set(runId, turn);
+          receipts.add(input.commandId);
+          yield* Queue.offer(sent, { ...input, runId });
+          return { run: turn };
+        }),
       dispatch: (input: { type: string; threadId: ThreadId }) =>
         input.type === "thread.archive" ? Queue.offer(archived, input.threadId) : Effect.void,
     } as unknown as ThreadManagement.ThreadManagementService["Service"];
@@ -303,8 +329,9 @@ const withRuntime = <A, E, R>(
               )
                 throw new Error("Missing worker launch identity");
               const cwd = input.workspaceStrategy.worktreePath;
-              NodeFS.writeFileSync(NodePath.join(cwd, "result.txt"), "from worker\n");
-              childShell = {
+              const filename = input.title === "Implement" ? "result.txt" : input.title + ".txt";
+              NodeFS.writeFileSync(NodePath.join(cwd, filename), "from worker\n");
+              const childShell = {
                 ...McpToolAccessTestkit.liveThreadShell(input.threadId, { activeRunId: null }),
                 projectId,
                 worktreePath: cwd,
@@ -312,11 +339,11 @@ const withRuntime = <A, E, R>(
                 lineage: {
                   rootThreadId: threadId,
                   parentThreadId: threadId,
-                  relationshipToParent: "subagent",
+                  relationshipToParent: "subagent" as const,
                   teamWorker: true,
                 },
               };
-              childRun = makeRun(input.threadId, RunId.make("run:worker"), at, {
+              const childRun = makeRun(input.threadId, RunId.make("run:" + input.threadId), at, {
                 userMessageId: input.initialMessage.messageId,
                 output: {
                   value: {
@@ -324,21 +351,26 @@ const withRuntime = <A, E, R>(
                     basedOnReqVersion: 1,
                     summary: "Implemented the result",
                     facts: { result: "ready" },
-                    artifacts: ["result.txt"],
+                    artifacts: [filename],
                   },
                   submittedAt: now,
                 },
               });
-              childProjection = {
-                ...McpToolAccessTestkit.idleThreadProjection(childShell),
-                runs: [childRun],
+              children.set(input.threadId, { shell: childShell, run: childRun, completed: false });
+              yield* Queue.offer(launches, input);
+              return {
+                projection: {
+                  ...McpToolAccessTestkit.idleThreadProjection(childShell),
+                  runs: [childRun],
+                },
               };
-              requestPending = true;
             }
-            yield* Queue.offer(launches, input);
-            return { projection: childProjection };
+            throw new Error("Unexpected launch outside a Git fixture");
           }),
       } as unknown as ThreadLaunch.ThreadLaunchService["Service"]),
+      Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+        getNextTurnItemOrdinal: () => Effect.succeed(42),
+      } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       Layer.succeed(EventSink.EventSinkV2, {
         write: (input: unknown) => Queue.offer(notices, input),
       } as unknown as EventSink.EventSinkV2["Service"]),
@@ -361,6 +393,7 @@ const withRuntime = <A, E, R>(
     return yield* run({
       root,
       sent,
+      turns,
       prompts,
       notices,
       workerLookups,
@@ -383,7 +416,12 @@ describe("TeamRuntime", () => {
         Effect.gen(function* () {
           NodeFS.writeFileSync(
             NodePath.join(root, "t3.json"),
-            JSON.stringify({ scripts: [{ name: "verify", command: "node --version" }] }),
+            JSON.stringify({
+              scripts: [
+                { name: "verify", command: "node --version" },
+                { name: "compound", command: "node --version && echo done" },
+              ],
+            }),
           );
           git(root, "add", "t3.json");
           git(root, "commit", "-qm", "add verification script");
@@ -403,6 +441,39 @@ describe("TeamRuntime", () => {
             requestId: "start-named-gate",
             goal: "Verify",
           });
+          expect(yield* runtime.mcp.read({ threadId })).toMatchObject({ gateIds: ["verify"] });
+          const invalidGate = (
+            operation: "plan" | "amend",
+            expectedRevision: number,
+            gate: object,
+          ) => {
+            const dag = {
+              phases: [
+                {
+                  id: "verify",
+                  title: "Verify",
+                  nodes: [{ id: "gate", title: "Verify", kind: "gate", dependsOn: [], ...gate }],
+                },
+              ],
+            };
+            return runtime.mcp
+              .apply({
+                threadId,
+                clientRequestId: operation + JSON.stringify(gate),
+                operation,
+                expectedRevision,
+                json: JSON.stringify(
+                  operation === "plan" ? dag : { dag, summary: "Replace verification" },
+                ),
+              })
+              .pipe(Effect.flip);
+          };
+          for (const gateId of ["unknown", "compound"]) {
+            expect(yield* invalidGate("plan", started.revision, { gateId })).toMatchObject({
+              code: "invalid_request",
+              message: expect.stringContaining("gateId"),
+            });
+          }
           yield* runtime.mcp.apply({
             threadId,
             clientRequestId: "plan-named-gate",
@@ -447,7 +518,23 @@ describe("TeamRuntime", () => {
             ],
             nodeStates: { gate: { status: "pending", attempt: 0 } },
           });
-          expect(gated?.nodeStates.gate?.gate).toBeUndefined();
+          if (!gated) throw new Error("Missing gated run");
+          expect(
+            yield* invalidGate("amend", gated.revision, {
+              command: { executable: "node", args: ["--version"], cwd: "worktree" },
+            }),
+          ).toMatchObject({
+            code: "invalid_request",
+            message: expect.stringContaining("dependsOn"),
+          });
+          expect(yield* invalidGate("amend", gated.revision, { gateId: "compound" })).toMatchObject(
+            {
+              code: "invalid_request",
+              message: expect.stringContaining("gateId"),
+            },
+          );
+          expect((yield* runtime.get({ threadId })).activeRun).toEqual(gated);
+          expect(gated.nodeStates.gate?.gate).toBeUndefined();
           expect(yield* store.listPendingEffects(started.teamId)).not.toContainEqual(
             expect.objectContaining({ kind: "gate" }),
           );
@@ -456,6 +543,73 @@ describe("TeamRuntime", () => {
               NodePath.join(stateDir, "team-runs", "artifacts", started.teamId, "gates"),
             ),
           ).toBe(false);
+        }),
+      { git: true },
+    ),
+  );
+
+  it.live("launches isolated work past a waiting shared node and keeps independent results", () =>
+    withRuntime(
+      ({ launches, completeWorker }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const started = yield* runtime.start({ threadId, requestId: "parallel", goal: "Build" });
+          const agent = (id: string, isolation: "shared" | "worktree") => ({
+            id,
+            title: id,
+            kind: "agent" as const,
+            capability: "coder",
+            isolation,
+            task: "Build",
+            dependsOn: [],
+            reads: ["constraints.platform"],
+          });
+          const isolated = agent("worker", "worktree");
+          const shared = agent("ahead", "shared");
+          const dag = (nodes: readonly (typeof isolated)[]) => ({
+            phases: [{ id: "build", title: "Build", nodes }],
+          });
+          yield* runtime.mcp.apply({
+            threadId,
+            clientRequestId: "plan",
+            operation: "plan",
+            expectedRevision: started.revision,
+            json: JSON.stringify(dag([isolated])),
+          });
+          const first = yield* Queue.take(launches);
+          const running = (yield* runtime.get({ threadId })).activeRun!;
+          expect(running.nodeStates.worker?.childThreadId).toBe(first.threadId);
+          yield* runtime.mcp.apply({
+            threadId,
+            clientRequestId: "amend",
+            operation: "amend",
+            expectedRevision: running.revision,
+            json: JSON.stringify({
+              summary: "Add shared work and an independent review",
+              dag: dag([shared, isolated, agent("review", "worktree")]),
+            }),
+          });
+          const second = yield* Queue.take(launches);
+          expect(second.title).toBe("review");
+          yield* completeWorker;
+          yield* runtime.recover;
+          const third = yield* Queue.take(launches);
+          expect(third.title).toBe("ahead");
+          const current = (yield* runtime.get({ threadId })).activeRun!;
+          for (const id of ["worker", "review"]) {
+            expect(current.nodeStates[id]).toMatchObject({
+              status: "succeeded",
+              attempt: 1,
+              reworkCount: 0,
+              output: { summary: "Implemented the result", artifacts: [id + ".txt"] },
+            });
+            expect(
+              NodeFS.readFileSync(
+                NodePath.join(current.integration!.worktreePath, id + ".txt"),
+                "utf8",
+              ),
+            ).toBe("from worker\n");
+          }
         }),
       { git: true },
     ),
@@ -628,8 +782,23 @@ describe("TeamRuntime", () => {
             expectedRevision: verified.revision,
             operation: "finish" as const,
           };
+          NodeFS.writeFileSync(NodePath.join(root, "base.txt"), "local edit\n");
           const finished = yield* runtime.mcp.apply(finish);
           expect(yield* runtime.mcp.apply(finish)).toEqual(finished);
+          const dirty = yield* nextChange((event) => event.status === "paused_dirty_parent");
+          expect((yield* runtime.get({ threadId })).activeRun).toMatchObject({
+            pendingActions: [],
+            integration: { dirtyParentFiles: ["base.txt"] },
+          });
+          expect(NodeFS.readFileSync(NodePath.join(root, "base.txt"), "utf8")).toBe("local edit\n");
+          NodeFS.writeFileSync(NodePath.join(root, "base.txt"), "base\n");
+          yield* runtime.command({
+            threadId,
+            teamId: started.teamId,
+            requestId: "retry-after-clean",
+            expectedRevision: dirty.revision,
+            command: { type: "retry", target: "publish" },
+          });
           yield* nextChange(
             (event) =>
               event.changes.pendingActions?.some((action) => action.kind === "publish_checkout") ??
@@ -675,6 +844,40 @@ describe("TeamRuntime", () => {
           expect(yield* Queue.size(archived)).toBe(0);
         }),
       { git: true },
+    ),
+  );
+
+  it.effect("continues directly on the parent exactly once after declining a proposal", () =>
+    withRuntime(({ sent }) =>
+      Effect.gen(function* () {
+        const runtime = yield* TeamRuntime.TeamRuntime;
+        const proposal = yield* runtime.mcp.propose({
+          threadId,
+          clientRequestId: "offer",
+          goal: "Build",
+          reason: "Parallel work",
+          suggestedCapabilities: ["coder"],
+          estimatedPhases: 1,
+        });
+        const decline = {
+          threadId,
+          proposalId: proposal.proposalId,
+          decision: "decline" as const,
+          requestId: "decline",
+        };
+        expect(yield* runtime.respond(decline)).toEqual({ status: "declined" });
+        expect(yield* runtime.respond(decline)).toEqual({ status: "declined" });
+        expect(yield* Queue.take(sent)).toMatchObject({
+          threadId,
+          projectId,
+          mode: "queue",
+          createdBy: "system",
+          creationSource: "server",
+          text: expect.stringContaining("Proceed directly in this thread without starting a team."),
+        });
+        expect(yield* Queue.size(sent)).toBe(0);
+        expect((yield* runtime.get({ threadId })).activeRun).toBeUndefined();
+      }),
     ),
   );
 
@@ -764,6 +967,147 @@ describe("TeamRuntime", () => {
       ),
   );
 
+  it.effect.each(["completed", "failed", "interrupted"] as const)(
+    "releases scheduling after a %s change turn without an amendment",
+    (status) =>
+      withRuntime(({ root, sent, turns }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const created = yield* store.createRun({
+            snapshot: {
+              ...snapshot("running"),
+              dag: {
+                phases: [
+                  {
+                    id: "verify",
+                    title: "Verify",
+                    nodes: [
+                      {
+                        id: "gate",
+                        kind: "gate",
+                        title: "Check",
+                        dependsOn: [],
+                        command: { executable: "node", args: ["--version"], cwd: "integration" },
+                      },
+                    ],
+                  },
+                ],
+              },
+              nodeStates: { gate: nodeState("pending") },
+            },
+            runtime: context(root),
+            requestId: "seed",
+          });
+          const effects = yield* Queue.unbounded<Extract<TeamEvent, { type: "changed" }>>();
+          yield* runtime.subscribe({ threadId }).pipe(
+            Stream.runForEach((frame) =>
+              frame.type === "delta" && frame.event.type === "changed"
+                ? Queue.offer(effects, frame.event)
+                : Effect.void,
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const update = (intent: "auto" | "update") =>
+            runtime.command({
+              threadId,
+              teamId,
+              expectedRevision: created.revision,
+              requestId: intent,
+              command: { type: "change", intent, text: "Keep the current checks" },
+            });
+          const first = yield* update("update");
+          const earlier = yield* Queue.take(sent);
+          const second = yield* update("auto");
+          const latest = yield* Queue.take(sent);
+          expect(second.seq).toBeGreaterThan(first.seq);
+          const changeAfter = (seq: number) =>
+            Stream.fromQueue(effects).pipe(
+              Stream.filter((event) => event.seq > seq),
+              Stream.runHead,
+            );
+          yield* changeAfter(second.seq);
+          expect(yield* store.readContext(teamId)).toMatchObject({
+            pendingChangeTurn: { runId: latest.runId, count: 2 },
+          });
+          turns.set(earlier.runId, { ...turns.get(earlier.runId)!, status: "completed" });
+          yield* TestClock.adjust("1 second");
+          expect((yield* runtime.get({ threadId })).activeRun?.pendingActions).toEqual([]);
+          expect((yield* store.readContext(teamId))?.pendingChanges).toHaveLength(2);
+          turns.set(latest.runId, { ...turns.get(latest.runId)!, status });
+          yield* TestClock.adjust("1 second");
+          if (status !== "completed") {
+            const paused = yield* Queue.take(effects);
+            expect(paused.status).toBe("paused");
+            yield* runtime.command({
+              threadId,
+              teamId,
+              expectedRevision: paused.revision,
+              requestId: "resume",
+              command: { type: "resume" },
+            });
+          }
+          const approval = yield* Stream.fromQueue(effects).pipe(
+            Stream.filter((event) => event.status === "paused_approval"),
+            Stream.runHead,
+          );
+          expect(approval).toMatchObject({
+            _tag: "Some",
+            value: {
+              changes: { pendingActions: [{ kind: "gate_command", nodeId: "gate" }] },
+            },
+          });
+          expect((yield* store.readContext(teamId))?.pendingChanges).toEqual([]);
+        }),
+      ),
+  );
+
+  it.effect("requests synthesis again after a plain-text update to a settled plan", () =>
+    withRuntime(({ root, sent, turns }) =>
+      Effect.gen(function* () {
+        const runtime = yield* TeamRuntime.TeamRuntime;
+        const store = yield* TeamStore.TeamStore;
+        yield* store.createRun({
+          snapshot: {
+            ...snapshot("running"),
+            dag: workerDag,
+            nodeStates: { worker: nodeState("succeeded") },
+          },
+          runtime: context(root),
+          requestId: "settled",
+        });
+        yield* runtime.recover;
+        const first = yield* Queue.take(sent);
+        expect(first.text).toContain("synthesize results");
+        const run = (yield* runtime.get({ threadId })).activeRun;
+        if (!run) throw new Error("Missing settled team");
+        yield* runtime.command({
+          threadId,
+          teamId,
+          expectedRevision: run.revision,
+          requestId: "update-after-verification",
+          command: { type: "change", intent: "update", text: "Keep the current checks" },
+        });
+        const update = yield* Queue.take(sent);
+        turns.set(update.runId, { ...turns.get(update.runId)!, status: "completed" });
+        yield* runtime.recover;
+        const next = yield* Queue.take(sent);
+        expect(next.text).toContain("synthesize results");
+        expect(next.commandId).not.toBe(first.commandId);
+        const verified = (yield* runtime.get({ threadId })).activeRun;
+        if (!verified) throw new Error("Missing verified team");
+        expect(
+          yield* runtime.mcp.apply({
+            threadId,
+            clientRequestId: "finish-after-update",
+            expectedRevision: verified.revision,
+            operation: "finish",
+          }),
+        ).toMatchObject({ status: "merging" });
+      }),
+    ),
+  );
+
   it.effect("answers questions without steering or editing, but queues requirement changes", () =>
     withRuntime(({ root, sent, prompts, notices, launches }) =>
       Effect.gen(function* () {
@@ -777,7 +1121,7 @@ describe("TeamRuntime", () => {
         };
         const started = yield* runtime.start(input);
         expect(yield* runtime.start(input)).toEqual(started);
-        yield* Queue.take(sent);
+        const planning = yield* Queue.take(sent);
         const initialContext = yield* store.readContext(started.teamId);
         if (!initialContext) throw new Error("Missing team context");
         expect(initialContext.grants).toEqual(input.grants);
@@ -814,7 +1158,13 @@ describe("TeamRuntime", () => {
         expect(yield* runtime.command(question)).toEqual(answerReceipt);
         expect(yield* Queue.take(prompts)).toContain("What is the status?");
         expect(yield* Queue.take(notices)).toMatchObject({
-          events: [{ type: "turn-item.updated", payload: { message: "The team is planning." } }],
+          events: [
+            {
+              type: "turn-item.updated",
+              runId: planning.runId,
+              payload: { runId: planning.runId, ordinal: 42, message: "The team is planning." },
+            },
+          ],
         });
         const afterQuestion = (yield* runtime.get({ threadId })).activeRun;
         expect(afterQuestion?.ledger).toEqual(before?.ledger);

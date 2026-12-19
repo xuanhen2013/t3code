@@ -180,8 +180,8 @@ import {
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
-  automationRowId,
-  isAutomationMessage,
+  foldedPromptRowId,
+  isFoldedPrompt,
   LoadEarlier,
   PendingGuestMessageRow,
   type TimelineActions,
@@ -221,7 +221,7 @@ function entryCellType(entry: TimelineRow["entry"]): EntryCellType {
   switch (entry.type) {
     case "message":
       if (entry.message.role !== "user") return "assistant-message";
-      return isAutomationMessage(entry.message) ? "automation-message" : "user-message";
+      return isFoldedPrompt(entry.message) ? "automation-message" : "user-message";
     case "run-fold":
     case "thinking":
     case "work-toggle":
@@ -369,7 +369,7 @@ function expandedIdsForEntry(
 ): ReadonlyArray<string> {
   if (expandedRows.size === 0) return NO_EXPANDED_ROWS;
   if (entry.type === "message") {
-    const rowId = automationRowId(entry.message.id);
+    const rowId = foldedPromptRowId(entry.message.id);
     return expandedRows.has(rowId) ? [rowId] : NO_EXPANDED_ROWS;
   }
   if (entry.type !== "activity-group") return NO_EXPANDED_ROWS;

@@ -12,6 +12,7 @@ import {
   type TeamPendingWorkerRequest,
 } from "@t3tools/contracts";
 import { renderWorkerPromptSnapshot } from "@t3tools/shared/teamLedger";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as FileSystem from "effect/FileSystem";
@@ -40,6 +41,7 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const events = yield* EventSink.EventSinkV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fs = yield* FileSystem.FileSystem;
   const question = Effect.fn("TeamAgentRunner.question")(function* (
@@ -83,6 +85,8 @@ export const make = Effect.gen(function* () {
           ].join("\n"),
         ),
       );
+    const runId = (yield* threads.getThreadShell(threadId))?.latestRunId ?? run.anchorRunId;
+    const ordinal = yield* projections.getNextTurnItemOrdinal(threadId);
     const now = yield* DateTime.now;
     yield* events.write({
       commandId: CommandId.make(id),
@@ -90,19 +94,19 @@ export const make = Effect.gen(function* () {
         {
           id: EventId.make(id),
           threadId,
-          ...(run.anchorRunId ? { runId: run.anchorRunId } : {}),
+          ...(runId ? { runId } : {}),
           occurredAt: now,
           type: "turn-item.updated",
           payload: {
             id: TurnItemId.make(id),
             threadId,
-            runId: run.anchorRunId,
+            runId,
             nodeId: null,
             providerThreadId: null,
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
-            ordinal: 0,
+            ordinal,
             status: "completed",
             title: text,
             startedAt: now,
@@ -214,8 +218,7 @@ export const make = Effect.gen(function* () {
     text: string,
   ) {
     const id = `team/${run.teamId}/coordinator/${key}`;
-    if (yield* threads.hasReceipt(CommandId.make(id))) return;
-    yield* threads
+    const { run: turn } = yield* threads
       .sendToThread({
         ...ids(id),
         ...provenance,
@@ -225,6 +228,24 @@ export const make = Effect.gen(function* () {
         text: [coordinatorGuide, renderWorkerPromptSnapshot(run.ledger), text].join("\n\n"),
       })
       .pipe(Effect.provideService(ThreadManagement.TeamCoordinatorTurn, run.parentThreadId));
+    return turn.id;
+  });
+
+  const continueDirectly = Effect.fn("TeamAgentRunner.continueDirectly")(function* (
+    threadId: ThreadId,
+    proposalId: string,
+  ) {
+    const identity = ids("team/proposal/" + proposalId + "/decline");
+    if (yield* threads.hasReceipt(identity.commandId)) return;
+    const { thread } = yield* threads.getThreadRecords(threadId, []);
+    yield* threads.sendToThread({
+      ...identity,
+      ...provenance,
+      projectId: thread.projectId,
+      threadId,
+      mode: "queue",
+      text: "Team proposal declined. Proceed directly in this thread without starting a team.",
+    });
   });
 
   const requests = Effect.fn("TeamAgentRunner.requests")(function* (workers: readonly Worker[]) {
@@ -344,5 +365,5 @@ export const make = Effect.gen(function* () {
     });
     return true;
   });
-  return { launch, send, wake, question, result, requests, archive };
+  return { launch, send, wake, continueDirectly, question, result, requests, archive };
 });

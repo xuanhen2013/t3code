@@ -2157,6 +2157,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const deferring = yield* session(deferringToken, "deferred");
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
+      const teamNames = ["t3_team_apply", "t3_team_propose", "t3_team_read"];
       const outside = yield* session(outsideToken);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
@@ -2170,6 +2171,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "preview_open",
         "schedule_task",
         "small_budget_tool",
+        ...teamNames,
       ]);
 
       // Unlisted tools stay callable.
@@ -2275,24 +2277,22 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "preview_open",
         "schedule_task",
         "small_budget_tool",
+        ...teamNames,
       ]);
-      const teamNames = ["t3_team_apply", "t3_team_propose", "t3_team_read"];
       expect((yield* outside.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
       for (const name of teamNames) {
         expect((yield* outside.call(name, {})).error?.message).toContain(
           `Tool '${name}' not found`,
         );
       }
-      for (const current of [other, deferring]) {
-        expect((yield* current.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
-        const search = yield* current.call("tool_search", { query: "t3_team_" });
-        expect(search.result?.structuredContent).toMatchObject({
-          tools: expect.arrayContaining(teamNames.map((name) => expect.objectContaining({ name }))),
-        });
-        expect(
-          (yield* current.listed).filter((name) => name.startsWith("t3_team_")).sort(),
-        ).toEqual(teamNames);
-      }
+      expect((yield* deferring.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
+      const search = yield* deferring.call("tool_search", { query: "t3_team_" });
+      expect(search.result?.structuredContent).toMatchObject({
+        tools: expect.arrayContaining(teamNames.map((name) => expect.objectContaining({ name }))),
+      });
+      expect((yield* deferring.listed).filter((name) => name.startsWith("t3_team_"))).toEqual(
+        teamNames,
+      );
       const proxyTeamSearch = yield* proxying.call("tool_search", { query: "t3_team_" });
       expect(proxyTeamSearch.result?.structuredContent).toMatchObject({
         tools: expect.arrayContaining(teamNames.map((name) => expect.objectContaining({ name }))),

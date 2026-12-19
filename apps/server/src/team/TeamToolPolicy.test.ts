@@ -105,6 +105,8 @@ describe("Team worker MCP tool policy", () => {
       "t3_project_update",
       "t3_thread_update",
       "t3_thread_send",
+      "pull_request_create",
+      "read_pull_request",
     ]) {
       for (const { name, payload } of directAndProxy(target, { threadId: "other-thread" })) {
         expect(teamToolAllowed(enabled, name, payload), `${name} -> ${target}`).toBe(false);
@@ -117,6 +119,10 @@ describe("Team worker MCP tool policy", () => {
       "t3_team_read",
       "t3_thread_read",
       "t3_project_read",
+      "pull_request_read",
+      "pull_request_list",
+      "read_pull_request_guide",
+      "list_issues",
       "t3_submit_output",
     ]) {
       for (const { name, payload } of directAndProxy(target)) {

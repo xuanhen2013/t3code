@@ -149,6 +149,7 @@ export function resolveUserMessagePresentation(message: {
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
+  readonly systemPrompt?: true;
 } {
   if (message.role !== "user") {
     return { text: message.text, attribution: null, scheduledTaskId: undefined };
@@ -179,6 +180,14 @@ export function resolveUserMessagePresentation(message: {
       text: message.text.slice(legacyPrefix[0].length),
       attribution: "automation",
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
+    };
+  }
+  if (message.createdBy === "system") {
+    return {
+      text: message.text,
+      attribution: "t3code",
+      scheduledTaskId: undefined,
+      systemPrompt: true,
     };
   }
   return {

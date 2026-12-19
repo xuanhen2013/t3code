@@ -10,7 +10,7 @@ import {
   type TeamStartInput,
   type TeamWorkerOutput,
 } from "@t3tools/contracts";
-import { validateTeamDag } from "@t3tools/shared/teamGraph";
+import { computeImpactClosure, validateTeamDag } from "@t3tools/shared/teamGraph";
 import { renderWorkerPromptSnapshot } from "@t3tools/shared/teamLedger";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -29,11 +29,17 @@ import {
   canRework,
   gateDigest,
   initialGateDigest,
+  parseGateScript,
   runGate,
-  type GateCommand,
 } from "./TeamGateRunner.ts";
 import { nodesOf, pending, readyNodes, invalid, workerVersion, rework } from "./TeamDispatcher.ts";
-import { recoveryAction, terminal, type TeamContext, type Worker } from "./TeamRecovery.ts";
+import {
+  acknowledgeChanges,
+  recoveryAction,
+  terminal,
+  type TeamContext,
+  type Worker,
+} from "./TeamRecovery.ts";
 
 type NodeAgent = Extract<TeamDagNode, { kind: "agent" }>;
 type NodeGate = Extract<TeamDagNode, { kind: "gate" }>;
@@ -78,11 +84,7 @@ const gateRequest = ({ run, ctx }: Frame, node: NodeGate) => {
   const scripts = ctx.scripts ?? ctx.approvedScripts;
   const script =
     node.gateId && Object.hasOwn(scripts, node.gateId) ? scripts[node.gateId] : undefined;
-  let command: GateCommand | undefined = node.command;
-  if (script && /^[\w.\-/:@+= ]+$/.test(script)) {
-    const [executable, ...args] = script.trim().split(/ +/);
-    if (executable) command = { executable, args, cwd: "integration" };
-  }
+  const command = node.command ?? parseGateScript(script);
   if (!command) return;
   const dependency = node.dependsOn
     .map((id) => run.nodeStates[id]?.childThreadId)
@@ -598,7 +600,7 @@ export const make = Effect.gen(function* () {
       yield* commit(frame, {
         status: "paused_dirty_parent",
         integration,
-        pendingActions: [action],
+        pendingActions: [],
       });
       return "idle" as const;
     }
@@ -675,8 +677,25 @@ export const make = Effect.gen(function* () {
         continue;
       }
       if (task.kind === "wake" && text) {
-        yield* agents.wake(run, task.effectId, text);
-        yield* complete(task.effectId);
+        const runId = yield* agents.wake(run, task.effectId, text);
+        if (
+          ctx.pendingChanges?.length &&
+          task ===
+            inbox.findLast(
+              (item) =>
+                item.kind === "wake" &&
+                (item.effectId.startsWith("change/") || item.effectId.startsWith("post-conflict/")),
+            )
+        ) {
+          yield* commit(
+            frame,
+            {},
+            {
+              runtime: { ...ctx, pendingChangeTurn: { runId, count: ctx.pendingChanges.length } },
+              complete: task.effectId,
+            },
+          );
+        } else yield* complete(task.effectId);
         return "again" as const;
       }
       if (run.status.startsWith("paused") || (ctx.pendingChanges?.length && !ctx.conflict))
@@ -730,11 +749,36 @@ export const make = Effect.gen(function* () {
       if (task.kind === "gate" && node?.kind === "gate")
         return yield* gateJob(frame, node, task.effectId);
     }
-    if (
-      run.status.startsWith("paused") ||
-      run.status === "planning" ||
-      (ctx.pendingChanges?.length && !ctx.conflict)
-    )
+    if (ctx.pendingChanges?.length && !ctx.conflict) {
+      // All queued change wakes above have been sent. Only the latest one can release scheduling.
+      const turn = ctx.pendingChangeTurn;
+      if (!turn) {
+        // Older persisted runs did not record the coordinator turn after dispatch.
+        yield* commit(
+          frame,
+          {},
+          {
+            effects: [
+              wake(
+                "change/recover/" + run.seq,
+                "Review the outstanding requirement changes and amend if needed.",
+              ),
+            ],
+          },
+        );
+        return "again" as const;
+      }
+      const { runs } = yield* threads.getThreadRecords(run.parentThreadId, ["runs"], {
+        runIds: [turn.runId],
+      });
+      const current = runs.find((row) => row.id === turn.runId);
+      if (current && !ThreadManagement.isTerminalRunStatus(current.status)) return "wait" as const;
+      yield* commit(frame, current?.status === "completed" ? {} : { status: "paused" }, {
+        runtime: acknowledgeChanges(ctx, turn.runId),
+      });
+      return "again" as const;
+    }
+    if (run.status.startsWith("paused") || run.status === "planning")
       return workers.length ? ("wait" as const) : ("idle" as const);
     if (ctx.finishRequested) {
       if (questions.has(teamId)) return "idle" as const;
@@ -766,15 +810,12 @@ export const make = Effect.gen(function* () {
         );
         return "again" as const;
       }
-      const next = readyNodes(run)[0];
-      if (
-        next &&
-        (!workers.length ||
-          (ctx.checkouts.length &&
-            next.kind === "agent" &&
-            next.isolation === "worktree" &&
-            workers.every((w) => w.isolated)))
-      ) {
+      const parallel = ctx.checkouts.length > 0 && workers.every((w) => w.isolated);
+      const next = readyNodes(run).find(
+        (node) =>
+          !workers.length || (parallel && node.kind === "agent" && node.isolation === "worktree"),
+      );
+      if (next) {
         if (next.kind === "agent") yield* startAgent(frame, next);
         else yield* beginGate(frame, next);
         return "again" as const;
@@ -785,8 +826,8 @@ export const make = Effect.gen(function* () {
       ? "resolver"
       : graph.order.find((id) => run.nodeStates[id]?.status !== "succeeded");
     if (head) {
-      // An amendment can re-open a prerequisite while its previous consumers
-      // occupy every slot. Drain a displaced worker, but never merge it early.
+      // An amendment can reopen a prerequisite while its consumers occupy every slot.
+      // Only displaced consumers need rework. Independent workers can still integrate.
       const worker =
         workers.find((w) => w.nodeId === head) ??
         (!ctx.conflict && run.nodeStates[head]?.status === "pending" ? workers[0] : undefined);
@@ -797,7 +838,9 @@ export const make = Effect.gen(function* () {
       }
       const result = yield* agents.result(run, worker);
       if (result === undefined) return "wait" as const;
-      yield* finishWorker(frame, worker, node, result, worker.nodeId !== head);
+      const rebaseRequired =
+        worker.nodeId !== head && computeImpactClosure(run.dag, [head]).includes(worker.nodeId);
+      yield* finishWorker(frame, worker, node, result, rebaseRequired);
       return "again" as const;
     }
     const milestone = `synthesis/${run.reqVersion}/${Object.values(run.nodeStates)
@@ -811,7 +854,7 @@ export const make = Effect.gen(function* () {
           runtime: { ...ctx, milestones: [...ctx.milestones, milestone] },
           effects: [
             wake(
-              milestone,
+              milestone + "/" + run.seq,
               ctx.verifiedAfterConflict === false
                 ? "Add and run an integration verification gate after conflict resolution."
                 : "All nodes have settled. Review the ledger, synthesize results, and call finish if complete.",

@@ -85,6 +85,8 @@ import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import * as TeamRuntime from "../team/TeamRuntime.ts";
+import * as TeamStore from "../team/TeamStore.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -307,6 +309,10 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(TeamRuntime.layerMcp),
+  Layer.provide(TeamRuntime.layer),
+  Layer.provide(TeamStore.layer),
+  Layer.provide(RuntimeLayer.layerEventSink),
   Layer.provide(layerPeersAndHandoff),
 );
 

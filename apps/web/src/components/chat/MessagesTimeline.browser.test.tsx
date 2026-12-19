@@ -1727,6 +1727,19 @@ const SENDER_THREAD_ID = ThreadId.make("thread-sender");
 const AGENT_MESSAGE = "Review finished\n\nThe migration drops the index before backfilling it.";
 
 describe("MessagesTimeline agent messages", () => {
+  it("keeps coordinator instructions folded under T3 Code until expanded", async () => {
+    setup();
+    const guide = "You coordinate an accepted Team run.";
+    await using screen = await renderTimeline([
+      message(guide, { createdBy: "system", creationSource: "server" }),
+    ]);
+    const header = screen.button(/^T3 Code/);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.text()).not.toContain(guide);
+    await click(header);
+    expect(screen.text()).toContain(guide);
+  });
+
   it("folds a message from another agent into a one-line preview", async () => {
     setup();
     const onOpenThread = vi.fn();

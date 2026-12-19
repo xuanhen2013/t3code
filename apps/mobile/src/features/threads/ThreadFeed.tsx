@@ -2710,7 +2710,10 @@ function renderFeedEntry(
     if (isUser) {
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
-      const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
+      const foldRowId =
+        presentation.attribution === "agent" || presentation.systemPrompt
+          ? `agent:${message.id}`
+          : null;
       // A linked environment's agent sent it from a thread there.
       const senderRef =
         message.linkedSender ??
@@ -2773,7 +2776,7 @@ function renderFeedEntry(
           className={cn("items-end", props.userMessageGrouping.groupedWithNext ? "mb-1" : "mb-2")}
           {...(enterAnimated ? { entering: FadeInDown.duration(220) } : {})}
         >
-          {presentation.attribution === "t3code" ? (
+          {presentation.attribution === "t3code" && !presentation.systemPrompt ? (
             <Text className="mb-1 pr-1 font-t3-medium text-2xs text-foreground-muted opacity-60">
               {m(msg("Sent by T3 Code"))}
             </Text>
@@ -2846,13 +2849,21 @@ function renderFeedEntry(
                 <AgentMessageFoldHeader
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
-                  {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
-                  summary={composerFileLinksToPlainText(
-                    replaceComposerContextReferences(renderedText, (ref) => ref.label)
-                      .split(/\r?\n/)
-                      .find((line) => line.trim().length > 0)
-                      ?.trim() ?? "",
-                  ).trim()}
+                  {...(presentation.systemPrompt
+                    ? { senderTitle: "T3 Code" }
+                    : message.linkedSender
+                      ? { senderTitle: message.linkedSender.title }
+                      : {})}
+                  summary={
+                    presentation.systemPrompt
+                      ? ""
+                      : composerFileLinksToPlainText(
+                          replaceComposerContextReferences(renderedText, (ref) => ref.label)
+                            .split(/\r?\n/)
+                            .find((line) => line.trim().length > 0)
+                            ?.trim() ?? "",
+                        ).trim()
+                  }
                   expanded={foldExpanded}
                   onToggle={() => props.onToggleWorkRow(foldRowId, entry.id)}
                   iconSubtleColor={iconSubtleColor}
@@ -5379,8 +5390,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               ) {
                 return "message:assistant-progress";
               }
-              const { attribution } = resolveUserMessagePresentation(entry.message);
-              return attribution === "automation" || attribution === "agent"
+              const { attribution, systemPrompt } = resolveUserMessagePresentation(entry.message);
+              return attribution === "automation" || attribution === "agent" || systemPrompt
                 ? `message:${attribution}`
                 : `message:${entry.message.role}`;
             }}

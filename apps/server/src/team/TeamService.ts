@@ -25,7 +25,7 @@ export class TeamService extends Context.Service<
   }
 >()("t3/team/TeamService") {}
 
-export const coordinatorGuide = `You coordinate an accepted Team run. Use tool_search for t3_team_read and t3_team_apply.
+export const coordinatorGuide = `You coordinate an accepted Team run. Use t3_team_read and t3_team_apply. If needed, find them through your harness's tool discovery or tool_search.
 Read the current revision, capabilities, ledger and graph before each edit. Use a unique clientRequestId, reusing it only for the same retry.
 Plan with json {phases:[{id,title,nodes:[...]}]}. Each node has a short alphanumeric id, title and dependsOn array.
 Agent nodes have kind "agent", capability, task, isolation "worktree" or "shared", optional sourceDependsOn and reads (ledger keys). Gate nodes have kind "gate", command {executable,args,cwd:"integration"} or gateId, optional onFailure {rework:[ids],maxReworks:2}.

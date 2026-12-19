@@ -440,7 +440,7 @@ const makeTeamHarness = Effect.fn("TestTeam.makeHarness")(function* () {
   );
   const observeThread = (ref: ScopedThreadRef, values: Queue.Queue<TeamThreadState>) =>
     registry.subscribe(atoms.threadAtom(ref), (result) => {
-      if (result !== null && AsyncResult.isSuccess(result)) Queue.offerUnsafe(values, result.value);
+      if (result != null && AsyncResult.isSuccess(result)) Queue.offerUnsafe(values, result.value);
     });
   const reconnect = (environmentId: EnvironmentId) =>
     SubscriptionRef.update(
@@ -467,11 +467,13 @@ describe("team atoms", () => {
 
       const indexBValues = yield* Queue.unbounded<ReadonlyMap<ThreadId, TeamThreadAnchor>>();
       h.registry.subscribe(h.atoms.indexAtom(environmentB), (value) => {
-        if (value !== null) Queue.offerUnsafe(indexBValues, value);
+        if (value != null) Queue.offerUnsafe(indexBValues, value);
       });
       h.registry.set(h.configs(environmentB), { teamProtocolVersion: 1 } as ServerConfig);
       const indexB = yield* Queue.take(h.opened);
       expect(indexB).toMatchObject({ environmentId: environmentB, input: {} });
+      expect(h.registry.get(h.atoms.indexAtom(environmentB))).toBeUndefined();
+      expect(h.registry.get(h.atoms.threadAtom(refB))).toBeUndefined();
       yield* Queue.offer(indexB.frames, indexFrame());
       expect((yield* Queue.take(indexBValues)).size).toBe(0);
       expect(h.registry.get(h.atoms.threadAtom(refB))).toBeNull();
@@ -487,8 +489,10 @@ describe("team atoms", () => {
         environmentId: environmentA,
         input: { threadId: parentThreadId },
       });
+      expect(h.registry.get(h.atoms.threadAtom(refA))?._tag).toBe("Initial");
       yield* Queue.offer(threadA.frames, snapshot(1, empty));
       expect(yield* Queue.take(valuesA)).toEqual(empty);
+      expect(h.registry.get(h.atoms.threadAtom(refA))?._tag).toBe("Success");
       expect(h.registry.get(h.atoms.threadAtom(refB))).toBeNull();
       expect(h.subscriptions).toHaveLength(3);
     }).pipe(Effect.scoped),
@@ -527,9 +531,7 @@ describe("team atoms", () => {
       );
       expect(yield* Queue.take(valuesA)).toEqual({ ...empty, proposals: [updatedA] });
       const currentB = h.registry.get(h.atoms.threadAtom(refB));
-      expect(currentB !== null && AsyncResult.isSuccess(currentB) && currentB.value).toEqual(
-        stateB,
-      );
+      expect(currentB != null && AsyncResult.isSuccess(currentB) && currentB.value).toEqual(stateB);
       expect(h.subscriptions).toEqual([
         { environmentId: environmentA, input: {} },
         { environmentId: environmentA, input: { threadId: parentThreadId } },
@@ -560,7 +562,7 @@ describe("team atoms", () => {
 
       const indexBValues = yield* Queue.unbounded<ReadonlyMap<ThreadId, TeamThreadAnchor>>();
       h.registry.subscribe(h.atoms.indexAtom(environmentB), (value) => {
-        if (value !== null) Queue.offerUnsafe(indexBValues, value);
+        if (value != null) Queue.offerUnsafe(indexBValues, value);
       });
       h.registry.set(h.configs(environmentB), { teamProtocolVersion: 1 } as ServerConfig);
       const indexB = Option.getOrThrow(

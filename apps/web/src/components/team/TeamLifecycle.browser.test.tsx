@@ -28,6 +28,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { environmentSummaries } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
 import { ThreadNow } from "../chat/ThreadNow";
@@ -54,7 +55,11 @@ const fullScopes = [
   AuthSourceControlWriteScope,
 ];
 
-function fixture(name: string, scopes: readonly AuthEnvironmentScope[] = fullScopes) {
+function fixture(
+  name: string,
+  scopes: readonly AuthEnvironmentScope[] = fullScopes,
+  pendingIndex = false,
+) {
   const environmentId = EnvironmentId.make(`team-ui-${name}`);
   const registry = AtomRegistry.make();
   const auth = {
@@ -96,7 +101,11 @@ function fixture(name: string, scopes: readonly AuthEnvironmentScope[] = fullSco
         environmentSession.sessionStateAtom(environmentId),
         AsyncResult.success(session),
       ),
-      Atom.initialValue(serverEnvironment.team.indexAtom(environmentId), new Map()),
+      Atom.initialValue(environmentSummaries.connectedEnvironmentIdsAtom, [environmentId]),
+      Atom.initialValue(
+        serverEnvironment.team.indexAtom(environmentId),
+        pendingIndex ? undefined : new Map(),
+      ),
     ]);
     return children;
   }
@@ -105,7 +114,7 @@ function fixture(name: string, scopes: readonly AuthEnvironmentScope[] = fullSco
       <Seeded>{children}</Seeded>
     </RegistryContext.Provider>
   );
-  return { environmentId, wrap, [Symbol.dispose]: () => registry.dispose() };
+  return { environmentId, registry, wrap, [Symbol.dispose]: () => registry.dispose() };
 }
 
 function controls(
@@ -689,6 +698,30 @@ describe("team timeline cards", () => {
 });
 
 describe("team lifecycle helpers", () => {
+  it("waits for the first team index before restoring a cached thread only while connected", async () => {
+    using test = fixture("initial-index", fullScopes, true);
+    function RestoreState() {
+      const { loading } = useTeamLifecycle(scopeThreadRef(test.environmentId, parentThreadId));
+      return <div data-loading={loading} />;
+    }
+    await using screen = await render(test.wrap(<RestoreState />));
+    const loading = () =>
+      screen.container.querySelector("[data-loading]")?.getAttribute("data-loading");
+    expect(loading()).toBe("true");
+    const connections = test.registry
+      .getNodes()
+      .get(environmentSummaries.connectedEnvironmentIdsAtom)!;
+    connections.setInitialValue([]);
+    await vi.waitFor(() => expect(loading()).toBe("false"));
+    connections.setInitialValue([test.environmentId]);
+    await vi.waitFor(() => expect(loading()).toBe("true"));
+    test.registry
+      .getNodes()
+      .get(serverEnvironment.team.indexAtom(test.environmentId))!
+      .setInitialValue(new Map());
+    await vi.waitFor(() => expect(loading()).toBe("false"));
+  });
+
   it("removes only this team's background work by task prefix or worker thread", () => {
     const run = teamRun({ nodeStates: { build: teamNode({ childThreadId: workerThreadId }) } });
     const unrelated = ThreadId.make("unrelated-worker");

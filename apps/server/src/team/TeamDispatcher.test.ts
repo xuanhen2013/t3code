@@ -138,6 +138,7 @@ const initial: TeamSnapshot = {
   completedAt: null,
 };
 
+const scripts = { check: "npm test" };
 const amendedLedger: TaskLedger = {
   ...initial.ledger,
   reqVersion: 2,
@@ -171,7 +172,7 @@ describe("team dispatch planning", () => {
           yield* store.createRun({ snapshot: initial, requestId: "start" });
           const original = yield* store.readRunDetail({ threadId, teamId });
           if (original === null) throw new Error("Missing run");
-          const staleAmendment = TeamDispatcher.amendRun(original, amendedLedger);
+          const staleAmendment = TeamDispatcher.amendRun(original, amendedLedger, scripts);
 
           const docsFinished = { ...worker("docs", "succeeded"), output };
           yield* store.commit({
@@ -203,7 +204,7 @@ describe("team dispatch planning", () => {
             2,
           );
 
-          const amendment = TeamDispatcher.amendRun(afterDocs, amendedLedger);
+          const amendment = TeamDispatcher.amendRun(afterDocs, amendedLedger, scripts);
           yield* Effect.sync(() =>
             runSql(`CREATE TRIGGER fail_steer BEFORE INSERT ON team_effects
               WHEN NEW.kind = 'steer' BEGIN SELECT RAISE(ABORT, 'steer write failed'); END`),
@@ -311,7 +312,7 @@ describe("team dispatch planning", () => {
   );
 
   it("revalidates unaffected V1 results while rejecting changed, dependent, or unproven work", () => {
-    const amendment = TeamDispatcher.amendRun(initial, amendedLedger);
+    const amendment = TeamDispatcher.amendRun(initial, amendedLedger, scripts);
     const nodeStates = Object.fromEntries(
       Object.entries({ ...initial.nodeStates, ...amendment.changes.nodeStates }).filter(
         (entry): entry is [string, TeamNodeState] => entry[1] !== null,

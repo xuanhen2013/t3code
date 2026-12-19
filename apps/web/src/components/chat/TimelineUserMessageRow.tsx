@@ -685,14 +685,15 @@ function UserTimelineRow({
   const ownerAuthor =
     use(OwnerMessageAuthorContext) ?? gt({ context: "author of the user's own message" })`You`;
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
-  // Messages from other agents fold to one line so the user's own messages stay easy to find.
-  const folded = userMessage.attribution === "agent";
+  const systemPrompt = userMessage.systemPrompt === true;
+  const folded = userMessage.attribution === "agent" || systemPrompt;
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShellTitle = useQuietThreadShellSelector(folded ? senderRef : null, selectShellTitle);
   const senderTitle = senderShellTitle || row.message.linkedSender?.title.trim();
-  const senderLabel =
-    senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
+  const senderLabel = systemPrompt
+    ? author
+    : senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.
   const linkedSenderEnvironment = useEnvironment(row.message.linkedSender?.environmentId ?? null);
   const canOpenSender =
@@ -811,14 +812,15 @@ function UserTimelineRow({
     (reference) => reference.label,
   );
   const promptLink = promptLinkFor(plainText);
-  const foldSummary = folded
-    ? composerFileLinksToPlainText(
-        plainText
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? "",
-      ).trim()
-    : "";
+  const foldSummary =
+    folded && !systemPrompt
+      ? composerFileLinksToPlainText(
+          plainText
+            .split(/\r?\n/)
+            .find((line) => line.trim().length > 0)
+            ?.trim() ?? "",
+        ).trim()
+      : "";
   const mediaCopyRecords = mediaOnly
     ? resolvedContext.records.flatMap((record) => {
         const known = asKnownContextRecord(record);
@@ -1136,9 +1138,9 @@ function UserTimelineRow({
   return (
     <div
       className="group @container flex flex-col items-end gap-1"
-      data-user-message-attribution={folded ? "agent" : undefined}
+      data-user-message-attribution={folded ? userMessage.attribution : undefined}
     >
-      {userMessage.attribution === "t3code" ? (
+      {userMessage.attribution === "t3code" && !folded ? (
         <p
           className="me-1 text-2xs text-muted-foreground/70"
           data-user-message-attribution="t3code"

@@ -169,6 +169,26 @@ function policyLine(label: string) {
 }
 
 describe("team capability settings", () => {
+  it("can reset an unavailable primary model to Auto and save it", async () => {
+    const test = fixture("unlisted", {
+      settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        capabilityProfiles: { coder: profile({ primary: { ...codex, model: "retired" } }) },
+      }),
+    });
+    using writes = interceptWrites();
+    await using screen = await render(test.ui);
+    await screen.getByRole("button", { name: /^Coder/ }).click();
+    const primary = screen.getByRole("combobox", { name: "Primary model" });
+    await expect.element(primary).toHaveTextContent("codex / retired");
+    await primary.click();
+    await expect.element(page.getByRole("option", { name: "codex / retired" })).toBeDisabled();
+    await page.getByRole("option", { name: "Auto", exact: true }).click();
+    await expect.element(primary).toHaveTextContent("Auto");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(writes).toHaveBeenCalledOnce();
+    expect(test.settings().capabilityProfiles.coder?.primary).toBeNull();
+  });
+
   it("updates the unsaved preview for Auto, unhealthy providers, fallbacks, and enforcement", async () => {
     const test = fixture("preview", {
       settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { defaultModelSelection: codex }),

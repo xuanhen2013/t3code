@@ -74,6 +74,22 @@ describe("resolveUserMessageFileCards", () => {
 });
 
 describe("resolveUserMessagePresentation", () => {
+  it("attributes coordinator wakes to T3 Code without treating human messages as system prompts", () => {
+    const message = {
+      role: "user",
+      text: "Create the initial plan now.",
+      creationSource: "server",
+    } as const;
+    expect(resolveUserMessagePresentation({ ...message, createdBy: "system" })).toMatchObject({
+      attribution: "t3code",
+      systemPrompt: true,
+      text: message.text,
+    });
+    expect(
+      resolveUserMessagePresentation({ ...message, createdBy: "user" }).attribution,
+    ).toBeNull();
+  });
+
   it("shows a guest's own words and name, not the attributed text the agent reads", () => {
     expect(
       resolveUserMessagePresentation({

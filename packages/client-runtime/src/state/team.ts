@@ -68,11 +68,11 @@ export function createTeamAtoms<R, E>(
       ),
   });
   const indexAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) =>
-      get(config(environmentId))?.teamProtocolVersion === undefined
-        ? null
-        : AsyncResult.getOrElse(get(anchors({ environmentId, input: {} })), () => null),
-    ),
+    Atom.make((get) => {
+      if (get(config(environmentId))?.teamProtocolVersion === undefined) return null;
+      const index = get(anchors({ environmentId, input: {} }));
+      return index._tag === "Initial" ? undefined : AsyncResult.getOrElse(index, () => null);
+    }),
   );
   const live = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "team:thread",
@@ -88,7 +88,10 @@ export function createTeamAtoms<R, E>(
   const thread = Atom.family((key: string | null) =>
     Atom.make((get) => {
       const ref = key === null ? null : parseScopedThreadKey(key);
-      if (!ref || !get(anchor(key))) return null;
+      if (!ref) return null;
+      const index = get(indexAtom(ref.environmentId));
+      if (index === undefined) return undefined;
+      if (!index?.has(ref.threadId)) return null;
       return get(live({ environmentId: ref.environmentId, input: { threadId: ref.threadId } }));
     }),
   );

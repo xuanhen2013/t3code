@@ -734,7 +734,8 @@ export default function ChatView(props: ChatViewProps) {
     [syncingPrimaryThread],
   );
   const team = useTeamLifecycle(routeThreadDetailRef);
-  const threadDetailLoading = threadSyncPhase === "loading" || team.loading;
+  // The index can shift the restored scroll position. Only a known team's detail must hold sends.
+  const threadDetailLoading = threadSyncPhase === "loading" || team.detailLoading;
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
   const delayedThreadSyncPhase = useDelayedStatus(routeThreadKey, threadSyncPhase);
   const activeProviderThread = serverProjection?.providerThreads.find(
@@ -4310,7 +4311,7 @@ export default function ChatView(props: ChatViewProps) {
                   teamState={team.timeline}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
                   activeThreadKey={activeThreadKey}
-                  syncing={threadSyncPhase !== null || team.loading}
+                  syncing={threadSyncPhase !== null || team.detailLoading}
                   detailLoading={threadDetailLoading}
                   deferPositionRestore={team.loading}
                   citationRequest={citationRequest}

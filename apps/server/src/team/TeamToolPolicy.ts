@@ -24,7 +24,10 @@ const reads = new Set([
   "t3_worktree_list",
   "t3_submit_output",
   "t3_background_wait",
-  "read_pull_request",
+  "pull_request_read",
+  "pull_request_list",
+  "read_pull_request_guide",
+  "list_issues",
   "read_issue",
   "ci_logs",
 ]);

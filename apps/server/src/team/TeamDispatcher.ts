@@ -17,7 +17,7 @@ import {
 import { checkWorkerOutputVersion } from "@t3tools/shared/teamLedger";
 import { safeId } from "./TeamGitSnapshot.ts";
 import type { TeamEffect } from "./TeamStore.ts";
-import { canRework } from "./TeamGateRunner.ts";
+import { canRework, parseGateScript } from "./TeamGateRunner.ts";
 
 export const nodesOf = (dag: TeamDag) => dag.phases.flatMap((phase) => phase.nodes);
 export const invalid = (message: string) => new TeamRpcError({ code: "invalid_request", message });
@@ -33,17 +33,34 @@ export const pending = (version: number, prior?: TeamNodeState): TeamNodeState =
   completedAt: null,
 });
 
-export function planStates(dag: TeamDag, version: number) {
+export function planStates(
+  dag: TeamDag,
+  version: number,
+  scripts: Readonly<Record<string, string>>,
+) {
   validateTeamDag(dag);
+  const nodes = nodesOf(dag);
+  const agents = new Set(nodes.filter((node) => node.kind === "agent").map((node) => node.id));
   return Object.fromEntries(
-    nodesOf(dag).map((node) => {
+    nodes.map((node) => {
       if (
         !safeId(node.id) ||
         ["__proto__", "constructor", "prototype", "integration", "resolver"].includes(node.id)
       )
         throw invalid("Node IDs must be safe identifiers.");
-      if (node.kind === "gate" && Boolean(node.command) === Boolean(node.gateId))
-        throw invalid("Each gate needs one command or one project script ID.");
+      if (node.kind === "gate") {
+        if (Boolean(node.command) === Boolean(node.gateId))
+          throw invalid("Each gate needs one command or one project script ID.");
+        if (
+          node.gateId &&
+          (!Object.hasOwn(scripts, node.gateId) || !parseGateScript(scripts[node.gateId]))
+        )
+          throw invalid(
+            "Unknown or unsupported gateId. Choose a script from t3_team_read.gateIds or provide an executable and arguments.",
+          );
+        if (node.command?.cwd === "worktree" && !node.dependsOn.some((id) => agents.has(id)))
+          throw invalid("A worktree gate requires an agent node in dependsOn.");
+      }
       return [node.id, pending(version)];
     }),
   );
@@ -65,10 +82,15 @@ export function changeIntent(command: Extract<TeamCommand, { type: "change" }>) 
     : "update";
 }
 
-export function amendRun(run: TeamSnapshot, ledger: TaskLedger, dag = run.dag) {
+export function amendRun(
+  run: TeamSnapshot,
+  ledger: TaskLedger,
+  scripts: Readonly<Record<string, string>>,
+  dag = run.dag,
+) {
   if (ledger.reqVersion !== run.reqVersion + 1)
     throw invalid("An amendment must advance exactly one requirement version.");
-  const states: Record<string, TeamNodeState | null> = planStates(dag, ledger.reqVersion);
+  const states: Record<string, TeamNodeState | null> = planStates(dag, ledger.reqVersion, scripts);
   const old = new Map(nodesOf(run.dag).map((n) => [n.id, n]));
   const changed = new Set(computeAmendmentImpact(dag, run.ledger, ledger));
   for (const node of nodesOf(dag)) {
@@ -163,7 +185,7 @@ export function readyNodes(run: TeamSnapshot) {
       states[id]?.status === "pending" &&
       graph.dependencies.get(id)?.every(completed) &&
       graph.sourceDependencies.get(id)?.every(completed) &&
-      ready.length + active < MAX_WORKERS
+      active < MAX_WORKERS
     )
       ready.push(node);
   }

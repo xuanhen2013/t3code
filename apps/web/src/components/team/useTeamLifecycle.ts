@@ -19,6 +19,7 @@ import { msg, useMessages, type M } from "gt-react";
 import { useState } from "react";
 import { openSideThread } from "../../lib/sideChatPane";
 import { newMessageId } from "../../lib/utils";
+import { environmentSummaries } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,12 +57,17 @@ export function resolveTeamAttention(
 
 export function useTeamThread(ref: ScopedThreadRef | null) {
   const canRead = useEnvironmentScope(ref?.environmentId ?? null, AuthOrchestrationReadScope);
+  const connected = useAtomValue(
+    environmentSummaries.connectedEnvironmentIdsAtom,
+    (ids) => ref !== null && ids.includes(ref.environmentId),
+  );
   const result = useAtomValue(serverEnvironment.team.threadAtom(canRead ? ref : null));
   const state = result?._tag === "Success" ? result.value : null;
   const run = state?.activeRun;
   return {
     state,
-    loading: result?._tag === "Initial",
+    loading: connected && (result === undefined || result?._tag === "Initial"),
+    detailLoading: connected && result?._tag === "Initial",
     activeTeamRun: run && !isTeamTerminal(run.status) ? run : null,
   };
 }
@@ -150,6 +156,7 @@ export function useTeamLifecycle(activeThreadRef: ScopedThreadRef | null) {
       : null;
   return {
     loading: thread.loading,
+    detailLoading: thread.detailLoading,
     activeTeamRun: run,
     timeline: thread.state
       ? { proposals: thread.state.proposals, archivedRuns: thread.state.archivedRuns, anchor }
