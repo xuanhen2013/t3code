@@ -120,8 +120,7 @@ export function NodeCard({
             )}
           >
             {studio.build.fixRound > 0 &&
-            !studio.build.audit?.waived &&
-            studio.build.audit?.blocking
+            (!studio.build.audit || (!studio.build.audit.waived && studio.build.audit.blocking > 0))
               ? gt`Rework ${{ round: studio.build.fixRound }}/${{ max: studio.build.maxAutoFixRounds }}`
               : gt`Audit` + " · " + studio.build.challenge.model}
           </span>

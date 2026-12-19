@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   AttemptSummary,
   BuildRun,
@@ -12,6 +13,7 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { serverEnvironment } from "../../state/server";
 import { NodeCard } from "../team/studio/NodeCard";
 import { BuildConvergence } from "../team/studio/TeamConvergenceSpine";
 import { SliceInspectorDrawer } from "../team/studio/TeamNodeInspectorDrawer";
@@ -96,6 +98,7 @@ function Session({
   children: ReactNode;
 }) {
   const gt = useGT();
+  const config = useAtomValue(serverEnvironment.configValueAtom(thread.environmentId));
   const snapshot = editor.snapshot!;
   const build = wave.build!;
   const { run, attempts, records } = projection(wave, snapshot);
@@ -144,7 +147,7 @@ function Session({
     ui,
     nodes,
     memory: [],
-    providers: [],
+    providers: config?.providers ?? [],
     profiles: {},
     labels: {},
     build,

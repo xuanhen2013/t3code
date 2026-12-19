@@ -279,7 +279,14 @@ export function make(
           : plan.slices.every((s) => s.allowedPaths?.length)
             ? plan.slices.flatMap((s) => s.allowedPaths ?? [])
             : [];
-      const result = yield* trees.seal(checkout, wave.id, id, attempt.baseSha!, paths);
+      const result = yield* trees.seal(
+        checkout,
+        wave.id,
+        id,
+        attempt.baseSha!,
+        paths,
+        stage === "fix" ? checkout.baseHeadSha : attempt.baseSha!,
+      );
       yield* finish({ kind: "sealed", ...result });
     });
     const elapsed = attempt.startedAt

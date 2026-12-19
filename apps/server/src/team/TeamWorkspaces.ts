@@ -385,6 +385,7 @@ export const makeCandidates = Effect.gen(function* () {
     sealedSha: string,
     ref: string,
     cwd: string,
+    diffBaseSha: string = checkout.baseHeadSha,
   ) {
     const id = "candidate-" + digestText(attemptId);
     const snapshot = yield* inspect(checkout, {
@@ -395,7 +396,7 @@ export const makeCandidates = Effect.gen(function* () {
       repositories: [
         {
           repoId: digestText(checkout.canonicalRepoRoot),
-          baseSha: checkout.baseHeadSha,
+          baseSha: diffBaseSha,
           sealedSha,
           ref,
         },
@@ -414,6 +415,7 @@ export const makeCandidates = Effect.gen(function* () {
     attemptId: string,
     baseSha: string,
     allowedPaths: readonly string[],
+    diffBaseSha: string = baseSha,
   ) {
     const cwd = location(waveId, attemptId);
     if ((yield* fs.realPath(cwd)) !== cwd) return yield* mismatch("worker path changed");
@@ -428,7 +430,7 @@ export const makeCandidates = Effect.gen(function* () {
       requireChanges: true,
       allowedPaths,
     });
-    return yield* record(checkout, waveId, attemptId, sha, ref, cwd);
+    return yield* record(checkout, waveId, attemptId, sha, ref, cwd, diffBaseSha);
   });
   // Bind conflict repair to the exact staged result outside of conflicted
   // paths. An extra staged file cannot be smuggled into a resolution commit.
@@ -601,7 +603,16 @@ export const makeCandidates = Effect.gen(function* () {
             repo.baseSha !== checkout.baseHeadSha
           )
             return yield* finish("parent_changed");
-          if (actual.baseHeadSha !== repo.baseSha) return yield* finish("parent_changed", actual);
+          if (actual.baseHeadSha !== repo.baseSha) {
+            const advanced =
+              (yield* gitResult(cwd, [
+                "merge-base",
+                "--is-ancestor",
+                repo.baseSha,
+                actual.baseHeadSha,
+              ])).code === 0;
+            return yield* finish("parent_changed", advanced ? actual : undefined);
+          }
           if ((yield* dirtyFiles(cwd)).length) return yield* finish("patch_kept");
           if (!(yield* commitIntent)) return;
           const before = yield* freezeCheckout(cwd);

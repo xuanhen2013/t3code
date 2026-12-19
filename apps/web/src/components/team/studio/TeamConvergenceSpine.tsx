@@ -239,7 +239,7 @@ export function BuildConvergence({
           </div>
         </ShellCommandBlock>
       )}
-      {audit && (
+      {(audit || build.fixRound > 0) && (
         <p className="text-muted-foreground">
           {gt`Audit`}
           {build.fixRound > 0 && (

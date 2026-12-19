@@ -531,3 +531,90 @@ it.live("retains an untracked ignored file when disposing a sealed worktree", ()
     expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.live("omits recompose checkout when parent HEAD resets or rewrites non-fast-forward", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const priorHead = git(f.repo, "rev-parse", "HEAD");
+    NodeFS.writeFileSync(NodePath.join(f.repo, "reverted.txt"), "will revert\n");
+    git(f.repo, "add", "reverted.txt");
+    git(f.repo, "commit", "-qm", "commit to revert");
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const worker = yield* candidates.prepareTree(
+      checkout,
+      "wave-rollback",
+      "slice",
+      checkout.baseHeadSha,
+    );
+    NodeFS.writeFileSync(NodePath.join(worker, "ui.txt"), "ui change\n");
+    const { candidate } = yield* candidates.seal(
+      checkout,
+      "wave-rollback",
+      "slice",
+      checkout.baseHeadSha,
+      [],
+    );
+
+    // Forward advance passes actual checkout so Build can recompose onto new parent commit.
+    NodeFS.writeFileSync(NodePath.join(f.repo, "forward.txt"), "forward\n");
+    git(f.repo, "add", "forward.txt");
+    git(f.repo, "commit", "-qm", "forward commit");
+    const forwardActual: Array<typeof checkout | undefined> = [];
+    yield* candidates.publish(
+      checkout,
+      candidate,
+      Effect.succeed(true),
+      (_status, actual) => Effect.sync(() => void forwardActual.push(actual)),
+      false,
+    );
+    expect(forwardActual.at(-1)?.baseHeadSha).toBe(git(f.repo, "rev-parse", "HEAD"));
+
+    // Non-fast-forward rollback to priorHead must NOT pass actual checkout for auto-recompose.
+    git(f.repo, "reset", "--hard", priorHead);
+    const rollbackEvents: Array<{ status: string; actual?: typeof checkout }> = [];
+    yield* candidates.publish(
+      checkout,
+      candidate,
+      Effect.succeed(true),
+      (status, actual) =>
+        Effect.sync(() => void rollbackEvents.push({ status, ...(actual ? { actual } : {}) })),
+      false,
+    );
+    expect(rollbackEvents.at(-1)).toEqual({ status: "parent_changed" });
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(priorHead);
+    expect(NodeFS.existsSync(NodePath.join(f.repo, "reverted.txt"))).toBe(false);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live(
+  "records dependent slice baseSha so sealed candidate diff excludes upstream slice edits",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+      const checkout = yield* candidates.freeze(f.repo);
+      const workerA = yield* candidates.prepareTree(
+        checkout,
+        "wave-dep",
+        "slice-a",
+        checkout.baseHeadSha,
+      );
+      NodeFS.writeFileSync(NodePath.join(workerA, "upstream.txt"), "from slice a\n");
+      const sealedA = yield* candidates.seal(
+        checkout,
+        "wave-dep",
+        "slice-a",
+        checkout.baseHeadSha,
+        [],
+      );
+      const shaA = sealedA.candidate.repositories[0]!.sealedSha;
+      const workerB = yield* candidates.prepareTree(checkout, "wave-dep", "slice-b", shaA);
+      NodeFS.writeFileSync(NodePath.join(workerB, "downstream.txt"), "from slice b\n");
+      const sealedB = yield* candidates.seal(checkout, "wave-dep", "slice-b", shaA, []);
+      expect(sealedB.candidate.repositories[0]!.baseSha).toBe(shaA);
+      expect(sealedB.candidate.diffStats).toEqual({ filesChanged: 1, additions: 1, deletions: 0 });
+      expect(sealedB.body).toContain("downstream.txt");
+      expect(sealedB.body).not.toContain("upstream.txt");
+    }).pipe(Effect.provide(layerTest)),
+);
