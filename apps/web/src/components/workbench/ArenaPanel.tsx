@@ -69,11 +69,13 @@ function CandidateLabel({
         ? gt`Failed`
         : attempt?.status === "cancelled" || wave.status === "cancelled"
           ? gt`Cancelled`
-          : entry.gate.status === "approval"
-            ? gt`Approve gate`
-            : attempt?.status === "queued"
-              ? gt`Pending`
-              : gt`Running`;
+          : attempt?.status === "stale" || wave.waitReasons.includes("input_changed")
+            ? gt`Spec changed`
+            : entry.gate.status === "approval"
+              ? gt`Approve gate`
+              : attempt?.status === "queued"
+                ? gt`Pending`
+                : gt`Running`;
   return (
     <span
       className={cn(
@@ -355,7 +357,7 @@ export function ArenaPanel({ thread, wave, editor }: Props) {
   const published = arena.candidates.find((c) => c.id === arena.publishedId);
   const blocked = wave.publishOutcome === "patch_kept" || wave.waitReasons.includes("parent_busy");
   const hasOther = participants.some(
-    (p) => p.candidateId !== arena.publishedId && p.gate.status === "passed",
+    (p) => p.candidateId !== (arena.publishedId ?? arena.winnerId) && p.gate.status === "passed",
   );
   const choosing = wave.waitReasons.includes("user_decision");
   const changed = wave.waitReasons.includes("input_changed");
@@ -525,6 +527,18 @@ export function ArenaPanel({ thread, wave, editor }: Props) {
                 disabled={!editor.canControl || editor.pending}
                 onClick={() => control("retry")}
               >{gt`Retry merge`}</Button>
+            )}
+          {!published &&
+            hasOther &&
+            !changed &&
+            !choosing &&
+            !wave.waitReasons.includes("approval") && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!editor.canControl || editor.pending}
+                onClick={() => control("rechoose")}
+              >{gt`Choose another candidate`}</Button>
             )}
         </div>
       )}

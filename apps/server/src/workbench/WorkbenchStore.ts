@@ -434,14 +434,31 @@ function invalidateBuild(
   if (wave.arena && state.context?.arena) {
     if (state.context.arena.publishIntent)
       throw new WorkbenchRpcError({ code: "invalid_state", message: "Publication in progress." });
-    if (wave.arena.publishedId) return null;
+    if (wave.arena.publishedId || wave.status === "succeeded") return null;
+    const participants = wave.arena.participants.map((p) =>
+      p.gate.status === "approval" || p.gate.status === "running"
+        ? {
+            ...p,
+            gate: {
+              ...p.gate,
+              status: (p.gate.status === "running" ? "unknown" : "pending") as
+                | "unknown"
+                | "pending",
+            },
+          }
+        : p,
+    );
     return {
       wave: {
         ...wave,
+        arena: { ...wave.arena, participants },
         revision: wave.revision + 1,
         updatedAt: state.at,
         status: "waiting",
-        waitReasons: ["input_changed"],
+        waitReasons: [
+          "input_changed",
+          ...(wave.arena.cleanupPending?.length ? ["cleanup_pending" as const] : []),
+        ],
       },
       waveActions: [],
       attempts: state.attempts

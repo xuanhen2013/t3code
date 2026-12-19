@@ -545,7 +545,37 @@ it.live(
             service,
             (next) => waveIn(next, waveId).publishOutcome === "patch_kept",
           );
+          expect(waveIn(view, waveId).status).toBe("succeeded");
+          expect(waveIn(view, waveId).waitReasons).toEqual([]);
+          expect(waveIn(view, waveId).completedAt).toBeDefined();
           expect(waveIn(view, waveId).arena.winnerId).toBe(winner.id);
+          // Subsequent Spec edits must not retroactively invalidate a settled dirty-input Arena.
+          yield* service.patchSpec({
+            threadId,
+            requestId: "dirty-after-spec-edit",
+            patch: {
+              blockId: "goal-after-dirty",
+              expectedBlockVersion: 0,
+              value: { kind: "goal", content: "Later goal after dirty Arena settled" },
+            },
+          });
+          const afterEdit = yield* service.get({ threadId });
+          expect(waveIn(afterEdit, waveId).status).toBe("succeeded");
+          expect(waveIn(afterEdit, waveId).waitReasons).toEqual([]);
+          // User can still switch to the other passing candidate from a settled dirty-input Arena.
+          yield* service.control(
+            {
+              threadId,
+              waveId,
+              requestId: "dirty-rechoose",
+              expectedRevision: waveIn(afterEdit, waveId).revision,
+              command: "rechoose",
+            },
+            true,
+          );
+          const rechoosing = yield* service.get({ threadId });
+          expect(waveIn(rechoosing, waveId).waitReasons).toContain("user_decision");
+          expect(waveIn(rechoosing, waveId).arena.winnerId).toBeUndefined();
           expect(git(repo, "rev-parse", winner.repositories[0]!.ref)).toBe(
             winner.repositories[0]!.sealedSha,
           );

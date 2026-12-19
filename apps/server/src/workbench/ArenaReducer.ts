@@ -494,6 +494,11 @@ export function finish(
   if (attempt.stage === "publish") {
     const { publishIntent: _intent, ...plan } = context.arena;
     const published = result.kind === "publish" && result.status === "published";
+    const keptDirty =
+      result.kind === "publish" &&
+      result.status === "patch_kept" &&
+      Boolean(arena.frozenInputSha && arena.frozenInputSha !== arena.baseSha);
+    const settled = published || keptDirty;
     const busy = result.kind === "publish" && result.status === "parent_busy";
     const { error: _error, ...rest } = arena;
     const updated: ArenaState = published
@@ -503,13 +508,13 @@ export function finish(
       wave: {
         ...wave,
         arena: updated,
-        status: published ? "succeeded" : "waiting",
+        status: settled ? "succeeded" : "waiting",
         waitReasons: [
-          ...(published ? [] : busy ? ["parent_busy" as const] : ["parent_changed" as const]),
+          ...(settled ? [] : busy ? ["parent_busy" as const] : ["parent_changed" as const]),
           ...(arena.cleanupPending?.length ? ["cleanup_pending" as const] : []),
         ],
         publishOutcome: published ? "published" : busy ? "none" : "patch_kept",
-        ...(published ? { completedAt: state.at } : {}),
+        ...(settled ? { completedAt: state.at } : {}),
       },
       context: { ...context, arena: { ...plan, approvals: {} } },
       attempts: plan.retiring ? [done, job(wave, "dispose", state.attempts, location)] : [done],
@@ -653,9 +658,22 @@ export function control(
   const grant = { ...context.grant, ...intersectLimits(context.grant, limit, undefined) };
   if (grant.interactionMode === "plan") throw refused("Arena requires an editing session.");
   scope.context = { ...context, grant };
-  if (input.command === "rechoose" && wave.arena.publishedId && !state.attempts.some(active)) {
+  const currentChoice = wave.arena.publishedId ?? wave.arena.winnerId;
+  if (
+    input.command === "rechoose" &&
+    currentChoice &&
+    !state.attempts.some(active) &&
+    wave.arena.participants.some((p) => eligible(wave, p) && p.candidateId !== currentChoice)
+  ) {
     const { completedAt: _completed, ...rest } = wave;
-    scope.wave = { ...rest, arena: { ...rest.arena, winnerId: wave.arena.publishedId } };
+    const { winnerId: _winner, ...arenaRest } = rest.arena;
+    scope.wave = {
+      ...rest,
+      ...(wave.arena.publishedId ? {} : { publishOutcome: "none" as const }),
+      arena: wave.arena.publishedId
+        ? { ...arenaRest, winnerId: wave.arena.publishedId }
+        : arenaRest,
+    };
     return settle(scope, []);
   }
   if (wave.arena.winnerId) {
