@@ -145,6 +145,16 @@ function resolveProjectOverrides(
     // Sparse per-name overrides: the project adds to and switches the
     // environment's entries instead of replacing the whole value, so a server
     // or skill added to the environment later still reaches the project.
+    if (key === "capabilityProfiles") {
+      const profiles = { ...settings.capabilityProfiles };
+      for (const [id, profile] of Object.entries(overrides.capabilityProfiles ?? {})) {
+        if (profile === null) continue;
+        profiles[id] = profile;
+        sources[key] = "project";
+      }
+      effective[key] = profiles;
+      continue;
+    }
     if (key === "mcpServers") {
       effective[key] = mergeProjectMcpServers(settings.mcpServers, overrides.mcpServers);
       sources[key] = "project";
@@ -286,6 +296,15 @@ export function clearProjectSettingsOverrides(
   if (current === undefined) return null;
   const next = { ...current };
   for (const key of keys) delete next[key];
+  if (
+    keys.includes("capabilityProfiles") &&
+    current.capabilityProfiles &&
+    Object.keys(next).length > 0
+  ) {
+    next.capabilityProfiles = Object.fromEntries(
+      Object.keys(current.capabilityProfiles).map((id) => [id, null]),
+    );
+  }
   return Object.keys(next).length === 0 ? null : next;
 }
 

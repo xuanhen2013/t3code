@@ -287,10 +287,16 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
+    const { capabilityProfiles, ...rest } = entry;
+    const profiles = mergeSettingsEntries(
+      {},
+      { ...current[projectId]?.capabilityProfiles, ...capabilityProfiles },
+    );
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
-      ...pickOverrideKeys(entry, true),
+      ...pickOverrideKeys(rest, true),
+      ...(Object.keys(profiles).length > 0 ? { capabilityProfiles: profiles } : {}),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
@@ -436,6 +442,7 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    capabilityProfiles: capabilityProfilesPatch,
     removeProjectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
@@ -717,6 +724,14 @@ export function applyServerSettingsPatch(
     // transport, or keep a variable the client removed.
     ...(mcpServersPatch !== undefined
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
+      : {}),
+    ...(capabilityProfilesPatch !== undefined
+      ? {
+          capabilityProfiles: mergeSettingsEntries(
+            current.capabilityProfiles,
+            capabilityProfilesPatch,
+          ),
+        }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined

@@ -1,0 +1,514 @@
+import {
+  TaskLedger,
+  TeamArtifactKind,
+  type TeamCommandResult,
+  TeamDag,
+  TeamEvent,
+  type TeamGetInput,
+  type TeamGetResult,
+  TeamNodeState,
+  TeamProposal,
+  type TeamRunChanges,
+  type TeamRunStatus,
+  TeamRunSummary,
+  TeamSnapshot,
+  type TeamStartResult,
+  type TeamThreadAnchor,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+
+import * as ServerConfig from "../config.ts";
+import * as TeamMigrations from "./TeamMigrations.ts";
+
+export class TeamRevisionConflict extends Schema.TaggedError<TeamRevisionConflict>()(
+  "TeamRevisionConflict",
+  { expectedRevision: Schema.Number, currentRevision: Schema.Number },
+) {
+  override get message() {
+    return `Expected team revision ${this.expectedRevision}, found ${this.currentRevision}.`;
+  }
+}
+
+export class TeamStoreError extends Schema.TaggedError<TeamStoreError>()("TeamStoreError", {
+  reason: Schema.Literals([
+    "not_found",
+    "already_active",
+    "invalid_state",
+    "invalid_request",
+    "request_reused",
+    "unsafe_path",
+  ]),
+}) {
+  override get message() {
+    return `Team operation failed (${this.reason}).`;
+  }
+}
+
+interface TeamEffect {
+  readonly effectId: string;
+  readonly kind: string;
+  readonly payload: Schema.Json;
+}
+type Request = { readonly requestId: string } | { readonly clientRequestId: string };
+type RunRef = { readonly threadId: ThreadId; readonly teamId: string };
+type ArtifactRef = { readonly teamId: string; readonly artifactId: string };
+type StoreResult<A> = Effect.Effect<
+  A,
+  SqlError | Schema.SchemaError | TeamStoreError | TeamRevisionConflict
+>;
+
+export class TeamStore extends Context.Service<
+  TeamStore,
+  {
+    readonly createRun: (
+      input: Request & {
+        readonly snapshot: TeamSnapshot;
+        readonly proposalId?: string;
+        readonly effects?: readonly TeamEffect[];
+      },
+    ) => StoreResult<TeamStartResult>;
+    readonly createProposal: (
+      input: Request & { readonly proposal: TeamProposal },
+    ) => StoreResult<TeamProposal>;
+    readonly closeProposal: (
+      input: Request & {
+        readonly threadId: ThreadId;
+        readonly proposalId: string;
+        readonly status: "declined" | "cancelled";
+      },
+    ) => StoreResult<TeamProposal>;
+    readonly commit: (
+      input: Request &
+        RunRef & {
+          readonly expectedRevision: number;
+          readonly changes: TeamRunChanges;
+          readonly effects?: readonly TeamEffect[];
+        },
+    ) => StoreResult<TeamCommandResult>;
+    readonly readRunDetail: (input: RunRef) => StoreResult<TeamSnapshot | null>;
+    readonly getThreadState: (
+      input: TeamGetInput,
+    ) => StoreResult<TeamGetResult & { readonly seq: number }>;
+    readonly listThreadAnchors: () => StoreResult<readonly TeamThreadAnchor[]>;
+    readonly listEventsAfterSeq: (input: {
+      readonly threadId: ThreadId;
+      readonly teamId?: string;
+      readonly afterSeq: number;
+      readonly limit?: number;
+    }) => StoreResult<readonly TeamEvent[]>;
+    readonly listPendingEffects: (teamId: string) => StoreResult<readonly TeamEffect[]>;
+    readonly completeEffect: (input: {
+      readonly teamId: string;
+      readonly effectId: string;
+    }) => StoreResult<void>;
+    readonly registerArtifact: (
+      input: ArtifactRef & { readonly kind: TeamArtifactKind },
+    ) => StoreResult<void>;
+    readonly artifactKind: (input: ArtifactRef) => StoreResult<TeamArtifactKind | null>;
+  }
+>()("t3/team/TeamStore") {}
+
+const jsonCodec = <S extends Schema.Top>(schema: S) => {
+  const json = Schema.fromJsonString(schema);
+  return { encode: Schema.encodeEffect(json), decode: Schema.decodeEffect(json) };
+};
+const snapshotJson = jsonCodec(TeamSnapshot);
+const proposalJson = jsonCodec(TeamProposal);
+const eventJson = jsonCodec(TeamEvent);
+const summaryJson = jsonCodec(TeamRunSummary);
+const nodeJson = jsonCodec(TeamNodeState);
+const ledgerJson = jsonCodec(TaskLedger);
+const dagJson = jsonCodec(TeamDag);
+const payloadJson = jsonCodec(Schema.Json);
+const decodeArtifactKind = Schema.decodeUnknownEffect(TeamArtifactKind);
+
+const terminal = (status: TeamRunStatus) =>
+  status === "completed" || status === "cancelled" || status === "failed";
+const requestKey = (input: Request) =>
+  ("requestId" in input ? input.requestId : input.clientRequestId).trim();
+const pageLimit = (limit: number | undefined) => Math.min(500, Math.max(1, limit ?? 100));
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* TeamMigrations.migrate();
+
+  const lastSeq = Effect.fn("TeamStore.lastSeq")(function* (threadId: ThreadId) {
+    const [row] = yield* sql<{
+      seq: number | null;
+    }>`SELECT MAX(seq) AS seq FROM team_events WHERE thread_id = ${threadId}`;
+    return row?.seq ?? 0;
+  });
+
+  const receipt = Effect.fn("TeamStore.receipt")(function* (threadId: ThreadId, key: string) {
+    if (!key) return yield* new TeamStoreError({ reason: "invalid_request" });
+    const [row] = yield* sql<{ event_json: string }>`SELECT event_json FROM team_events
+      WHERE thread_id = ${threadId} AND request_id = ${key}`;
+    return row ? yield* eventJson.decode(row.event_json) : null;
+  });
+
+  const appendEvent = Effect.fn("TeamStore.appendEvent")(function* (
+    event: TeamEvent,
+    key: string | null,
+  ) {
+    const teamId =
+      event.type === "started"
+        ? event.snapshot.teamId
+        : event.type === "changed"
+          ? event.teamId
+          : (event.proposal.teamId ?? null);
+    const encoded = yield* eventJson.encode(event);
+    yield* sql`INSERT INTO team_events(thread_id, seq, team_id, request_id, event_json)
+      VALUES (${event.parentThreadId}, ${event.seq}, ${teamId}, ${key}, ${encoded})`;
+  });
+
+  const readRunDetail: TeamStore["Service"]["readRunDetail"] = Effect.fn("TeamStore.readRunDetail")(
+    function* ({ threadId, teamId }) {
+      const [row] = yield* sql<{ snapshot_json: string }>`SELECT snapshot_json FROM team_runs
+        WHERE thread_id = ${threadId} AND team_id = ${teamId}`;
+      return row ? yield* snapshotJson.decode(row.snapshot_json) : null;
+    },
+  );
+
+  const saveRun = Effect.fn("TeamStore.saveRun")(function* (
+    run: TeamSnapshot,
+    changes: TeamRunChanges | null,
+    effects: readonly TeamEffect[] = [],
+  ) {
+    const snapshot = yield* snapshotJson.encode(run);
+    const summary = yield* summaryJson.encode({ ...run, goal: run.ledger.goal });
+    if (changes === null) {
+      yield* sql`INSERT INTO team_runs
+        (team_id, thread_id, status, req_version, revision, seq, created_at, after_turn_item_id, anchor_run_id, summary_json, snapshot_json)
+        VALUES (${run.teamId}, ${run.parentThreadId}, ${run.status}, ${run.reqVersion}, ${run.revision},
+          ${run.seq}, ${run.createdAt}, ${run.afterTurnItemId}, ${run.anchorRunId}, ${summary}, ${snapshot})`;
+    } else {
+      yield* sql`UPDATE team_runs SET status = ${run.status}, req_version = ${run.reqVersion},
+        revision = ${run.revision}, seq = ${run.seq}, summary_json = ${summary}, snapshot_json = ${snapshot}
+        WHERE team_id = ${run.teamId}`;
+    }
+
+    if (!changes || changes.ledger || changes.dag) {
+      const ledger = yield* ledgerJson.encode(run.ledger);
+      const dag = yield* dagJson.encode(run.dag);
+      yield* sql`INSERT INTO team_revisions(team_id, revision, req_version, ledger_json, dag_json)
+        VALUES (${run.teamId}, ${run.revision}, ${run.reqVersion}, ${ledger}, ${dag})`;
+    }
+    for (const [nodeId, state] of Object.entries(
+      changes ? (changes.nodeStates ?? {}) : run.nodeStates,
+    )) {
+      if (!state || state.attempt === 0) continue;
+      const json = yield* nodeJson.encode(state);
+      yield* sql`INSERT INTO team_attempts(team_id, node_id, attempt, state_json)
+        VALUES (${run.teamId}, ${nodeId}, ${state.attempt}, ${json})
+        ON CONFLICT(team_id, node_id, attempt) DO UPDATE SET state_json = excluded.state_json`;
+    }
+    for (const effect of effects) {
+      const payload = yield* payloadJson.encode(effect.payload);
+      yield* sql`INSERT INTO team_effects(team_id, effect_id, seq, kind, payload_json)
+        VALUES (${run.teamId}, ${effect.effectId}, ${run.seq}, ${effect.kind}, ${payload})
+        ON CONFLICT(team_id, effect_id) DO NOTHING`;
+    }
+  });
+
+  const saveProposal = Effect.fn("TeamStore.saveProposal")(function* (
+    proposal: TeamProposal,
+    key: string | null,
+  ) {
+    const { parentThreadId, proposalId, status } = proposal;
+    const json = yield* proposalJson.encode(proposal);
+    if (status === "pending") {
+      yield* sql`INSERT INTO team_proposals
+        (proposal_id, thread_id, status, created_at, after_turn_item_id, anchor_run_id, proposal_json)
+        VALUES (${proposalId}, ${parentThreadId}, ${status}, ${proposal.createdAt},
+          ${proposal.afterTurnItemId}, ${proposal.anchorRunId}, ${json})`;
+    } else {
+      yield* sql`UPDATE team_proposals SET status = ${status}, team_id = ${proposal.teamId ?? null}, proposal_json = ${json}
+        WHERE proposal_id = ${proposalId} AND thread_id = ${parentThreadId}`;
+    }
+    const seq = (yield* lastSeq(parentThreadId)) + 1;
+    yield* appendEvent({ type: "proposal", parentThreadId, seq, proposal }, key);
+    return proposal;
+  });
+
+  const pendingProposal = Effect.fn("TeamStore.pendingProposal")(function* (
+    threadId: ThreadId,
+    proposalId: string,
+  ) {
+    const [row] = yield* sql<{ proposal_json: string }>`SELECT proposal_json FROM team_proposals
+      WHERE thread_id = ${threadId} AND proposal_id = ${proposalId} AND status = 'pending'`;
+    if (!row) return yield* new TeamStoreError({ reason: "not_found" });
+    return yield* proposalJson.decode(row.proposal_json);
+  });
+
+  const createProposal: TeamStore["Service"]["createProposal"] = Effect.fn(
+    "TeamStore.createProposal",
+  )(function* (input) {
+    const { proposal } = input;
+    const key = requestKey(input);
+    const prior = yield* receipt(proposal.parentThreadId, key);
+    if (prior) {
+      if (prior.type === "proposal" && prior.proposal.status === "pending") return prior.proposal;
+      return yield* new TeamStoreError({ reason: "request_reused" });
+    }
+    if (proposal.status !== "pending" || proposal.teamId !== undefined)
+      return yield* new TeamStoreError({ reason: "invalid_state" });
+    return yield* saveProposal(proposal, key);
+  }, sql.withTransaction);
+
+  const closeProposal: TeamStore["Service"]["closeProposal"] = Effect.fn("TeamStore.closeProposal")(
+    function* (input) {
+      const { threadId, proposalId, status } = input;
+      const key = requestKey(input);
+      const prior = yield* receipt(threadId, key);
+      if (prior) {
+        if (
+          prior.type === "proposal" &&
+          prior.proposal.proposalId === proposalId &&
+          prior.proposal.status === status
+        )
+          return prior.proposal;
+        return yield* new TeamStoreError({ reason: "request_reused" });
+      }
+      const proposal = yield* pendingProposal(threadId, proposalId);
+      return yield* saveProposal({ ...proposal, status }, key);
+    },
+    sql.withTransaction,
+  );
+
+  const createRun: TeamStore["Service"]["createRun"] = Effect.fn("TeamStore.createRun")(function* (
+    input,
+  ) {
+    const { snapshot, proposalId } = input;
+    const { parentThreadId, teamId } = snapshot;
+    const key = requestKey(input);
+    const prior = yield* receipt(parentThreadId, key);
+    if (prior) {
+      if (prior.type !== "started") return yield* new TeamStoreError({ reason: "request_reused" });
+      return { teamId: prior.snapshot.teamId, revision: prior.snapshot.revision, seq: prior.seq };
+    }
+    if (snapshot.ledger.reqVersion !== 1 || snapshot.reqVersion !== 1 || terminal(snapshot.status))
+      return yield* new TeamStoreError({ reason: "invalid_state" });
+    const active = yield* sql`SELECT 1 FROM team_runs WHERE thread_id = ${parentThreadId}
+        AND status NOT IN ('completed', 'cancelled', 'failed')`;
+    if (active.length) return yield* new TeamStoreError({ reason: "already_active" });
+    const proposal =
+      proposalId === undefined ? null : yield* pendingProposal(parentThreadId, proposalId);
+    const seq = (yield* lastSeq(parentThreadId)) + (proposal ? 2 : 1);
+    const run = { ...snapshot, revision: 1, seq };
+    yield* saveRun(run, null, input.effects);
+    if (proposal) yield* saveProposal({ ...proposal, teamId, status: "accepted" }, null);
+    yield* appendEvent({ type: "started", parentThreadId, snapshot: run, seq }, key);
+    return { teamId, revision: run.revision, seq };
+  }, sql.withTransaction);
+
+  const commit: TeamStore["Service"]["commit"] = Effect.fn("TeamStore.commit")(function* (input) {
+    const { threadId, teamId, changes, expectedRevision } = input;
+    const key = requestKey(input);
+    // A lost reply is retried with the revision from *before* the original commit.
+    const prior = yield* receipt(threadId, key);
+    if (prior) {
+      if (prior.type !== "changed" || prior.teamId !== teamId)
+        return yield* new TeamStoreError({ reason: "request_reused" });
+      return { revision: prior.revision, seq: prior.seq, status: prior.status };
+    }
+    const current = yield* readRunDetail(input);
+    if (!current) return yield* new TeamStoreError({ reason: "not_found" });
+    if (current.revision !== expectedRevision)
+      return yield* new TeamRevisionConflict({
+        expectedRevision,
+        currentRevision: current.revision,
+      });
+    const reqVersion = changes.ledger?.reqVersion ?? current.reqVersion;
+    if (
+      terminal(current.status) ||
+      reqVersion < current.reqVersion ||
+      reqVersion > current.reqVersion + 1
+    )
+      return yield* new TeamStoreError({ reason: "invalid_state" });
+    const editsPlan =
+      changes.ledger !== undefined || changes.dag !== undefined || changes.status !== undefined;
+    const revision = current.revision + (editsPlan ? 1 : 0);
+    const seq = (yield* lastSeq(threadId)) + 1;
+    const states = new Map(Object.entries(current.nodeStates));
+    for (const [id, update] of Object.entries(changes.nodeStates ?? {})) {
+      if (update === null) states.delete(id);
+      else states.set(id, update);
+    }
+    const run: TeamSnapshot = {
+      ...current,
+      ...changes,
+      nodeStates: Object.fromEntries(states),
+      reqVersion,
+      revision,
+      seq,
+    };
+    yield* saveRun(run, changes, input.effects);
+    yield* appendEvent(
+      {
+        type: "changed",
+        parentThreadId: threadId,
+        teamId,
+        reqVersion,
+        revision,
+        seq,
+        status: run.status,
+        changes,
+      },
+      key,
+    );
+    return { revision, seq, status: run.status };
+  }, sql.withTransaction);
+
+  const getThreadState: TeamStore["Service"]["getThreadState"] = Effect.fn(
+    "TeamStore.getThreadState",
+  )(function* ({ threadId, teamId, before, limit }) {
+    const filter =
+      teamId === undefined
+        ? sql`status NOT IN ('completed', 'cancelled', 'failed')`
+        : sql`team_id = ${teamId}`;
+    const [active] = yield* sql<{ snapshot_json: string }>`SELECT snapshot_json FROM team_runs
+        WHERE thread_id = ${threadId} AND ${filter}`;
+    const proposals = yield* sql<{ proposal_json: string }>`SELECT proposal_json FROM team_proposals
+        WHERE thread_id = ${threadId} ORDER BY created_at DESC, proposal_id`;
+    const archived = yield* sql<{ summary_json: string }>`SELECT summary_json FROM team_runs
+        WHERE thread_id = ${threadId} AND status IN ('completed', 'cancelled', 'failed')
+          ${before === undefined ? sql`` : sql`AND created_at < ${before}`}
+        ORDER BY created_at DESC, team_id LIMIT ${pageLimit(limit)}`;
+    return {
+      seq: yield* lastSeq(threadId),
+      ...(active ? { activeRun: yield* snapshotJson.decode(active.snapshot_json) } : {}),
+      proposals: yield* Effect.forEach(proposals, (row) => proposalJson.decode(row.proposal_json)),
+      archivedRuns: yield* Effect.forEach(archived, (row) => summaryJson.decode(row.summary_json)),
+    };
+  }, sql.withTransaction);
+
+  const listEventsAfterSeq: TeamStore["Service"]["listEventsAfterSeq"] = Effect.fn(
+    "TeamStore.listEventsAfterSeq",
+  )(function* ({ threadId, teamId, afterSeq, limit }) {
+    const rows = yield* sql<{ event_json: string }>`SELECT event_json FROM team_events
+        WHERE thread_id = ${threadId} AND seq > ${afterSeq}
+          ${teamId === undefined ? sql`` : sql`AND team_id = ${teamId}`}
+        ORDER BY seq LIMIT ${pageLimit(limit)}`;
+    return yield* Effect.forEach(rows, (row) => eventJson.decode(row.event_json));
+  });
+
+  type ProposalAnchor = TeamThreadAnchor["proposalAnchors"][number];
+  type SummaryAnchor = TeamThreadAnchor["summaryAnchors"][number];
+
+  interface ThreadEntry {
+    parentThreadId: ThreadId;
+    activeTeamId: string | null;
+    hasPendingProposal: boolean;
+    proposalAnchors: ProposalAnchor[];
+    summaryAnchors: SummaryAnchor[];
+  }
+
+  const listThreadAnchors = Effect.fn("TeamStore.listThreadAnchors")(function* () {
+    const index = new Map<ThreadId, ThreadEntry>();
+    const getAnchor = (parentThreadId: ThreadId) => {
+      const existing = index.get(parentThreadId);
+      if (existing) return existing;
+      const entry: ThreadEntry = {
+        parentThreadId,
+        activeTeamId: null,
+        hasPendingProposal: false,
+        proposalAnchors: [],
+        summaryAnchors: [],
+      };
+      index.set(parentThreadId, entry);
+      return entry;
+    };
+
+    const runs = yield* sql<SummaryAnchor & { threadId: ThreadId }>`SELECT thread_id AS threadId,
+      team_id AS teamId, status, created_at AS createdAt, after_turn_item_id AS afterTurnItemId,
+      anchor_run_id AS anchorRunId FROM team_runs ORDER BY thread_id, created_at DESC, team_id`;
+    for (const { threadId, ...anchor } of runs) {
+      const entry = getAnchor(threadId);
+      if (terminal(anchor.status)) entry.summaryAnchors.push(anchor);
+      else entry.activeTeamId = anchor.teamId;
+    }
+    const proposals = yield* sql<
+      Omit<ProposalAnchor, "teamId"> & { threadId: ThreadId; teamId: string | null }
+    >`
+      SELECT thread_id AS threadId, proposal_id AS proposalId, status, team_id AS teamId,
+        created_at AS createdAt, after_turn_item_id AS afterTurnItemId, anchor_run_id AS anchorRunId
+      FROM team_proposals ORDER BY thread_id, created_at DESC, proposal_id`;
+    for (const { threadId, teamId, ...anchor } of proposals) {
+      const entry = getAnchor(threadId);
+      if (anchor.status === "pending") entry.hasPendingProposal = true;
+      entry.proposalAnchors.push(teamId === null ? anchor : { ...anchor, teamId });
+    }
+    return [...index.values()];
+  }, sql.withTransaction);
+
+  return TeamStore.of({
+    createRun,
+    createProposal,
+    closeProposal,
+    commit,
+    readRunDetail,
+    getThreadState,
+    listThreadAnchors,
+    listEventsAfterSeq,
+    listPendingEffects: Effect.fn("TeamStore.listPendingEffects")(function* (teamId) {
+      const rows = yield* sql<{ effect_id: string; kind: string; payload_json: string }>`
+        SELECT effect_id, kind, payload_json FROM team_effects
+        WHERE team_id = ${teamId} AND completed = 0 ORDER BY seq, effect_id`;
+      return yield* Effect.forEach(rows, (row) =>
+        payloadJson
+          .decode(row.payload_json)
+          .pipe(Effect.map((payload) => ({ effectId: row.effect_id, kind: row.kind, payload }))),
+      );
+    }),
+    completeEffect: Effect.fn("TeamStore.completeEffect")(function* ({ teamId, effectId }) {
+      yield* sql`UPDATE team_effects SET completed = 1 WHERE team_id = ${teamId} AND effect_id = ${effectId}`;
+    }),
+    registerArtifact: Effect.fn("TeamStore.registerArtifact")(function* ({
+      teamId,
+      artifactId,
+      kind,
+    }) {
+      yield* sql`INSERT INTO team_artifacts(team_id, artifact_id, kind)
+        VALUES (${teamId}, ${artifactId}, ${kind})`;
+    }),
+    artifactKind: Effect.fn("TeamStore.artifactKind")(function* ({ teamId, artifactId }) {
+      const [row] = yield* sql<{ kind: string }>`SELECT kind FROM team_artifacts
+        WHERE team_id = ${teamId} AND artifact_id = ${artifactId}`;
+      return row ? yield* decodeArtifactKind(row.kind) : null;
+    }),
+  });
+});
+
+const database = Layer.unwrap(
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.join(stateDir, "team-runs");
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    if ((yield* fs.lstat(directory)).type !== "Directory")
+      return yield* new TeamStoreError({ reason: "unsafe_path" });
+    const filename = path.join(directory, "team.sqlite");
+    const existing = yield* fs.lstat(filename).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (existing && (existing.type !== "File" || Option.getOrElse(existing.nlink, () => 1n) !== 1n))
+      return yield* new TeamStoreError({ reason: "unsafe_path" });
+    return NodeSqliteClient.layer({ filename });
+  }),
+);
+
+export const layer = Layer.effect(TeamStore, make).pipe(Layer.provide(database));
