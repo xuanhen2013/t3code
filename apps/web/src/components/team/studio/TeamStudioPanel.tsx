@@ -198,7 +198,11 @@ function StudioBody({
       </header>
       <div
         id={studioScrollId(environmentId, run)}
-        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3 @[720px]:px-5"
+        className={
+          ui.activeLens === "graph" && nodes.length > 0
+            ? "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-3 py-3 @[720px]:px-5"
+            : "min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3 @[720px]:px-5"
+        }
       >
         {snapshotFailed && (
           <p className="text-warning-foreground">{gt`Team details unavailable`}</p>

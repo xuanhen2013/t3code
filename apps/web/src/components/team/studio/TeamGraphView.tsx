@@ -227,7 +227,7 @@ function Canvas({ studio, direction }: { studio: Studio; direction: Direction })
   const inspected = edges.find((edge) => edge.id === (hovered ?? pinned));
   return (
     <StudioContext value={studio}>
-      <div className="h-[clamp(340px,55dvh,680px)]">
+      <div className="min-h-60 flex-1">
         <ReactFlow<Node, Connection>
           id={id}
           nodes={graph.positions}
@@ -245,7 +245,7 @@ function Canvas({ studio, direction }: { studio: Studio; direction: Direction })
           panActivationKeyCode={null}
           zoomActivationKeyCode={null}
           fitView
-          fitViewOptions={{ ...fit, minZoom: 0.6 }}
+          fitViewOptions={{ ...fit, minZoom: 0.25 }}
           minZoom={0.08}
           maxZoom={2}
           forceColorMode={theme}
@@ -299,7 +299,7 @@ export default function TeamGraphView({ studio }: { studio: Studio }) {
     ]),
   );
   return (
-    <div ref={measure} className="overflow-hidden rounded-xl border">
+    <div ref={measure} className="flex min-h-72 flex-1 flex-col overflow-hidden rounded-xl border">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-card px-2 py-1.5 text-2xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <span className="w-5 border-t border-current" />

@@ -71,12 +71,16 @@ function Milestone({ event }: { event: TeamTimelineEvent }) {
       return gt`Merge conflict`;
     case "node_rework_triggered":
       return gt`Rework`;
-    case "run_started":
-      return (
+    case "run_started": {
+      const label = gt`Team started`;
+      return summary && summary !== label ? (
         <>
-          {gt`Team started`} · {summary}
+          {label} · {summary}
         </>
+      ) : (
+        label
       );
+    }
     case "user_change_submitted":
       return (
         <>
