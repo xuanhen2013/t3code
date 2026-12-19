@@ -187,6 +187,8 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
 
 interface StartThreadBootstrap {
   readonly createThread?: {
+    /** The team coordinator will dispatch the first turn after workspace preparation. */
+    readonly teamCoordinator?: boolean;
     readonly projectId: ProjectId;
     readonly title: string;
     readonly modelSelection: ModelSelection;
@@ -945,12 +947,16 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
-      initialMessage: {
-        messageId: input.message.messageId,
-        text: input.message.text,
-        ...(context ? { context } : {}),
-        attachments,
-      },
+      ...(bootstrap?.teamCoordinator
+        ? {}
+        : {
+            initialMessage: {
+              messageId: input.message.messageId,
+              text: input.message.text,
+              ...(context ? { context } : {}),
+              attachments,
+            },
+          }),
     });
     return yield* resend ? resendAfterSocketLoss(launch, maxResends) : launch;
   }

@@ -198,6 +198,82 @@ function draftByKey(key: string) {
   return useComposerDraftStore.getState().draftsByThreadKey[key] ?? undefined;
 }
 
+describe("composerDraftStore team arming", () => {
+  beforeEach(resetComposerDraftStore);
+
+  it("persists an empty armed draft separately for each thread and environment", () => {
+    const threadId = ThreadId.make("thread-team");
+    const local = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+    const remote = scopeThreadRef(OTHER_TEST_ENVIRONMENT_ID, threadId);
+    const other = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-team-other"));
+    const store = useComposerDraftStore.getState();
+    store.setTeamArmed(local, true);
+    store.setPrompt(remote, "remote draft");
+    store.setTeamArmed(other, true);
+    store.setPrompt(other, "other draft");
+
+    const persisted = JSON.parse(
+      JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+    );
+    const hydrated = useComposerDraftStore.persist.getOptions().merge!(
+      persisted,
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(hydrated.draftsByThreadKey[scopedThreadKey(local)]?.teamArmed).toBe(true);
+    expect(hydrated.draftsByThreadKey[scopedThreadKey(remote)]).toMatchObject({
+      prompt: "remote draft",
+    });
+    expect(hydrated.draftsByThreadKey[scopedThreadKey(remote)]?.teamArmed).not.toBe(true);
+    expect(hydrated.draftsByThreadKey[scopedThreadKey(other)]).toMatchObject({
+      prompt: "other draft",
+      teamArmed: true,
+    });
+
+    store.setTeamArmed(local, false);
+    store.setTeamArmed(other, false);
+    expect(useComposerDraftStore.getState().getComposerDraft(local)).toBeNull();
+    expect(useComposerDraftStore.getState().getComposerDraft(other)).toMatchObject({
+      prompt: "other draft",
+      teamArmed: false,
+    });
+    expect(useComposerDraftStore.getState().getComposerDraft(remote)?.prompt).toBe("remote draft");
+  });
+
+  it("disarms a local draft when it moves to another environment without losing its text", () => {
+    const draftId = DraftId.make("draft-team-move");
+    const projectId = ProjectId.make("team-project");
+    const otherProjectId = ProjectId.make("team-other-project");
+    const local = scopeProjectRef(TEST_ENVIRONMENT_ID, projectId);
+    const otherLocal = scopeProjectRef(TEST_ENVIRONMENT_ID, otherProjectId);
+    const remote = scopeProjectRef(OTHER_TEST_ENVIRONMENT_ID, otherProjectId);
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(local, draftId, { threadId: ThreadId.make("thread-team-move") });
+    store.setPrompt(draftId, "Keep this message");
+    store.setTeamArmed(draftId, true);
+
+    store.setDraftThreadContext(draftId, { projectRef: otherLocal, branch: "feature/team" });
+    expect(store.getDraftSession(draftId)).toMatchObject({
+      environmentId: TEST_ENVIRONMENT_ID,
+      projectId: otherProjectId,
+      branch: "feature/team",
+    });
+    expect(store.getComposerDraft(draftId)).toMatchObject({
+      prompt: "Keep this message",
+      teamArmed: true,
+    });
+
+    store.setDraftThreadContext(draftId, { projectRef: remote });
+    expect(store.getDraftSession(draftId)).toMatchObject({
+      environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      projectId: otherProjectId,
+    });
+    expect(store.getComposerDraft(draftId)).toMatchObject({
+      prompt: "Keep this message",
+      teamArmed: false,
+    });
+  });
+});
+
 describe("composerDraftStore addImages", () => {
   const threadId = ThreadId.make("thread-dedupe");
   const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);

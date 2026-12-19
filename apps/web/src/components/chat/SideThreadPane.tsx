@@ -37,7 +37,9 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
-import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { useTeamWorker } from "../team/useTeamLifecycle";
+import { newMessageId } from "../../lib/utils";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
@@ -191,6 +193,16 @@ export default function SideThreadPane(props: {
     ownerParentId !== null && ownerParentId !== threadId
       ? scopeThreadRef(parentRef.environmentId, ownerParentId)
       : parentRef;
+  const teamEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(parentRef.environmentId),
+    (config) => config?.teamProtocolVersion !== undefined,
+  );
+  const { activeTeamRun, teamWorker, teamManaged } = useTeamWorker(
+    teamEnabled ? ownerParentRef : null,
+    threadId,
+    thread?.lineage.teamWorker === true,
+  );
+  const teamCommand = useAtomCommand(serverEnvironment.team.command, { reportFailure: false });
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(threadMeta) ?? "subagent";
@@ -280,35 +292,57 @@ export default function SideThreadPane(props: {
     (entry) => entry.instanceId === subagentProviderInstanceId,
   );
   const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
-  const stopTarget = isSideChat
-    ? null
-    : resolvePanelSubagentStopTarget({
-        subagent: matchedSubagent,
-        childThreadId: threadId,
-        childThread: threadMeta,
-        active: subagentRunning,
-        canOperate,
-        canOperateWorkflow,
-      });
+  const stopTarget = teamWorker
+    ? canOperate && teamManaged && activeTeamRun
+      ? {
+          kind: "team" as const,
+          input: {
+            threadId: activeTeamRun.parentThreadId,
+            teamId: activeTeamRun.teamId,
+            expectedRevision: activeTeamRun.revision,
+            command: { type: "cancel" as const },
+          },
+        }
+      : null
+    : isSideChat
+      ? null
+      : resolvePanelSubagentStopTarget({
+          subagent: matchedSubagent,
+          childThreadId: threadId,
+          childThread: threadMeta,
+          active: subagentRunning,
+          canOperate,
+          canOperateWorkflow,
+        });
 
   const stopSubagent = async () => {
     if (stopTarget === null || stopping) return;
     setStopping(true);
     const result =
-      stopTarget.kind === "workflow"
-        ? await stopWorkflowCommand({
+      stopTarget.kind === "team"
+        ? await teamCommand({
             environmentId: parentRef.environmentId,
-            input: stopTarget.input,
+            input: { ...stopTarget.input, requestId: newMessageId() },
           })
-        : await interruptTurn({ environmentId: parentRef.environmentId, input: stopTarget.input });
+        : stopTarget.kind === "workflow"
+          ? await stopWorkflowCommand({
+              environmentId: parentRef.environmentId,
+              input: stopTarget.input,
+            })
+          : await interruptTurn({
+              environmentId: parentRef.environmentId,
+              input: stopTarget.input,
+            });
     setStopping(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add({
         type: "error",
         title:
-          stopTarget.kind === "workflow"
-            ? gt`Could not stop workflow`
-            : gt`Could not stop subagent`,
+          stopTarget.kind === "team"
+            ? gt`Could not stop team`
+            : stopTarget.kind === "workflow"
+              ? gt`Could not stop workflow`
+              : gt`Could not stop subagent`,
       });
     }
   };
@@ -390,7 +424,7 @@ export default function SideThreadPane(props: {
       ) : (
         <SubagentPaneHeader
           title={title}
-          onBackToSubagents={props.onBackToSubagents}
+          onBackToSubagents={teamWorker ? undefined : props.onBackToSubagents}
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={
@@ -430,9 +464,11 @@ export default function SideThreadPane(props: {
                       variant="ghost-muted"
                       size="icon-xs"
                       aria-label={
-                        stopTarget.kind === "workflow"
-                          ? gt`Stop entire workflow`
-                          : gt`Stop subagent`
+                        stopTarget.kind === "team"
+                          ? gt`Stop team run`
+                          : stopTarget.kind === "workflow"
+                            ? gt`Stop entire workflow`
+                            : gt`Stop subagent`
                       }
                       disabled={stopping}
                       onClick={() => void stopSubagent()}
@@ -445,7 +481,9 @@ export default function SideThreadPane(props: {
                     </Button>
                   }
                   label={
-                    stopTarget.kind === "workflow" ? (
+                    stopTarget.kind === "team" ? (
+                      gt`Stop team run`
+                    ) : stopTarget.kind === "workflow" ? (
                       <T>Stop entire workflow</T>
                     ) : (
                       <T>Stop subagent</T>
@@ -481,6 +519,7 @@ export default function SideThreadPane(props: {
               threadId={threadId}
               routeKind="server"
               embedded={props.parentPanel}
+              teamManaged={teamManaged}
             />
           </ComposerHandleContext>
         </BackgroundThreadContext>

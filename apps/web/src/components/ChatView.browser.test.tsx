@@ -6,9 +6,18 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  TeamRpcError,
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2ThreadLaunchResult,
+  type TeamCommandInput,
+  type TeamFrame,
+  type TeamReadArtifactInput,
+  type TeamSnapshot,
+  type TeamStartInput,
+  type TeamSubscribeInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -26,9 +35,13 @@ import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/compo
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
+import { makeThreadProjectionFixture } from "~/test-fixtures";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
+import { draftFanoutSelectionsAtom } from "~/components/chat/chatViewSend";
+import { teamNode, teamRun } from "~/components/team/teamTestFixtures";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -90,6 +103,35 @@ function holdRpc<Input>(method: string, end: Effect.Effect<never, Error>) {
     return Effect.promise(() => held).pipe(Effect.andThen(end));
   });
   return { calls, release, [Symbol.dispose]: () => answer[Symbol.dispose]() };
+}
+
+function answerTeamSubscriptions(
+  run?: TeamSnapshot,
+  updates: Stream.Stream<TeamFrame> = Stream.never,
+): Disposable {
+  return answerRpc(WS_METHODS.teamSubscribe, (input: TeamSubscribeInput) => {
+    const frame: TeamFrame = input.threadId
+      ? {
+          type: "snapshot",
+          seq: run?.seq ?? 0,
+          state: { proposals: [], archivedRuns: [], ...(run ? { activeRun: run } : {}) },
+        }
+      : {
+          type: "index",
+          anchors: run
+            ? [
+                {
+                  parentThreadId: run.parentThreadId,
+                  activeTeamId: run.teamId,
+                  hasPendingProposal: false,
+                  proposalAnchors: [],
+                  summaryAnchors: [],
+                },
+              ]
+            : [],
+        };
+    return Stream.concat(Stream.make(frame), input.threadId ? updates : Stream.never);
+  });
 }
 
 // The socket is the only fake layer.
@@ -529,6 +571,524 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await expect.element(page.getByText("Attachment 'sample.png' cannot be sent.")).toBeVisible();
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
+});
+
+it("arms and dismisses /team without sending, then preserves an edit made during start", async () => {
+  const thread = threadWithHistory("team-arm", 1);
+  using _environment = installFakeEnvironment([thread], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions();
+  const calls: TeamStartInput[] = [];
+  let finish = (_value: { teamId: string; revision: number; seq: number }) => {};
+  const reply = new Promise<{ teamId: string; revision: number; seq: number }>((resolve) => {
+    finish = resolve;
+  });
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    calls.push(input);
+    return Effect.promise(() => reply);
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  expect(page.getByRole("button", { name: "Cancel team run" }).query()).toBeNull();
+  expect(page.getByRole("group", { name: "Team message intent" }).query()).toBeNull();
+
+  await userEvent.click(editor);
+  await insertText("/team");
+  await page.getByRole("option", { name: /\/team/ }).click();
+  await expect.element(page.getByRole("button", { name: "Cancel team run" })).toBeVisible();
+  await expect.element(editor).toHaveTextContent("");
+  expect(calls).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+  await page.getByRole("button", { name: "Cancel team run" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Cancel team run" }))
+    .not.toBeInTheDocument();
+
+  await userEvent.click(editor);
+  await insertText("/team");
+  await userEvent.keyboard("{Escape}{Enter}");
+  await expect.element(page.getByRole("button", { name: "Cancel team run" })).toBeVisible();
+  await expect.element(editor).toHaveTextContent("");
+  expect(calls).toEqual([]);
+  await insertText("Build the feature");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]).toMatchObject({ threadId: thread.id, goal: "Build the feature" });
+  await userEvent.click(editor);
+  await insertText(" plus tests");
+  await userEvent.keyboard("{Enter}");
+  expect(calls).toHaveLength(1);
+  finish({ teamId: "team-arm-run", revision: 1, seq: 1 });
+  await expect
+    .element(page.getByRole("button", { name: "Cancel team run" }))
+    .not.toBeInTheDocument();
+  await expect.element(editor).toHaveTextContent("Build the feature plus tests");
+});
+
+it("keeps the goal armed after a rejected team start and retries it", async () => {
+  const thread = threadWithHistory("team-retry", 1);
+  using _environment = installFakeEnvironment([thread], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions();
+  const calls: TeamStartInput[] = [];
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    calls.push(input);
+    return calls.length === 1
+      ? Effect.fail(new TeamRpcError({ code: "unavailable", message: "Team service unavailable" }))
+      : Effect.succeed({ teamId: "team-retry-run", revision: 1, seq: 1 });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/team Build safely");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByText("Team service unavailable")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Cancel team run" })).toBeVisible();
+  await expect.element(editor).toHaveTextContent("/team Build safely");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls.map((call) => call.goal)).toEqual(["Build safely", "Build safely"]);
+  await expect.element(editor).toHaveTextContent("");
+  await expect
+    .element(page.getByRole("button", { name: "Cancel team run" }))
+    .not.toBeInTheDocument();
+});
+
+it("waits for a new thread before starting a team and retains the goal if the team start fails", async () => {
+  using _environment = installFakeEnvironment([], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions();
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  const starts: TeamStartInput[] = [];
+  let finishLaunch = (_result: OrchestrationV2ThreadLaunchResult) => {};
+  const launchResult = new Promise<OrchestrationV2ThreadLaunchResult>((resolve) => {
+    finishLaunch = resolve;
+  });
+  using _launch = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    (input: OrchestrationV2ThreadLaunchInput) => {
+      launches.push(input);
+      return Effect.promise(() => launchResult);
+    },
+  );
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    starts.push(input);
+    return Effect.fail(new TeamRpcError({ code: "unavailable", message: "Team start failed" }));
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-team-start-failure");
+  const threadId = ThreadId.make("thread-team-start-failure");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/team Build from a draft");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launches).toHaveLength(1));
+  expect(launches[0]).toMatchObject({ threadId });
+  expect(launches[0]).not.toHaveProperty("initialMessage");
+  expect(starts).toEqual([]);
+  const projection = makeThreadProjectionFixture();
+  finishLaunch({
+    threadId,
+    resumed: false,
+    projection: {
+      ...projection,
+      thread: {
+        ...projection.thread,
+        id: threadId,
+        projectId: PROJECT_ID,
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      },
+    },
+  });
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]).toMatchObject({ threadId, goal: "Build from a draft" });
+  await expect
+    .element(page.getByText("Thread started, but the team could not start."))
+    .toBeVisible();
+  await vi.waitFor(() =>
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)).toBeNull(),
+  );
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, threadId);
+  expect(
+    useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)],
+  ).toMatchObject({
+    prompt: "Build from a draft",
+    teamArmed: true,
+  });
+});
+
+it("restores an armed goal without starting a team if thread launch fails", async () => {
+  using _environment = installFakeEnvironment([], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions();
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  const starts: TeamStartInput[] = [];
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    starts.push(input);
+    return Effect.never;
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-team-launch-failure");
+  const threadId = ThreadId.make("thread-team-launch-failure");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/team Keep this goal");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+  expect(launch.calls[0]).not.toHaveProperty("initialMessage");
+  expect(starts).toEqual([]);
+  launch.release();
+  await expect.element(editor).toHaveTextContent("Keep this goal");
+  await expect.element(page.getByRole("button", { name: "Cancel team run" })).toBeVisible();
+  expect(starts).toEqual([]);
+});
+
+it("does not turn a multiple-model draft into a team run", async () => {
+  using _environment = installFakeEnvironment([], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions();
+  const starts: TeamStartInput[] = [];
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    starts.push(input);
+    return Effect.never;
+  });
+  using _launch = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    (input: OrchestrationV2ThreadLaunchInput) => {
+      launches.push(input);
+      return Effect.never;
+    },
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-team-fanout");
+  const threadId = ThreadId.make("thread-team-fanout");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const selections = draftFanoutSelectionsAtom(
+    scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, threadId)),
+  );
+  appAtomRegistry.set(selections, [
+    { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+  ]);
+  using _resetSelections = { [Symbol.dispose]: () => appAtomRegistry.set(selections, null) };
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/team Build in parallel");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByText("Finish editing the queue and choose a single model for a team run."))
+    .toBeVisible();
+  await expect.element(editor).toHaveTextContent("/team Build in parallel");
+  expect(starts).toEqual([]);
+  expect(launches).toEqual([]);
+});
+
+it("does not convert an edited queued message into a team run", async () => {
+  const history = threadWithHistory("team-queued-edit", 1);
+  const thread = {
+    ...history,
+    runs: [{ ...history.runs[0]!, status: "queued" as const, startedAt: null, completedAt: null }],
+  };
+  using _environment = installFakeEnvironment([thread], {
+    teamProtocolVersion: 1,
+    acceptCommands: true,
+  });
+  using _subscriptions = answerTeamSubscriptions();
+  const starts: TeamStartInput[] = [];
+  using _start = answerRpc(WS_METHODS.teamStart, (input: TeamStartInput) => {
+    starts.push(input);
+    return Effect.never;
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await page.getByRole("button", { name: "Edit queued message" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Cancel editing queued message" }))
+    .toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+  await insertText("/team Change the queued work");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByText("Finish editing the queue and choose a single model for a team run."))
+    .toBeVisible();
+  await expect.element(editor).toHaveTextContent("/team Change the queued work");
+  expect(starts).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "queued-run.edit")).toEqual([]);
+});
+
+it("sends the selected message intent to the active team", async () => {
+  const thread = threadWithHistory("team-intent", 1);
+  const run = teamRun({ parentThreadId: thread.id, projectId: PROJECT_ID });
+  using _environment = installFakeEnvironment([thread], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions(run);
+  const calls: TeamCommandInput[] = [];
+  using _command = answerRpc(WS_METHODS.teamCommand, (input: TeamCommandInput) => {
+    calls.push(input);
+    return Effect.succeed({ revision: run.revision + 1, seq: run.seq + 1, status: run.status });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const intents = page.getByRole("group", { name: "Team message intent" });
+  await expect.element(intents).toBeVisible();
+  await expect
+    .element(intents.getByRole("button", { name: "Auto" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await intents.getByRole("button", { name: "Question" }).click();
+  await expect
+    .element(intents.getByRole("button", { name: "Question" }))
+    .toHaveAttribute("aria-pressed", "true");
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("What is blocked?");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]).toMatchObject({
+    threadId: thread.id,
+    teamId: run.teamId,
+    expectedRevision: run.revision,
+    command: { type: "change", text: "What is blocked?", intent: "question" },
+  });
+  await expect.element(editor).toHaveTextContent("");
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+});
+
+it("keeps an ordinary chat usable while the team index is pending", async () => {
+  const thread = threadWithHistory("team-index-pending", 1);
+  using _environment = installFakeEnvironment([thread], {
+    teamProtocolVersion: 1,
+    acceptCommands: true,
+  });
+  let subscribed = false;
+  using _subscriptions = answerRpc(WS_METHODS.teamSubscribe, () => {
+    subscribed = true;
+    return Stream.never;
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await vi.waitFor(() => expect(subscribed).toBe(true));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("Continue normally");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", text: "Continue normally" }),
+    ),
+  );
+});
+
+it("holds a message while an indexed team's detail loads, then routes it to the team", async () => {
+  const thread = threadWithHistory("team-detail-loading", 1);
+  const run = teamRun({ parentThreadId: thread.id, projectId: PROJECT_ID });
+  using _environment = installFakeEnvironment([thread], {
+    teamProtocolVersion: 1,
+    acceptCommands: true,
+  });
+  let detailSubscribed = false;
+  let releaseDetail = (_frame: TeamFrame) => {};
+  const detail = new Promise<TeamFrame>((resolve) => {
+    releaseDetail = resolve;
+  });
+  using _subscriptions = answerRpc(WS_METHODS.teamSubscribe, (input: TeamSubscribeInput) => {
+    if (input.threadId) {
+      detailSubscribed = true;
+      return Stream.concat(Stream.fromEffect(Effect.promise(() => detail)), Stream.never);
+    }
+    return Stream.concat(
+      Stream.make({
+        type: "index",
+        anchors: [
+          {
+            parentThreadId: thread.id,
+            activeTeamId: run.teamId,
+            hasPendingProposal: false,
+            proposalAnchors: [],
+            summaryAnchors: [],
+          },
+        ],
+      } satisfies TeamFrame),
+      Stream.never,
+    );
+  });
+  const commands: TeamCommandInput[] = [];
+  using _command = answerRpc(WS_METHODS.teamCommand, (input: TeamCommandInput) => {
+    commands.push(input);
+    return Effect.succeed({ revision: run.revision + 1, seq: run.seq + 1, status: run.status });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await vi.waitFor(() => expect(detailSubscribed).toBe(true));
+  await userEvent.click(editor);
+  await insertText("Please update the plan");
+  await expect.element(editor).toHaveTextContent("Please update the plan");
+  await expect.element(page.getByRole("button", { name: "Messages loading" })).toBeDisabled();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(editor).toHaveTextContent("Please update the plan");
+  expect(commands).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+
+  releaseDetail({
+    type: "snapshot",
+    seq: run.seq,
+    state: { activeRun: run, proposals: [], archivedRuns: [] },
+  });
+  await expect.element(page.getByRole("group", { name: "Team message intent" })).toBeVisible();
+  await expect.element(editor).toHaveTextContent("Please update the plan");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(commands).toHaveLength(1));
+  expect(commands[0]?.command).toEqual({
+    type: "change",
+    text: "Please update the plan",
+    intent: "auto",
+  });
+});
+
+it("keeps /team as an ordinary prompt on an older server", async () => {
+  const thread = threadWithHistory("team-old-server", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  let teamCalls = 0;
+  using _subscription = answerRpc(WS_METHODS.teamSubscribe, () => {
+    teamCalls++;
+    return Stream.never;
+  });
+  using _start = answerRpc(WS_METHODS.teamStart, () => {
+    teamCalls++;
+    return Effect.never;
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  expect(page.getByRole("button", { name: "Cancel team run" }).query()).toBeNull();
+  expect(page.getByRole("group", { name: "Team message intent" }).query()).toBeNull();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/team Keep this as a normal message");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        text: "/team Keep this as a normal message",
+      }),
+    ),
+  );
+  expect(teamCalls).toBe(0);
 });
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
@@ -1275,4 +1835,187 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
+});
+
+it("updates the gate log when a team delta reports more output", async () => {
+  const thread = threadWithHistory("team-gate-live", 1);
+  let output = "Initial gate output\n";
+  const initialBytes = output.length;
+  const node = (outputBytes: number) =>
+    teamNode({
+      status: "running",
+      gate: { artifactId: "gate-log", outputBytes, tailPreview: "" },
+    });
+  const dag = (title: string): TeamSnapshot["dag"] => ({
+    phases: [
+      {
+        id: "verification",
+        title,
+        nodes: [{ id: "verify", title: "Run checks", kind: "gate", dependsOn: [] }],
+      },
+    ],
+  });
+  const run = teamRun({
+    parentThreadId: thread.id,
+    projectId: PROJECT_ID,
+    dag: dag("Verification"),
+    nodeStates: { verify: node(initialBytes) },
+  });
+  let showLiveUpdate = (_frame: TeamFrame) => {};
+  const liveUpdate = new Promise<TeamFrame>((resolve) => (showLiveUpdate = resolve));
+  using _environment = installFakeEnvironment([thread], { teamProtocolVersion: 1 });
+  using _subscriptions = answerTeamSubscriptions(
+    run,
+    Stream.concat(Stream.fromEffect(Effect.promise(() => liveUpdate)), Stream.never),
+  );
+  const reads: TeamReadArtifactInput[] = [];
+  using _read = answerRpc(WS_METHODS.teamReadArtifact, (input: TeamReadArtifactInput) => {
+    reads.push(input);
+    const offset = input.byteOffset ?? 0;
+    const next = Math.min(offset + (input.byteLimit ?? output.length), output.length);
+    return Effect.succeed({
+      teamId: input.teamId,
+      artifactId: input.artifactId,
+      kind: "gates" as const,
+      text: output.slice(offset, next),
+      byteOffset: offset,
+      nextByteOffset: next,
+      totalBytes: output.length,
+      eof: next === output.length,
+    });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  await expect.element(screen.getByRole("button", { name: "Inspect" })).toBeVisible();
+  expect(reads).toEqual([]);
+  await screen.getByRole("button", { name: "Inspect" }).click();
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("Initial gate output"));
+  expect(reads).toEqual([
+    { teamId: run.teamId, artifactId: "gate-log", byteOffset: 0, byteLimit: 65_536 },
+  ]);
+
+  output += "More live output\n";
+  const changed = (seq: number, title: string): TeamFrame => ({
+    type: "delta",
+    event: {
+      type: "changed",
+      parentThreadId: thread.id,
+      teamId: run.teamId,
+      seq,
+      revision: run.revision + seq - run.seq,
+      reqVersion: run.reqVersion,
+      status: run.status,
+      changes: { dag: dag(title), nodeStates: { verify: node(output.length) } },
+    },
+  });
+  showLiveUpdate(changed(run.seq + 1, "Verification"));
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("More live output"));
+  expect(screen.container.textContent).toContain("Initial gate output");
+  expect(reads.at(-1)).toEqual({
+    teamId: run.teamId,
+    artifactId: "gate-log",
+    byteOffset: initialBytes,
+    byteLimit: 65_536,
+  });
+  expect(reads).toHaveLength(2);
+});
+
+it("opens a managed worker from its node and stops its team from the side pane", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("team-worker-parent", 1);
+  const worker = {
+    ...threadWithHistory("team-worker-live", 1),
+    providerSubagentOf: thread.id,
+  };
+  const ordinary = {
+    ...threadWithHistory("ordinary-subagent", 1),
+    providerSubagentOf: thread.id,
+  };
+  const run = teamRun({
+    parentThreadId: thread.id,
+    projectId: PROJECT_ID,
+    dag: {
+      phases: [
+        {
+          id: "build",
+          title: "Build",
+          nodes: [
+            {
+              id: "build",
+              title: "Implement the feature",
+              kind: "agent",
+              task: "Implement",
+              capability: "coder",
+              isolation: "shared",
+              dependsOn: [],
+            },
+          ],
+        },
+      ],
+    },
+    nodeStates: { build: teamNode({ status: "running", childThreadId: worker.id }) },
+  });
+  using _environment = installFakeEnvironment([thread, worker, ordinary], {
+    teamProtocolVersion: 1,
+  });
+  using _subscriptions = answerTeamSubscriptions(run);
+  const commands: TeamCommandInput[] = [];
+  using _command = answerRpc(WS_METHODS.teamCommand, (input: TeamCommandInput) => {
+    commands.push(input);
+    return Effect.succeed({ revision: run.revision + 1, seq: run.seq + 1, status: run.status });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  await screen.getByRole("button", { name: "Inspect" }).click();
+  await screen.getByRole("button", { name: "Implement the feature" }).click();
+  const pane = screen.getByTestId("side-thread-pane");
+  await expect.element(pane.getByText("Thread team-worker-live")).toBeVisible();
+  await expect
+    .element(
+      pane.getByText("This worker is managed by the team. Send changes in the parent thread."),
+    )
+    .toBeVisible();
+  await expect.element(pane.getByTestId("composer-editor")).not.toBeInTheDocument();
+  await expect
+    .element(pane.getByRole("button", { name: "Back to subagents" }))
+    .not.toBeInTheDocument();
+  await pane.getByRole("button", { name: "Stop team run" }).click();
+  await vi.waitFor(() => expect(commands).toHaveLength(1));
+  expect(commands[0]).toMatchObject({
+    threadId: thread.id,
+    teamId: run.teamId,
+    expectedRevision: run.revision,
+    requestId: expect.any(String),
+    command: { type: "cancel" },
+  });
+
+  await act(() =>
+    useRightPanelStore
+      .getState()
+      .openThread(scopeThreadRef(ENVIRONMENT_ID, thread.id), ordinary.id),
+  );
+  await expect.element(pane.getByText("Thread ordinary-subagent")).toBeVisible();
+  await expect.element(pane.getByRole("button", { name: "Back to subagents" })).toBeVisible();
 });

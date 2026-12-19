@@ -120,22 +120,25 @@ export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase })
 }
 
 /**
- * What the thread is doing now, at the end of the timeline: what needs you, background work,
- * then the goal.
+ * At the end of the timeline, put requests for attention above the team run,
+ * background work and goal.
  */
 export function ThreadNow({
   attention,
+  team,
   work,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
+  readonly team?: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
-      {attention ? <ThreadNowLine item={attention} announce /> : null}
+      {attention ? <ThreadNowLine key={attention.id} item={attention} announce /> : null}
+      {team ? <ThreadNowLine key={team.id} item={team} /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>

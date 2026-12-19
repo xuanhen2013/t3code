@@ -1,3 +1,5 @@
+import { TeamProposalCard } from "../team/TeamProposalCard";
+import { TeamRunSummaryCard } from "../team/TeamRunSummaryCard";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -283,6 +285,8 @@ interface MessagesTimelineProps {
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
+  /** Indexed team cards can precede the saved scroll anchor. Wait for them before restoring it. */
+  deferPositionRestore?: boolean;
   runlessWorkActive?: boolean;
   activeTurnStartedAt?: string | null;
   /** Replaces "Thinking" while the active run's provider has not started a turn. */
@@ -428,6 +432,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onReplyToResponse,
   isWorking,
   syncing = false,
+  deferPositionRestore = false,
   runlessWorkActive = false,
   activeTurnStartedAt = null,
   providerStartingLabel = null,
@@ -905,7 +910,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
+  const restoreReady = !deferPositionRestore && restoringThreadPosition && rows.length > 0;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
     readonly identity: string;
@@ -1965,6 +1970,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
+                restoringThreadPosition && deferPositionRestore && "invisible",
                 // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
                 restoringThreadPosition &&
                   anchorLastUserMessage &&
@@ -2227,6 +2233,20 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         <AssistantTimelineRow row={row} />
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
+      {row.kind === "team-proposal" ? (
+        <TeamProposalCard
+          key={JSON.stringify([row.environmentId, row.id])}
+          environmentId={row.environmentId}
+          proposal={row.proposal}
+        />
+      ) : null}
+      {row.kind === "team-run-summary" ? (
+        <TeamRunSummaryCard
+          key={JSON.stringify([row.environmentId, row.id])}
+          environmentId={row.environmentId}
+          summary={row.summary}
+        />
+      ) : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}

@@ -1,7 +1,12 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
-import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
+import {
+  interleaveTeamEntries,
+  type TimelineEntriesInput,
+  type TimelineEntry,
+  type TeamTimelineState,
+} from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
@@ -19,6 +24,7 @@ import { MessagesTimeline } from "./MessagesTimeline";
  */
 export function ThreadTimeline({
   threadDetailRef,
+  teamState,
   entriesInput,
   draftEntries,
   activeThreadKey,
@@ -28,6 +34,7 @@ export function ThreadTimeline({
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
+  teamState?: TeamTimelineState | null;
   entriesInput: Omit<TimelineEntriesInput, "visibleTurnItems">;
   /** A local draft's optimistic rows; null for a server thread. */
   draftEntries: ReadonlyArray<TimelineEntry> | null;
@@ -59,7 +66,12 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
+  const timelineEntries = interleaveTeamEntries(
+    displayedEntries,
+    timelineProps.activeThreadEnvironmentId,
+    teamState ?? null,
+  );
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={timelineEntries} />
   );
 }

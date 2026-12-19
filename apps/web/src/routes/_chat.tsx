@@ -1,3 +1,9 @@
+import { useAtomMount } from "@effect/atom-react";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts";
+import { useEnvironmentsWithScope } from "../state/session";
+import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
+import { useConnectedEnvironmentIds } from "../state/environments";
+import { serverEnvironment } from "../state/server";
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 
 import { ThreadRouteView } from "../components/ThreadRouteView";
@@ -9,7 +15,15 @@ import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
+const teamIndexes = environmentAtomList("web-team-indexes", serverEnvironment.team.indexAtom);
+
 function ChatRouteLayout() {
+  const connected = useConnectedEnvironmentIds();
+  const readable = useEnvironmentsWithScope(
+    connected.map((environmentId) => ({ environmentId })),
+    AuthOrchestrationReadScope,
+  );
+  useAtomMount(teamIndexes(environmentIdsKey([...readable])));
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   return (

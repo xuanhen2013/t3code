@@ -308,7 +308,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon, UsersIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
@@ -493,6 +493,13 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  teamAvailable?: boolean;
+  teamIntent?:
+    | {
+        value: "auto" | "question" | "update";
+        onChange: (intent: "auto" | "question" | "update") => void;
+      }
+    | undefined;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -828,6 +835,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
+  const teamArmed = useComposerDraftStore(
+    (state) => state.getComposerDraft(composerDraftTarget)?.teamArmed === true,
+  );
+  const setTeamArmed = useComposerDraftStore((state) => state.setTeamArmed);
+  const changeTeamArm = useStableCallback((armed: boolean) =>
+    setTeamArmed(composerDraftTarget, armed),
+  );
   const {
     heldRequestIds,
     onDraftChange: onTypingGuardDraftChange,
@@ -1523,6 +1537,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestProjectId,
     pullRequestRepository,
     threadPullRequests,
+    teamAvailable: props.teamAvailable === true,
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
@@ -2645,6 +2660,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         else if (clearCommand()) props.onFreshSession?.();
         return;
       }
+      if (item.command === "team" && props.teamAvailable) {
+        if (
+          applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+          })
+        ) {
+          changeTeamArm(true);
+          setComposerHighlightedItemId(null);
+        }
+        return;
+      }
       if (item.command === "side" || item.command === "btw") {
         if (props.sideChatDisabledReason) return;
         const applied = applyPromptReplacement(
@@ -3339,6 +3365,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
+        team={props.teamAvailable ? { armed: teamArmed, onChange: changeTeamArm } : undefined}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
@@ -3452,11 +3479,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  const teamBanner: readonly ComposerBannerStackItem[] =
+    props.teamAvailable && teamArmed
+      ? [
+          {
+            id: "team-armed",
+            variant: "default",
+            icon: <UsersIcon />,
+            title: gt`Team run`,
+            description: gt`Send a goal to start a team.`,
+            dismissLabel: gt`Cancel team run`,
+            onDismiss: () => changeTeamArm(false),
+          },
+        ]
+      : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...teamBanner, ...replyBannerItems]
       : [
           ...props.bannerItems,
+          ...teamBanner,
           ...replyBannerItems,
           {
             id: "managed-runtime-mode",
@@ -5264,6 +5306,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onRename={renameKey}
                   onReplace={replaceKey}
                 />
+              </div>
+            ) : null}
+            {props.teamIntent ? (
+              <div
+                className="flex flex-wrap items-center gap-0.5 px-3 pb-1"
+                role="group"
+                aria-label={gt`Team message intent`}
+              >
+                {(["auto", "question", "update"] as const).map((intent) => (
+                  <Button
+                    key={intent}
+                    type="button"
+                    size="xs"
+                    variant={intent === props.teamIntent?.value ? "secondary" : "ghost"}
+                    aria-pressed={intent === props.teamIntent?.value}
+                    onClick={() => props.teamIntent?.onChange(intent)}
+                  >
+                    {intent === "auto"
+                      ? gt`Auto`
+                      : intent === "question"
+                        ? gt`Question`
+                        : gt`Update`}
+                  </Button>
+                ))}
               </div>
             ) : null}
             <ComposerPromptLengthValidation

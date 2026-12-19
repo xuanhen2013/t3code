@@ -366,6 +366,13 @@ function clearStaleFileUploadMetadata(
   return changed ? { ...draft, files } : draft;
 }
 
+// A draft can move between machines without changing its draft id. Team support
+// and capability settings belong to the machine where the user armed the draft.
+function moveDraftToEnvironment(draft: ComposerThreadDraftState, environmentId: EnvironmentId) {
+  const next = clearStaleFileUploadMetadata(draft, environmentId);
+  return next.teamArmed ? { ...next, teamArmed: false } : next;
+}
+
 export const PersistedComposerFileAttachment = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -403,6 +410,7 @@ const PersistedTerminalContextDraft = Schema.Struct({
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const PersistedComposerThreadDraftState = Schema.Struct({
+  teamArmed: Schema.optionalKey(Schema.Boolean),
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
@@ -532,6 +540,7 @@ export type ComposerContextInsertionHandler = (
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
 export interface ComposerThreadDraftState {
+  teamArmed?: boolean;
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
@@ -760,6 +769,7 @@ interface ComposerDraftStoreState {
       persistSticky?: boolean;
     },
   ) => void;
+  setTeamArmed: (target: ComposerThreadTarget, armed: boolean) => void;
   setRuntimeMode: (
     threadRef: ComposerThreadTarget,
     runtimeMode: RuntimeMode | null | undefined,
@@ -1037,6 +1047,7 @@ function composerDraftContent({
   modelSelectionByProvider: _modelSelectionByProvider,
   activeProvider: _activeProvider,
   modelSelectionExplicit: _modelSelectionExplicit,
+  teamArmed: _teamArmed,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   ...content
@@ -1141,6 +1152,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.replyTo === null &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
+    !draft.teamArmed &&
     draft.runtimeMode === null &&
     draft.interactionMode === null
   );
@@ -2424,6 +2436,7 @@ function normalizePersistedDraftsByThreadId(
       environmentContexts.length === 0 &&
       replyTo === null &&
       !hasModelData &&
+      !draftCandidate.teamArmed &&
       !runtimeMode &&
       !interactionMode
     ) {
@@ -2458,6 +2471,7 @@ function normalizePersistedDraftsByThreadId(
             ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
+      ...(draftCandidate.teamArmed ? { teamArmed: true } : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
     };
@@ -2500,7 +2514,9 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
         modelSelectionExplicit: _modelSelectionExplicit,
         ...retained
       } = draft;
-      return retained.runtimeMode || retained.interactionMode ? [[threadKey, retained]] : [];
+      return retained.teamArmed || retained.runtimeMode || retained.interactionMode
+        ? [[threadKey, retained]]
+        : [];
     }),
   );
 }
@@ -2592,6 +2608,7 @@ export function partializeComposerDraftStoreState(
       draft.environmentContexts.length === 0 &&
       draft.replyTo === null &&
       !hasModelData &&
+      !draft.teamArmed &&
       draft.runtimeMode === null &&
       draft.interactionMode === null
     ) {
@@ -2661,6 +2678,7 @@ export function partializeComposerDraftStoreState(
             ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
+      ...(draft.teamArmed ? { teamArmed: true } : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
     };
@@ -2972,6 +2990,7 @@ function toHydratedThreadDraft(
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+    ...(persistedDraft.teamArmed ? { teamArmed: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
   };
@@ -3182,10 +3201,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               existingThread.environmentId !== projectRef.environmentId &&
               existingDraft !== undefined
             ) {
-              const nextDraft = clearStaleFileUploadMetadata(
-                existingDraft,
-                projectRef.environmentId,
-              );
+              const nextDraft = moveDraftToEnvironment(existingDraft, projectRef.environmentId);
               if (nextDraft !== existingDraft) {
                 nextDraftsByThreadKey = {
                   ...state.draftsByThreadKey,
@@ -3349,7 +3365,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const existingDraft = state.draftsByThreadKey[threadKey];
             const nextDraft =
               existing.environmentId !== nextProjectRef.environmentId && existingDraft !== undefined
-                ? clearStaleFileUploadMetadata(existingDraft, nextProjectRef.environmentId)
+                ? moveDraftToEnvironment(existingDraft, nextProjectRef.environmentId)
                 : undefined;
             return {
               draftThreadsByThreadKey: {
@@ -3764,6 +3780,19 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   }
                 : {}),
             };
+          });
+        },
+        setTeamArmed: (target, armed) => {
+          const key = resolveComposerDraftKey(get(), target);
+          if (!key) return;
+          set((state) => {
+            const draft = state.draftsByThreadKey[key];
+            if (Boolean(draft?.teamArmed) === armed) return state;
+            const next = { ...(draft ?? createEmptyThreadDraft()), teamArmed: armed };
+            const draftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(next)) delete draftsByThreadKey[key];
+            else draftsByThreadKey[key] = next;
+            return { draftsByThreadKey };
           });
         },
         setRuntimeMode: (threadRef, runtimeMode) => {

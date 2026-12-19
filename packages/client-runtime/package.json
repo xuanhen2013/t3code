@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./team": "./src/team.ts",
+    "./state/team": "./src/state/team.ts",
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./list-format": "./src/listFormat.ts",
