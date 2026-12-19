@@ -61,6 +61,7 @@ import * as PullRequestReadCache from "../pullRequest/PullRequestReadCache.ts";
 import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TeamService from "../team/TeamService.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
@@ -79,6 +80,8 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as TeamHandlers from "./toolkits/team/handlers.ts";
+import { TeamToolkit } from "./toolkits/team/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
@@ -1929,6 +1932,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");
+      const outsideToken = "outside-team-test";
+      const outsideScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: `client:${outsideToken}`,
+        thread: undefined,
+        client: { sessionId: outsideToken, label: "Outside", access: "full-access" },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
       const tool = (name: string, description: string) =>
         Tool.make(name, {
           description,
@@ -2003,6 +2015,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           }),
         ),
       ).pipe(Layer.provide(DeviceService.layer.pipe(Layer.provide(NetService.layer))));
+      const teamCalls: string[] = [];
       const serverLayer = McpHttpServer.layerMcpTransport(
         Layer.mergeAll(
           McpHttpServer.toolkitRegistration(
@@ -2018,10 +2031,52 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           ),
           McpHttpServer.layerDeviceToolkit,
           McpHttpServer.layerToolSearch,
+          McpHttpServer.toolkitRegistration(TeamToolkit, TeamHandlers.layer),
         ),
       ).pipe(
         Layer.provide(layerDevice),
         Layer.provide(layerLiveThreadShell),
+        Layer.provide(
+          Layer.succeed(
+            TeamService.TeamService,
+            TeamService.TeamService.of({
+              propose: (input) =>
+                Effect.sync(() => {
+                  teamCalls.push("propose");
+                  return {
+                    proposalId: "proposal",
+                    parentThreadId: input.threadId,
+                    goal: input.goal,
+                    reason: input.reason,
+                    suggestedCapabilities: input.suggestedCapabilities,
+                    estimatedPhases: input.estimatedPhases,
+                    status: "pending" as const,
+                    afterTurnItemId: null,
+                    anchorRunId: null,
+                    createdAt: "2026-11-01T00:00:00.000Z",
+                  };
+                }),
+              read: () => Effect.sync(() => (teamCalls.push("read"), {})),
+              apply: () =>
+                Effect.sync(
+                  () => (
+                    teamCalls.push("apply"),
+                    { revision: 1, seq: 1, status: "running" as const }
+                  ),
+                ),
+            }),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(McpHttpServer.McpClientAuthenticator, {
+            authenticate: (request) =>
+              Effect.succeed(
+                request.headers.authorization === `Bearer ${outsideToken}`
+                  ? outsideScope
+                  : undefined,
+              ),
+          }),
+        ),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
         Layer.provide(Layer.succeedContext(registryContext)),
       );
@@ -2102,6 +2157,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const deferring = yield* session(deferringToken, "deferred");
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
+      const outside = yield* session(outsideToken);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([
@@ -2115,6 +2171,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "schedule_task",
         "small_budget_tool",
       ]);
+
       // Unlisted tools stay callable.
       expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({
         ok: true,
@@ -2141,17 +2198,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       });
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
 
-      expect(
-        (yield* proxying.call("tool_search", { query: "remind me tomorrow" })).result
-          ?.structuredContent,
-      ).toEqual({
-        tools: [
-          {
-            name: "schedule_task",
-            description: "Schedules a task.",
-            inputSchema: expect.objectContaining({ type: "object" }),
-          },
-        ],
+      const reminderResults = (yield* proxying.call("tool_search", { query: "remind me tomorrow" }))
+        .result?.structuredContent as { readonly tools: ReadonlyArray<unknown> };
+      expect(reminderResults.tools[0]).toEqual({
+        name: "schedule_task",
+        description: "Schedules a task.",
+        inputSchema: expect.objectContaining({ type: "object" }),
       });
 
       // An oversized schema falls back to name + description so the whole response stays <= 8 KB, while small matches keep schemas.
@@ -2224,6 +2276,29 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         "schedule_task",
         "small_budget_tool",
       ]);
+      const teamNames = ["t3_team_apply", "t3_team_propose", "t3_team_read"];
+      expect((yield* outside.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
+      for (const name of teamNames) {
+        expect((yield* outside.call(name, {})).error?.message).toContain(
+          `Tool '${name}' not found`,
+        );
+      }
+      for (const current of [other, deferring]) {
+        expect((yield* current.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
+        const search = yield* current.call("tool_search", { query: "t3_team_" });
+        expect(search.result?.structuredContent).toMatchObject({
+          tools: expect.arrayContaining(teamNames.map((name) => expect.objectContaining({ name }))),
+        });
+        expect(
+          (yield* current.listed).filter((name) => name.startsWith("t3_team_")).sort(),
+        ).toEqual(teamNames);
+      }
+      const proxyTeamSearch = yield* proxying.call("tool_search", { query: "t3_team_" });
+      expect(proxyTeamSearch.result?.structuredContent).toMatchObject({
+        tools: expect.arrayContaining(teamNames.map((name) => expect.objectContaining({ name }))),
+      });
+      expect((yield* proxying.listed).filter((name) => name.startsWith("t3_team_"))).toEqual([]);
+      expect(teamCalls).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

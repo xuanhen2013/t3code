@@ -4701,6 +4701,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
+    const coordinator =
+      command.teamCoordinatorId === undefined ? null : yield* findThread(command.teamCoordinatorId);
+    if (
+      command.teamCoordinatorId !== undefined &&
+      (command.creationSource !== "server" ||
+        command.createdBy !== "system" ||
+        !coordinator ||
+        coordinator.deletedAt !== null ||
+        coordinator.archivedAt !== null ||
+        coordinator.projectId !== command.projectId ||
+        coordinator.lineage.teamWorker ||
+        exceededDispatchModeLimit(coordinator, command) !== undefined)
+    ) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Invalid team coordinator.",
+      });
+    }
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4737,10 +4756,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       lineage: {
-        parentThreadId: null,
+        parentThreadId: coordinator?.id ?? null,
         relationshipToParent: null,
-        rootThreadId: command.threadId,
+        rootThreadId: coordinator?.lineage.rootThreadId ?? command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+        ...(coordinator ? { workflowStep: true, teamWorker: true } : {}),
       },
       forkedFrom: null,
       createdAt: now,

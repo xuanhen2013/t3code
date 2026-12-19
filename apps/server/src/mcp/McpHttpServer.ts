@@ -95,6 +95,9 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { TeamToolkit } from "./toolkits/team/tools.ts";
+import * as TeamHandlers from "./toolkits/team/handlers.ts";
+import * as TeamToolPolicy from "../team/TeamToolPolicy.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1965,6 +1968,10 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
+      if (target.startsWith("t3_team_"))
+        return (
+          providerSessionId !== undefined && exposure.isListed(providerSessionId, target, mode)
+        );
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
@@ -2042,8 +2049,39 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
+// Inspect the outer call before the tool_call proxy forwards its raw arguments.
+export const layerTeamToolPolicy = McpServer.middleware(
+  Effect.gen(function* () {
+    const allowed = yield* TeamToolPolicy.make;
+    return (effect, options) => {
+      if (options.method !== "tools/call") return effect;
+      return Effect.gen(function* () {
+        const caller = Option.getOrUndefined(
+          yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+        )?.thread;
+        const args = options.payload;
+        if (
+          caller &&
+          !(yield* allowed(caller.threadId, options.target, args).pipe(
+            Effect.orElseSucceed(() => false),
+          ))
+        )
+          return yield* new McpSchema.InvalidParams({
+            message: "This tool is unavailable to the team worker.",
+          });
+        return yield* effect;
+      });
+    };
+  }),
+  { global: true },
+);
+
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerMilestoneEvents,
+    servedToolkitRegistration(TeamToolkit, TeamHandlers.layer),
+    layerTeamToolPolicy,
+  ).pipe(Layer.provide(ToolFailures.layer)),
 );

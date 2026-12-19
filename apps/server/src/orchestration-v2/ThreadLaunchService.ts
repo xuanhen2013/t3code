@@ -144,6 +144,7 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  readonly teamCoordinatorId?: ThreadId;
 }
 
 type PreparationInput = Pick<
@@ -415,12 +416,14 @@ const make = Effect.gen(function* () {
 
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
   const askedByAgent = (
-    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
+    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy" | "lineage">,
     message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
   ): Pick<PreparationInput, "askedByAgent"> =>
-    (message?.createdBy ?? thread.createdBy) === "agent"
-      ? { askedByAgent: { threadId: message?.senderThreadId } }
-      : {};
+    thread.lineage.teamWorker === true
+      ? { askedByAgent: { threadId: thread.lineage.parentThreadId ?? undefined } }
+      : (message?.createdBy ?? thread.createdBy) === "agent"
+        ? { askedByAgent: { threadId: message?.senderThreadId } }
+        : {};
 
   const recordBranchRenameFailure = Effect.fn("ThreadLaunchService.recordBranchRenameFailure")(
     function* (threadId: ThreadId, runId: RunId, branch: string, cause: Cause.Cause<unknown>) {
@@ -1700,6 +1703,9 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+              ...(input.teamCoordinatorId === undefined
+                ? {}
+                : { teamCoordinatorId: input.teamCoordinatorId }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined
@@ -1751,7 +1757,7 @@ const make = Effect.gen(function* () {
               // launch with the same key, created with broader modes. The orchestrator
               // refuses the message under the thread's lock; the user's own clients
               // launch into their own drafts, whatever modes those hold.
-              input.createdBy === "agent"
+              input.createdBy === "agent" || input.teamCoordinatorId !== undefined
                 ? Effect.provideService(DispatchModeLimit, {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
@@ -1846,9 +1852,11 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
           const askedBy =
             current === null || acceptedRun === undefined || acceptedMessages === null
-              ? input.createdBy === "agent"
-                ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
-                : {}
+              ? input.teamCoordinatorId !== undefined
+                ? { askedByAgent: { threadId: input.teamCoordinatorId } }
+                : input.createdBy === "agent"
+                  ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
+                  : {}
               : askedByAgent(
                   current.thread,
                   acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),

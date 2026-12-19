@@ -1,0 +1,1094 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The runtime fixture exercises real Git checkouts.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import {
+  AuthTerminalReadScope,
+  NodeId,
+  ProjectId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  ServerProvider,
+  ThreadId,
+  WS_METHODS,
+  type TeamFrame,
+  type TeamEvent,
+  type TeamNodeState,
+  type TeamSnapshot,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { makeRun } from "../../testkit/PersistenceFixtures.ts";
+import * as ServerConfig from "../config.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as TeamArtifacts from "./TeamArtifacts.ts";
+import type * as TeamRecovery from "./TeamRecovery.ts";
+import * as TeamRpcHandlers from "./TeamRpcHandlers.ts";
+import * as TeamRuntime from "./TeamRuntime.ts";
+import * as TeamStore from "./TeamStore.ts";
+
+const threadId = ThreadId.make("thread:team-runtime");
+const workerId = ThreadId.make("thread:team-worker");
+const projectId = ProjectId.make("project:team-runtime");
+const teamId = "team-runtime";
+const now = "2026-11-01T00:00:00.000Z";
+const provider = Schema.decodeSync(ServerProvider)({
+  instanceId: "codex",
+  driver: "codex",
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: now,
+  models: [{ slug: "gpt-5", name: "Test model", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+});
+
+const nodeState = (status: TeamNodeState["status"]): TeamNodeState => ({
+  status,
+  childThreadId: status === "running" ? workerId : null,
+  resolvedModel: null,
+  basedOnReqVersion: 1,
+  stale: false,
+  attempt: status === "running" ? 1 : 0,
+  reworkCount: 0,
+  startedAt: status === "running" ? now : null,
+  completedAt: null,
+});
+
+const snapshot = (status: TeamSnapshot["status"] = "planning"): TeamSnapshot => ({
+  teamId,
+  parentThreadId: threadId,
+  projectId,
+  status,
+  reqVersion: 1,
+  revision: 1,
+  seq: 0,
+  ledger: {
+    reqVersion: 1,
+    goal: "Ship the feature",
+    constraints: {},
+    contracts: {},
+    facts: {},
+    stepArtifacts: {},
+    amendments: [],
+  },
+  dag: { phases: [] },
+  nodeStates: {},
+  pendingWorkerRequests: [],
+  pendingActions: [],
+  integration: null,
+  afterTurnItemId: null,
+  anchorRunId: null,
+  createdAt: now,
+  completedAt: null,
+});
+
+const context = (root: string): TeamRecovery.TeamContext => ({
+  root,
+  checkouts: [],
+  grants: [],
+  workers: {},
+  conflict: null,
+  resolverAttempts: 0,
+  finishRequested: false,
+  milestones: [],
+  approvedScripts: {},
+  changes: [],
+});
+
+const worker = (root: string, runId: RunId | null): TeamRecovery.Worker => ({
+  nodeId: "worker",
+  attempt: 1,
+  threadId: workerId,
+  runId,
+  cwd: root,
+  baseHeadSha: "base",
+  bases: [],
+  resolver: false,
+  isolated: false,
+  fallback: 0,
+  model: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  profile: {
+    enabled: true,
+    primary: null,
+    fallbacks: [],
+    workspace: "shared",
+    writePolicy: "allow",
+    allowedPaths: [],
+    tools: { browser: false, device: false, delegate: false },
+  },
+});
+
+const workerDag: TeamSnapshot["dag"] = {
+  phases: [
+    {
+      id: "build",
+      title: "Build",
+      nodes: [
+        {
+          id: "worker",
+          kind: "agent",
+          title: "Worker",
+          capability: "coder",
+          task: "Implement",
+          isolation: "shared",
+          dependsOn: [],
+        },
+      ],
+    },
+  ],
+};
+
+const layerTest = ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-runtime-" }).pipe(
+  Layer.provideMerge(NodeServices.layer),
+);
+
+const git = (cwd: string, ...args: readonly string[]) =>
+  NodeChildProcess.execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).trimEnd();
+
+const withRuntime = <A, E, R>(
+  run: (fixture: {
+    readonly root: string;
+    readonly sent: Queue.Queue<{
+      readonly threadId: ThreadId;
+      readonly mode: string;
+      readonly text: string;
+    }>;
+    readonly prompts: Queue.Queue<string>;
+    readonly notices: Queue.Queue<unknown>;
+    readonly workerLookups: Queue.Queue<ThreadId>;
+    readonly launches: Queue.Queue<ThreadLaunch.ThreadLaunchInput>;
+    readonly archived: Queue.Queue<ThreadId>;
+    readonly completeWorker: Effect.Effect<void>;
+  }) => Effect.Effect<A, E, R>,
+  options: { readonly git?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const sent = yield* Queue.unbounded<{ threadId: ThreadId; mode: string; text: string }>();
+    const prompts = yield* Queue.unbounded<string>();
+    const notices = yield* Queue.unbounded<unknown>();
+    const workerLookups = yield* Queue.unbounded<ThreadId>();
+    const launches = yield* Queue.unbounded<ThreadLaunch.ThreadLaunchInput>();
+    const archived = yield* Queue.unbounded<ThreadId>();
+    const root = options.git ? NodePath.join(config.baseDir, "repo") : config.stateDir;
+    if (options.git) {
+      NodeFS.mkdirSync(root);
+      git(root, "init", "-q", "-b", "main");
+      git(root, "config", "user.name", "Team Test");
+      git(root, "config", "user.email", "team@example.test");
+      NodeFS.writeFileSync(NodePath.join(root, "base.txt"), "base\n");
+      git(root, "add", ".");
+      git(root, "commit", "-qm", "base");
+    }
+    const shell = { ...McpToolAccessTestkit.liveThreadShell(threadId), projectId };
+    const projection = McpToolAccessTestkit.idleThreadProjection(shell);
+    const at = DateTime.makeUnsafe(now);
+    let childShell: ReturnType<typeof McpToolAccessTestkit.liveThreadShell> | undefined;
+    let childProjection: ReturnType<typeof McpToolAccessTestkit.idleThreadProjection> | undefined;
+    let childRun: ReturnType<typeof makeRun> | undefined;
+    let requestPending = false;
+    let workerCompleted = false;
+    const completeWorker = Effect.sync(() => {
+      requestPending = false;
+      workerCompleted = true;
+    });
+    const threads = {
+      getThreadShell: (id: ThreadId) =>
+        id === threadId
+          ? Effect.succeed(shell)
+          : childShell?.id === id
+            ? Effect.succeed(childShell)
+            : Queue.offer(workerLookups, id).pipe(Effect.as(null)),
+      getThreadSnapshotWindow: () => Effect.succeed({ projection: { visibleTurnItems: [] } }),
+      getThreadRecords: (id: ThreadId) =>
+        Effect.sync(() =>
+          id !== threadId && childProjection
+            ? {
+                ...childProjection,
+                runtimeRequests: requestPending
+                  ? [
+                      {
+                        id: RuntimeRequestId.make("worker-approval"),
+                        nodeId: NodeId.make("approval-node"),
+                        providerTurnId: null,
+                        nativeRequestRef: null,
+                        kind: "command" as const,
+                        status: "pending" as const,
+                        responseCapability: {
+                          type: "live" as const,
+                          providerSessionId: ProviderSessionId.make("worker-session"),
+                        },
+                        createdAt: at,
+                        resolvedAt: null,
+                      },
+                    ]
+                  : [],
+              }
+            : projection,
+        ),
+      getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
+      waitForThread: () =>
+        Effect.sync(() => {
+          if (!childRun || !workerCompleted) return { run: null, timedOut: true };
+          return { run: childRun, timedOut: false };
+        }),
+      hasReceipt: () => Effect.succeed(false),
+      sendToThread: (input: { threadId: ThreadId; mode: string; text: string }) =>
+        Queue.offer(sent, input),
+      dispatch: (input: { type: string; threadId: ThreadId }) =>
+        input.type === "thread.archive" ? Queue.offer(archived, input.threadId) : Effect.void,
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const project = { id: projectId, workspaceRoot: root, scripts: [] };
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(ThreadManagement.ThreadManagementService, threads),
+      Layer.succeed(ProjectService.ProjectService, {
+        getById: () => Effect.succeedSome(project),
+        snapshot: Effect.succeed({ projects: [] }),
+      } as unknown as ProjectService.ProjectService["Service"]),
+      ServerSettings.layerTest(),
+      Layer.succeed(WorktreeSetupTracker.WorktreeSetupTracker, {
+        awaitWorkspaceRelease: () => Effect.void,
+        workspaceFailure: () => Effect.succeed(null),
+      } as unknown as WorktreeSetupTracker.WorktreeSetupTracker["Service"]),
+      Layer.succeed(WorkspaceFolders.WorkspaceFolders, {
+        forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+      } as unknown as WorkspaceFolders.WorkspaceFolders["Service"]),
+      Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed(options.git ? [provider] : []),
+      } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+      Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+        list: () => Effect.succeed(options.git ? [provider.instanceId] : []),
+      } as unknown as ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]),
+      Layer.succeed(ThreadLaunch.ThreadLaunchService, {
+        launch: (input: ThreadLaunch.ThreadLaunchInput) =>
+          Effect.gen(function* () {
+            if (options.git) {
+              if (
+                !input.threadId ||
+                !input.initialMessage?.messageId ||
+                input.workspaceStrategy.type !== "existing_worktree"
+              )
+                throw new Error("Missing worker launch identity");
+              const cwd = input.workspaceStrategy.worktreePath;
+              NodeFS.writeFileSync(NodePath.join(cwd, "result.txt"), "from worker\n");
+              childShell = {
+                ...McpToolAccessTestkit.liveThreadShell(input.threadId, { activeRunId: null }),
+                projectId,
+                worktreePath: cwd,
+                activityRunStatus: null,
+                lineage: {
+                  rootThreadId: threadId,
+                  parentThreadId: threadId,
+                  relationshipToParent: "subagent",
+                  teamWorker: true,
+                },
+              };
+              childRun = makeRun(input.threadId, RunId.make("run:worker"), at, {
+                userMessageId: input.initialMessage.messageId,
+                output: {
+                  value: {
+                    status: "success",
+                    basedOnReqVersion: 1,
+                    summary: "Implemented the result",
+                    facts: { result: "ready" },
+                    artifacts: ["result.txt"],
+                  },
+                  submittedAt: now,
+                },
+              });
+              childProjection = {
+                ...McpToolAccessTestkit.idleThreadProjection(childShell),
+                runs: [childRun],
+              };
+              requestPending = true;
+            }
+            yield* Queue.offer(launches, input);
+            return { projection: childProjection };
+          }),
+      } as unknown as ThreadLaunch.ThreadLaunchService["Service"]),
+      Layer.succeed(EventSink.EventSinkV2, {
+        write: (input: unknown) => Queue.offer(notices, input),
+      } as unknown as EventSink.EventSinkV2["Service"]),
+      Layer.succeed(TextGeneration.TextGeneration, {
+        generateTranscriptionPostProcessing: (input: { prompt: string }) =>
+          Queue.offer(prompts, input.prompt).pipe(
+            Effect.as({ transcription: "The team is planning." }),
+          ),
+      } as unknown as TextGeneration.TextGeneration["Service"]),
+      Layer.succeed(VcsStatusBroadcaster.VcsStatusBroadcaster, {
+        refreshStatus: () => Effect.void,
+      } as unknown as VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]),
+      Layer.succeed(GitWorkflowService.GitWorkflowService, {
+        repositoryRoot: (cwd: string) => Effect.succeed(cwd),
+      } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
+      Layer.succeed(TaskFolders.TaskFolders, {
+        find: () => Effect.succeed(null),
+      } as unknown as TaskFolders.TaskFolders["Service"]),
+    );
+    return yield* run({
+      root,
+      sent,
+      prompts,
+      notices,
+      workerLookups,
+      launches,
+      archived,
+      completeWorker,
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(TeamRuntime.layer, TeamArtifacts.layer).pipe(
+          Layer.provideMerge(dependencies),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(TeamStore.layer.pipe(Layer.provideMerge(layerTest))), Effect.scoped);
+
+describe("TeamRuntime", () => {
+  it.live("requires approval before running a repository-provided named gate", () =>
+    withRuntime(
+      ({ root }) =>
+        Effect.gen(function* () {
+          NodeFS.writeFileSync(
+            NodePath.join(root, "t3.json"),
+            JSON.stringify({ scripts: [{ name: "verify", command: "node --version" }] }),
+          );
+          git(root, "add", "t3.json");
+          git(root, "commit", "-qm", "add verification script");
+
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const frames = yield* Queue.unbounded<TeamFrame>();
+          yield* runtime.subscribe({ threadId }).pipe(
+            Stream.runForEach((frame) => Queue.offer(frames, frame)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.take(frames);
+
+          const started = yield* runtime.start({
+            threadId,
+            requestId: "start-named-gate",
+            goal: "Verify",
+          });
+          yield* runtime.mcp.apply({
+            threadId,
+            clientRequestId: "plan-named-gate",
+            operation: "plan",
+            expectedRevision: started.revision,
+            json: JSON.stringify({
+              phases: [
+                {
+                  id: "verify",
+                  title: "Verify",
+                  nodes: [
+                    { id: "gate", title: "Verify", kind: "gate", gateId: "verify", dependsOn: [] },
+                  ],
+                },
+              ],
+            }),
+          });
+          const gateChange = yield* Stream.fromQueue(frames).pipe(
+            Stream.filter(
+              (frame) =>
+                frame.type === "delta" &&
+                frame.event.type === "changed" &&
+                ["paused_approval", "paused", "verifying"].includes(frame.event.status),
+            ),
+            Stream.runHead,
+          );
+          expect(gateChange).toMatchObject({
+            _tag: "Some",
+            value: { event: { status: "paused_approval" } },
+          });
+          const gated = (yield* runtime.get({ threadId })).activeRun;
+          expect(gated).toMatchObject({
+            status: "paused_approval",
+            pendingActions: [
+              {
+                kind: "gate_command",
+                nodeId: "gate",
+                executable: "node",
+                args: ["--version"],
+                cwd: "integration",
+              },
+            ],
+            nodeStates: { gate: { status: "pending", attempt: 0 } },
+          });
+          expect(gated?.nodeStates.gate?.gate).toBeUndefined();
+          expect(yield* store.listPendingEffects(started.teamId)).not.toContainEqual(
+            expect.objectContaining({ kind: "gate" }),
+          );
+          expect(
+            NodeFS.existsSync(
+              NodePath.join(stateDir, "team-runs", "artifacts", started.teamId, "gates"),
+            ),
+          ).toBe(false);
+        }),
+      { git: true },
+    ),
+  );
+
+  it.live("runs, verifies, approves and publishes an isolated worker before archiving", () =>
+    withRuntime(
+      ({ root, sent, launches, archived, completeWorker }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const frames = yield* Queue.unbounded<TeamFrame>();
+          yield* runtime.subscribe({ threadId }).pipe(
+            Stream.runForEach((frame) => Queue.offer(frames, frame)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.take(frames);
+          const nextChange = (
+            matches: (event: Extract<TeamEvent, { type: "changed" }>) => boolean,
+          ) =>
+            Effect.gen(function* () {
+              while (true) {
+                const frame = yield* Queue.take(frames);
+                if (
+                  frame.type === "delta" &&
+                  frame.event.type === "changed" &&
+                  matches(frame.event)
+                )
+                  return frame.event;
+              }
+            });
+          const baseHead = git(root, "rev-parse", "HEAD");
+          const unchangedParent = () => {
+            expect(git(root, "rev-parse", "HEAD")).toBe(baseHead);
+            expect(git(root, "status", "--porcelain=v1")).toBe("");
+            expect(NodeFS.readFileSync(NodePath.join(root, "base.txt"), "utf8")).toBe("base\n");
+            expect(NodeFS.existsSync(NodePath.join(root, "result.txt"))).toBe(false);
+          };
+
+          const started = yield* runtime.start({ threadId, requestId: "start-git", goal: "Build" });
+          expect((yield* Queue.take(sent)).text).toContain("Create the initial plan now.");
+          const plan = {
+            threadId,
+            clientRequestId: "plan-git",
+            operation: "plan" as const,
+            expectedRevision: started.revision,
+            json: JSON.stringify({
+              phases: [
+                {
+                  id: "build",
+                  title: "Build and verify",
+                  nodes: [
+                    {
+                      id: "worker",
+                      title: "Implement",
+                      kind: "agent",
+                      capability: "coder",
+                      task: "Write the result",
+                      isolation: "worktree",
+                      dependsOn: [],
+                    },
+                    {
+                      id: "gate",
+                      title: "Verify result",
+                      kind: "gate",
+                      dependsOn: ["worker"],
+                      command: {
+                        executable: process.execPath,
+                        args: [
+                          "-e",
+                          "const fs = require('node:fs'); if (fs.readFileSync('result.txt', 'utf8') !== 'from worker\\n') process.exit(1); process.stdout.write('verified\\n')",
+                        ],
+                        cwd: "integration",
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          };
+          const planned = yield* runtime.mcp.apply(plan);
+          expect(yield* runtime.mcp.apply(plan)).toEqual(planned);
+          const launched = yield* Queue.take(launches);
+          expect(launched).toMatchObject({
+            projectId,
+            teamCoordinatorId: threadId,
+            workspaceStrategy: { type: "existing_worktree" },
+            initialMessage: {
+              outputSchema: {
+                type: "object",
+                required: expect.arrayContaining(["status", "basedOnReqVersion", "summary"]),
+              },
+            },
+          });
+
+          yield* nextChange(
+            (event) =>
+              event.changes.pendingWorkerRequests?.some(
+                (request) => request.requestId === "worker-approval",
+              ) ?? false,
+          );
+          const waiting = (yield* runtime.get({ threadId })).activeRun;
+          expect(waiting).toMatchObject({
+            nodeStates: { worker: { status: "running", attempt: 1 } },
+            pendingWorkerRequests: [
+              {
+                childThreadId: launched.threadId,
+                requestId: "worker-approval",
+                kind: "command",
+                blocking: true,
+              },
+            ],
+          });
+          unchangedParent();
+          yield* completeWorker;
+          yield* runtime.recover;
+          yield* runtime.recover;
+
+          yield* nextChange(
+            (event) =>
+              event.changes.pendingActions?.some((action) => action.kind === "gate_command") ??
+              false,
+          );
+          const gated = (yield* runtime.get({ threadId })).activeRun;
+          if (!gated) throw new Error("Missing run awaiting gate approval");
+          const gate = gated.pendingActions.find((action) => action.kind === "gate_command");
+          if (!gate) throw new Error("Missing gate approval");
+          expect(gated).toMatchObject({
+            status: "paused_approval",
+            nodeStates: {
+              worker: {
+                status: "succeeded",
+                attempt: 1,
+                output: { summary: "Implemented the result" },
+              },
+              gate: { status: "pending", attempt: 0 },
+            },
+            ledger: { facts: { result: "ready" }, stepArtifacts: { worker: ["result.txt"] } },
+            pendingWorkerRequests: [],
+          });
+          expect(gated.integration?.integratedSha).not.toBe(baseHead);
+          unchangedParent();
+
+          const approveGate = {
+            threadId,
+            teamId: started.teamId,
+            requestId: "approve-git-gate",
+            expectedRevision: gated.revision,
+            command: {
+              type: "approveAction" as const,
+              actionId: gate.actionId,
+              kind: gate.kind,
+              digest: gate.digest,
+            },
+          };
+          const approvedGate = yield* runtime.command(approveGate);
+          expect(yield* runtime.command(approveGate)).toEqual(approvedGate);
+          expect((yield* Queue.take(sent)).text).toContain("synthesize results");
+          const verified = (yield* runtime.get({ threadId })).activeRun;
+          if (!verified) throw new Error("Missing verified run");
+          expect(verified.nodeStates.gate).toMatchObject({
+            status: "succeeded",
+            attempt: 1,
+            gate: { exitCode: 0, tailPreview: "verified\n" },
+          });
+          unchangedParent();
+
+          const finish = {
+            threadId,
+            clientRequestId: "finish-git",
+            expectedRevision: verified.revision,
+            operation: "finish" as const,
+          };
+          const finished = yield* runtime.mcp.apply(finish);
+          expect(yield* runtime.mcp.apply(finish)).toEqual(finished);
+          yield* nextChange(
+            (event) =>
+              event.changes.pendingActions?.some((action) => action.kind === "publish_checkout") ??
+              false,
+          );
+          const publishing = (yield* runtime.get({ threadId })).activeRun;
+          if (!publishing) throw new Error("Missing run awaiting publish approval");
+          const publish = publishing.pendingActions.find(
+            (action) => action.kind === "publish_checkout",
+          );
+          if (!publish) throw new Error("Missing publish approval");
+          expect(publishing.status).toBe("paused_approval");
+          expect(publish.dirtyParentFiles).toEqual([]);
+          unchangedParent();
+
+          const approvePublish = {
+            threadId,
+            teamId: started.teamId,
+            requestId: "approve-git-publish",
+            expectedRevision: publishing.revision,
+            command: {
+              type: "approveAction" as const,
+              actionId: publish.actionId,
+              kind: publish.kind,
+              digest: publish.digest,
+            },
+          };
+          const published = yield* runtime.command(approvePublish);
+          expect(yield* runtime.command(approvePublish)).toEqual(published);
+          yield* nextChange((event) => event.status === "completed");
+          expect(yield* Queue.take(archived)).toBe(launched.threadId);
+          const state = yield* runtime.get({ threadId });
+          expect(state.activeRun).toBeUndefined();
+          expect(state.archivedRuns).toContainEqual(
+            expect.objectContaining({ teamId: started.teamId, status: "completed" }),
+          );
+          expect(git(root, "rev-parse", "HEAD")).toBe(publishing.integration?.integratedSha);
+          expect(git(root, "status", "--porcelain=v1")).toBe("");
+          expect(NodeFS.readFileSync(NodePath.join(root, "result.txt"), "utf8")).toBe(
+            "from worker\n",
+          );
+          expect(yield* Queue.size(launches)).toBe(0);
+          expect(yield* Queue.size(archived)).toBe(0);
+        }),
+      { git: true },
+    ),
+  );
+
+  it.effect(
+    "persists a proposal without starting, then accepts it once and streams its events",
+    () =>
+      withRuntime(({ sent }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const frames = yield* Queue.unbounded<TeamFrame>();
+          yield* runtime.subscribe({ threadId }).pipe(
+            Stream.runForEach((frame) => Queue.offer(frames, frame)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const first = yield* Queue.take(frames);
+          expect(first).toMatchObject({
+            type: "snapshot",
+            seq: 0,
+            state: { proposals: [], archivedRuns: [] },
+          });
+          const input = {
+            threadId,
+            clientRequestId: "proposal-1",
+            goal: "Ship the feature",
+            reason: "Independent work",
+            suggestedCapabilities: ["coder", "tester"],
+            estimatedPhases: 2,
+          };
+          const proposal = yield* runtime.mcp.propose(input);
+          expect(yield* runtime.mcp.propose(input)).toEqual(proposal);
+          expect((yield* runtime.get({ threadId })).activeRun).toBeUndefined();
+          expect(yield* Queue.size(sent)).toBe(0);
+          expect(yield* Queue.take(frames)).toMatchObject({
+            type: "delta",
+            event: { type: "proposal", proposal },
+          });
+
+          const accept = {
+            threadId,
+            proposalId: proposal.proposalId,
+            decision: "accept" as const,
+            requestId: "accept-1",
+            grants: [{ kind: "gate_command" as const, digest: "accepted-private-grant" }],
+          };
+          const accepted = yield* runtime.respond(accept);
+          expect(accepted).toMatchObject({ status: "accepted", teamId: expect.any(String) });
+          expect(yield* runtime.respond(accept)).toEqual(accepted);
+          if (!accepted.teamId) throw new Error("Accepted proposal did not start a team");
+          expect((yield* store.readContext(accepted.teamId))?.grants).toEqual(accept.grants);
+          expect(JSON.stringify(yield* runtime.get({ threadId }))).not.toContain(
+            "accepted-private-grant",
+          );
+          const wake = yield* Queue.take(sent);
+          expect(wake).toMatchObject({ threadId, mode: "queue" });
+          expect(wake.text).toContain("Create the initial plan now.");
+          const changedProposal = yield* Queue.take(frames);
+          const started = yield* Queue.take(frames);
+          expect(changedProposal).toMatchObject({
+            type: "delta",
+            event: { type: "proposal", proposal: { status: "accepted", teamId: accepted.teamId } },
+          });
+          expect(started).toMatchObject({
+            type: "delta",
+            event: {
+              type: "started",
+              snapshot: {
+                teamId: accepted.teamId,
+                status: "planning",
+                ledger: { goal: input.goal },
+              },
+            },
+          });
+          expect(
+            (yield* store.listEventsAfterSeq({ threadId, afterSeq: 0 })).map((event) => event.type),
+          ).toEqual(["proposal", "proposal", "started"]);
+          expect(yield* Queue.size(sent)).toBe(0);
+          const replay = yield* runtime
+            .subscribe({ threadId, afterSeq: 1 })
+            .pipe(Stream.take(2), Stream.runCollect);
+          expect(Array.from(replay)).toEqual([changedProposal, started]);
+          const reset = yield* runtime
+            .subscribe({ threadId, afterSeq: 99 })
+            .pipe(Stream.take(1), Stream.runCollect);
+          expect(Array.from(reset)).toMatchObject([{ type: "reset", seq: 3 }]);
+        }),
+      ),
+  );
+
+  it.effect("answers questions without steering or editing, but queues requirement changes", () =>
+    withRuntime(({ root, sent, prompts, notices, launches }) =>
+      Effect.gen(function* () {
+        const runtime = yield* TeamRuntime.TeamRuntime;
+        const store = yield* TeamStore.TeamStore;
+        const input = {
+          threadId,
+          requestId: "start",
+          goal: "Build the dashboard",
+          grants: [{ kind: "publish_checkout" as const, digest: "direct-private-grant" }],
+        };
+        const started = yield* runtime.start(input);
+        expect(yield* runtime.start(input)).toEqual(started);
+        yield* Queue.take(sent);
+        const initialContext = yield* store.readContext(started.teamId);
+        if (!initialContext) throw new Error("Missing team context");
+        expect(initialContext.grants).toEqual(input.grants);
+        yield* store.commit({
+          threadId,
+          teamId: started.teamId,
+          requestId: "running-worker",
+          expectedRevision: started.revision,
+          changes: {
+            status: "running",
+            dag: workerDag,
+            nodeStates: { worker: nodeState("running") },
+          },
+          runtime: {
+            ...initialContext,
+            workers: { [workerId]: worker(root, RunId.make("run:worker")) },
+          },
+        });
+        const before = (yield* runtime.get({ threadId })).activeRun;
+        if (!before) throw new Error("Missing active team");
+        expect(before.nodeStates.worker?.status).toBe("running");
+        const question = {
+          threadId,
+          teamId: started.teamId,
+          requestId: "question",
+          expectedRevision: before.revision,
+          command: {
+            type: "change" as const,
+            intent: "question" as const,
+            text: "What is the status?",
+          },
+        };
+        const answerReceipt = yield* runtime.command(question);
+        expect(yield* runtime.command(question)).toEqual(answerReceipt);
+        expect(yield* Queue.take(prompts)).toContain("What is the status?");
+        expect(yield* Queue.take(notices)).toMatchObject({
+          events: [{ type: "turn-item.updated", payload: { message: "The team is planning." } }],
+        });
+        const afterQuestion = (yield* runtime.get({ threadId })).activeRun;
+        expect(afterQuestion?.ledger).toEqual(before?.ledger);
+        expect(afterQuestion?.dag).toEqual(before?.dag);
+        expect(afterQuestion?.nodeStates).toEqual(before.nodeStates);
+        expect(afterQuestion?.revision).toBe(before?.revision);
+        expect(yield* Queue.size(sent)).toBe(0);
+        expect(yield* Queue.size(launches)).toBe(0);
+
+        const update = yield* runtime.command({
+          ...question,
+          requestId: "update",
+          command: { type: "change", intent: "update", text: "Also support mobile?" },
+        });
+        expect(update.revision).toBe(before.revision);
+        const wake = yield* Queue.take(sent);
+        expect(wake).toMatchObject({ threadId, mode: "queue" });
+        expect(wake.text).toContain("Also support mobile?");
+        const afterUpdate = (yield* runtime.get({ threadId })).activeRun;
+        expect(afterUpdate?.ledger).toEqual(before.ledger);
+        expect(afterUpdate?.dag).toEqual(before.dag);
+        expect(afterUpdate?.nodeStates).toEqual(before.nodeStates);
+        expect(yield* Queue.size(prompts)).toBe(0);
+        expect(yield* Queue.size(launches)).toBe(0);
+        expect(yield* Queue.size(sent)).toBe(0);
+        expect(yield* store.listPendingEffects(started.teamId)).not.toContainEqual(
+          expect.objectContaining({ kind: "steer" }),
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "cancels pending worker work and rejects late results and command retries that could revive it",
+    () =>
+      withRuntime(({ root, workerLookups, launches, sent }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const initial = {
+            ...snapshot("running"),
+            dag: workerDag,
+            nodeStates: { worker: nodeState("running") },
+          };
+          const created = yield* store.createRun({
+            snapshot: initial,
+            runtime: { ...context(root), workers: { [workerId]: worker(root, null) } },
+            requestId: "seed",
+            effects: [
+              {
+                effectId: "worker-launch",
+                kind: "worker",
+                payload: { nodeId: "worker", attempt: 1, threadId: workerId },
+              },
+            ],
+          });
+          const cancel = {
+            threadId,
+            teamId,
+            requestId: "cancel",
+            expectedRevision: created.revision,
+            command: { type: "cancel" as const },
+          };
+          const receipt = yield* runtime.command(cancel);
+          expect(receipt.status).toBe("cancelled");
+          expect(yield* runtime.command(cancel)).toEqual(receipt);
+          expect(yield* Queue.take(workerLookups)).toBe(workerId);
+          expect(yield* store.listPendingEffects(teamId)).not.toContainEqual(
+            expect.objectContaining({ effectId: "worker-launch" }),
+          );
+          const late = yield* store
+            .commit({
+              threadId,
+              teamId,
+              requestId: "late-result",
+              expectedRevision: receipt.revision,
+              changes: {
+                status: "running",
+                nodeStates: { worker: { ...nodeState("running"), status: "succeeded" } },
+              },
+            })
+            .pipe(Effect.flip);
+          expect(late).toMatchObject({ reason: "invalid_state" });
+          yield* runtime.recover;
+          expect(yield* store.readRunDetail({ threadId, teamId })).toMatchObject({
+            status: "cancelled",
+            nodeStates: { worker: { status: "cancelled" } },
+          });
+          expect(yield* Queue.size(launches)).toBe(0);
+          expect(yield* Queue.size(sent)).toBe(0);
+        }),
+      ),
+  );
+
+  it.effect(
+    "requires the pending action's kind, identity and digest before recording an approval",
+    () =>
+      withRuntime(({ root }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const action = {
+            actionId: "approve-gate",
+            kind: "gate_command" as const,
+            digest: "actual-digest",
+            nodeId: "gate",
+            executable: "echo",
+            args: ["ok"],
+            cwd: "integration" as const,
+          };
+          const initial = {
+            ...snapshot("paused_approval"),
+            dag: {
+              phases: [
+                {
+                  id: "verify",
+                  title: "Verify",
+                  nodes: [
+                    {
+                      id: "gate",
+                      kind: "gate" as const,
+                      title: "Gate",
+                      gateId: "check",
+                      dependsOn: [],
+                    },
+                  ],
+                },
+              ],
+            },
+            nodeStates: { gate: nodeState("blocked") },
+            pendingActions: [action],
+          };
+          const created = yield* store.createRun({
+            snapshot: initial,
+            runtime: {
+              ...context(root),
+              grants: [{ kind: "publish_checkout", digest: "private-grant" }],
+            },
+            requestId: "seed",
+          });
+          const command = {
+            threadId,
+            teamId,
+            expectedRevision: created.revision,
+            requestId: "approve",
+            command: {
+              type: "approveAction" as const,
+              actionId: action.actionId,
+              kind: action.kind,
+              digest: action.digest,
+            },
+          };
+          for (const bad of [
+            { ...command.command, actionId: "other" },
+            { ...command.command, kind: "publish_checkout" as const },
+            { ...command.command, digest: "stale-digest" },
+          ]) {
+            const error = yield* runtime
+              .command({
+                ...command,
+                requestId: `bad-${bad.actionId}-${bad.kind}-${bad.digest}`,
+                command: bad,
+              })
+              .pipe(Effect.flip);
+            expect(error).toMatchObject({ code: "invalid_request" });
+          }
+          expect(
+            yield* runtime
+              .command({ ...command, requestId: "stale-revision", expectedRevision: 0 })
+              .pipe(Effect.flip),
+          ).toMatchObject({ code: "revision_conflict", currentRevision: created.revision });
+          expect((yield* store.readContext(teamId))?.grants).toEqual([
+            { kind: "publish_checkout", digest: "private-grant" },
+          ]);
+          const approved = yield* runtime.command(command);
+          expect(approved.status).toBe("running");
+          expect(yield* runtime.command(command)).toEqual(approved);
+          expect((yield* store.readContext(teamId))?.grants).toEqual([
+            { kind: "publish_checkout", digest: "private-grant" },
+            { kind: "gate_command", digest: "actual-digest" },
+          ]);
+          expect(
+            yield* runtime
+              .command({
+                ...command,
+                requestId: "approve-again",
+                expectedRevision: approved.revision,
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({ code: "invalid_request" });
+          expect(JSON.stringify(yield* runtime.get({ threadId }))).not.toContain("private-grant");
+          expect(JSON.stringify(yield* runtime.mcp.read({ threadId }))).not.toContain(
+            "private-grant",
+          );
+          expect(
+            JSON.stringify(yield* store.listEventsAfterSeq({ threadId, afterSeq: 0 })),
+          ).not.toContain("private-grant");
+        }),
+      ),
+  );
+
+  it.effect("redacts gate output in snapshots and deltas without terminal read permission", () =>
+    withRuntime(({ root }) =>
+      Effect.gen(function* () {
+        const runtime = yield* TeamRuntime.TeamRuntime;
+        const store = yield* TeamStore.TeamStore;
+        const artifacts = yield* TeamArtifacts.TeamArtifacts;
+        const gate = {
+          ...nodeState("blocked"),
+          gate: { artifactId: "gate-log", outputBytes: 13, tailPreview: "secret-output" },
+        };
+        const created = yield* store.createRun({
+          snapshot: { ...snapshot("paused"), nodeStates: { gate } },
+          runtime: context(root),
+          requestId: "seed",
+        });
+        yield* artifacts.write({
+          teamId,
+          artifactId: "gate-log",
+          kind: "gates",
+          text: "secret-output",
+        });
+        yield* artifacts.write({
+          teamId,
+          artifactId: "report",
+          kind: "reports",
+          text: "public-report",
+        });
+        yield* store.commit({
+          threadId,
+          teamId,
+          expectedRevision: created.revision,
+          requestId: "progress",
+          changes: {
+            nodeStates: {
+              gate: { ...gate, gate: { ...gate.gate, tailPreview: "new-secret-output" } },
+            },
+          },
+        });
+        const limited = TeamRpcHandlers.make(runtime, []);
+        const privileged = TeamRpcHandlers.make(runtime, [AuthTerminalReadScope]);
+        expect(
+          (yield* limited[WS_METHODS.teamGet]({ threadId })).activeRun?.nodeStates.gate?.gate
+            ?.tailPreview,
+        ).toBe("");
+        expect(
+          (yield* privileged[WS_METHODS.teamGet]({ threadId })).activeRun?.nodeStates.gate?.gate
+            ?.tailPreview,
+        ).toBe("new-secret-output");
+        const read = { teamId, artifactId: "gate-log" };
+        expect(yield* limited[WS_METHODS.teamReadArtifact](read).pipe(Effect.flip)).toMatchObject({
+          code: "forbidden",
+        });
+        expect((yield* privileged[WS_METHODS.teamReadArtifact](read)).text).toBe("secret-output");
+        expect(
+          (yield* limited[WS_METHODS.teamReadArtifact]({ teamId, artifactId: "report" })).text,
+        ).toBe("public-report");
+        const snapshotFrames = yield* limited[WS_METHODS.teamSubscribe]({ threadId }).pipe(
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        expect(JSON.stringify(Array.from(snapshotFrames))).not.toContain("secret-output");
+        const deltaFrames = yield* limited[WS_METHODS.teamSubscribe]({
+          threadId,
+          afterSeq: 0,
+        }).pipe(Stream.take(2), Stream.runCollect);
+        expect(Array.from(deltaFrames).map((frame) => frame.type)).toEqual(["delta", "delta"]);
+        expect(JSON.stringify(Array.from(deltaFrames))).not.toContain("secret-output");
+        const unredacted = yield* privileged[WS_METHODS.teamSubscribe]({
+          threadId,
+          afterSeq: 0,
+        }).pipe(Stream.take(2), Stream.runCollect);
+        expect(JSON.stringify(Array.from(unredacted))).toContain("secret-output");
+      }),
+    ),
+  );
+});

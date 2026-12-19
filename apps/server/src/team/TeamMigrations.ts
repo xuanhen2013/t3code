@@ -20,7 +20,12 @@ export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
     Effect.gen(function* () {
       const [row] = yield* sql<{ user_version: number }>`PRAGMA user_version`;
       const version = row?.user_version ?? -1;
-      if (version === 1) return;
+      if (version === 2) return;
+      if (version === 1) {
+        yield* sql`ALTER TABLE team_runs ADD COLUMN runtime_json TEXT`;
+        yield* sql`PRAGMA user_version = 2`;
+        return;
+      }
       if (version !== 0) return yield* new UnsupportedTeamDatabaseVersion({ version });
 
       yield* sql`CREATE TABLE team_runs (
@@ -34,7 +39,8 @@ export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
           after_turn_item_id TEXT,
           anchor_run_id TEXT,
           summary_json TEXT NOT NULL,
-          snapshot_json TEXT NOT NULL
+          snapshot_json TEXT NOT NULL,
+          runtime_json TEXT
         ) STRICT`;
       yield* sql`CREATE UNIQUE INDEX team_active_run ON team_runs(thread_id)
           WHERE status NOT IN ('completed', 'cancelled', 'failed')`;
@@ -97,7 +103,7 @@ export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
           kind TEXT NOT NULL CHECK (kind IN ('gates', 'patches', 'reports', 'conflicts')),
           PRIMARY KEY(team_id, artifact_id)
         ) STRICT`;
-      yield* sql`PRAGMA user_version = 1`;
+      yield* sql`PRAGMA user_version = 2`;
     }),
   );
 });

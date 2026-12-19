@@ -52,13 +52,36 @@ function describeBusyCheckout(titles: ReadonlyArray<string>): string {
 export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutIdle")(function* (
   operation: string,
   cwd: string,
+  options?: { readonly failClosed?: boolean },
 ) {
+  const onFailure =
+    <A>(fallback: A) =>
+    (cause: unknown) =>
+      options?.failClosed
+        ? Effect.fail(
+            new GitCommandError({
+              operation,
+              command: "git checkout",
+              cwd,
+              detail: "Could not verify that this checkout is idle.",
+              cause,
+            }),
+          )
+        : Effect.succeed(fallback);
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const projectService = yield* ProjectService.ProjectService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const taskFolders = yield* TaskFolders.TaskFolders;
   // `git checkout` from a subdirectory moves the whole checkout; records may hold either spelling.
-  const root = yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.orElseSucceed(() => null));
+  const root = yield* gitWorkflow.repositoryRoot(cwd).pipe(Effect.catch(onFailure(null)));
+  if (options?.failClosed && root === null) {
+    return yield* new GitCommandError({
+      operation,
+      command: "git checkout",
+      cwd,
+      detail: "Could not verify the repository root.",
+    });
+  }
   const checkoutPaths = [...new Set([cwd, ...(root === null ? [] : [root])])];
   // A thread in a task folder records its project folder, which sits beside or above each checkout.
   const taskProjectPaths = yield* Effect.forEach(
@@ -66,7 +89,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     (checkoutPath) =>
       taskFolders.find(checkoutPath).pipe(
         Effect.map((taskFolder) => (taskFolder === null ? [] : [taskFolder.projectPath])),
-        Effect.orElseSucceed(() => []),
+        Effect.catch(onFailure([])),
       ),
     { concurrency: "unbounded" },
   );
@@ -75,7 +98,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     checkoutPaths.some((checkoutPath) => samePath(folderPath, checkoutPath));
   const projects = yield* projectService.snapshot.pipe(
     Effect.map((snapshot) => snapshot.projects),
-    Effect.orElseSucceed(() => []),
+    Effect.catch(onFailure([])),
   );
   const matchedProjectIds = yield* Effect.forEach(
     projects,
@@ -94,7 +117,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
         if (!isStrictlyInside(folderPath, root)) continue;
         const projectRoot = yield* gitWorkflow
           .repositoryRoot(folderPath)
-          .pipe(Effect.orElseSucceed(() => null));
+          .pipe(Effect.catch(onFailure(null)));
         if (projectRoot !== null && samePath(projectRoot, root)) return [id];
       }
       return [];
@@ -102,8 +125,8 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     { concurrency: "unbounded" },
   );
   const projectIds = new Set(matchedProjectIds.flat());
-  // Archiving does not stop a run, so archived threads can still be working. Each lookup fails
-  // open on its own, so one failure keeps what the others found.
+  // Archiving does not stop a run, so archived threads can still be working. Publishing requires every
+  // lookup to succeed. Interactive switches keep partial results on lookup failure.
   const snapshots = yield* Effect.forEach(
     [
       ...threadPaths.map((worktreePath) =>
@@ -113,7 +136,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
         threadManagement.getShellSnapshot({ projectId, activityCandidatesOnly: true }),
       ),
     ],
-    (snapshot) => snapshot.pipe(Effect.orElseSucceed(() => ({ threads: [], archivedThreads: [] }))),
+    (snapshot) => snapshot.pipe(Effect.catch(onFailure({ threads: [], archivedThreads: [] }))),
     { concurrency: "unbounded" },
   );
   const busy = busyThreadsInCheckout({

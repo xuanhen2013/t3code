@@ -24,6 +24,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  TEAM_WS_METHODS,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -117,6 +118,156 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+});
+
+describe("team RPC action grants", () => {
+  const tested = [
+    TEAM_WS_METHODS.teamStart,
+    TEAM_WS_METHODS.teamRespond,
+    TEAM_WS_METHODS.teamCommand,
+  ] as const;
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+        !(tested as ReadonlyArray<string>).includes(tag),
+    ),
+  );
+  const threadId = ThreadId.make("thread:team");
+  const start = { threadId, requestId: "start", goal: "Ship" };
+  const respond = {
+    threadId,
+    requestId: "respond",
+    proposalId: "proposal",
+    decision: "accept" as const,
+  };
+  const command = { threadId, requestId: "command", teamId: "team", expectedRevision: 3 };
+
+  it.effect.each([
+    { kind: "gate_command" as const, scope: AuthTerminalOperateScope },
+    { kind: "publish_checkout" as const, scope: AuthSourceControlWriteScope },
+  ])("requires $scope as well as orchestration to grant $kind", ({ kind, scope }) =>
+    Effect.gen(function* () {
+      const handled: string[] = [];
+      const handlers = group.toLayer({
+        [TEAM_WS_METHODS.teamStart]: () =>
+          Effect.sync(() => (handled.push("start"), { teamId: "team", revision: 1, seq: 1 })),
+        [TEAM_WS_METHODS.teamRespond]: () =>
+          Effect.sync(() => (handled.push("respond"), { status: "accepted" as const })),
+        [TEAM_WS_METHODS.teamCommand]: () =>
+          Effect.sync(
+            () => (handled.push("command"), { revision: 4, seq: 2, status: "running" as const }),
+          ),
+      });
+      const clientWith = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+        );
+      const calls = (client: Effect.Success<ReturnType<typeof clientWith>>) => [
+        client[TEAM_WS_METHODS.teamStart]({ ...start, grants: [{ kind, digest: "digest" }] }).pipe(
+          Effect.asVoid,
+        ),
+        client[TEAM_WS_METHODS.teamRespond]({
+          ...respond,
+          grants: [{ kind, digest: "digest" }],
+        }).pipe(Effect.asVoid),
+        client[TEAM_WS_METHODS.teamCommand]({
+          ...command,
+          command: { type: "approveAction", actionId: "action", kind, digest: "digest" },
+        }).pipe(Effect.asVoid),
+      ];
+
+      const operator = yield* clientWith([AuthOrchestrationOperateScope]);
+      for (const call of calls(operator)) {
+        expect(yield* call.pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: scope,
+        });
+      }
+      const actionOnly = yield* clientWith([scope]);
+      for (const call of calls(actionOnly)) {
+        expect(yield* call.pipe(Effect.flip)).toMatchObject({
+          requiredPermission: AuthOrchestrationOperateScope,
+        });
+      }
+      expect(handled).toEqual([]);
+
+      const authorized = yield* clientWith([AuthOrchestrationOperateScope, scope]);
+      for (const call of calls(authorized)) yield* call;
+      expect(handled).toEqual(["start", "respond", "command"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("requires both action scopes when a start or response grants both kinds", () =>
+    Effect.gen(function* () {
+      let handled = 0;
+      const handlers = group.toLayer({
+        [TEAM_WS_METHODS.teamStart]: () =>
+          Effect.sync(() => (++handled, { teamId: "team", revision: 1, seq: 1 })),
+        [TEAM_WS_METHODS.teamRespond]: () =>
+          Effect.sync(() => (++handled, { status: "accepted" as const })),
+        [TEAM_WS_METHODS.teamCommand]: () => Effect.die("unused"),
+      });
+      const clientWith = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+        );
+      const grants = [
+        { kind: "gate_command" as const, digest: "gate" },
+        { kind: "publish_checkout" as const, digest: "publish" },
+      ];
+      for (const [held, missing] of [
+        [AuthTerminalOperateScope, AuthSourceControlWriteScope],
+        [AuthSourceControlWriteScope, AuthTerminalOperateScope],
+      ] as const) {
+        const client = yield* clientWith([AuthOrchestrationOperateScope, held]);
+        expect(
+          yield* client[TEAM_WS_METHODS.teamStart]({ ...start, grants }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: missing });
+        expect(
+          yield* client[TEAM_WS_METHODS.teamRespond]({ ...respond, grants }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: missing });
+      }
+      expect(handled).toBe(0);
+      const authorized = yield* clientWith([
+        AuthOrchestrationOperateScope,
+        AuthTerminalOperateScope,
+        AuthSourceControlWriteScope,
+      ]);
+      yield* authorized[TEAM_WS_METHODS.teamStart]({ ...start, grants });
+      yield* authorized[TEAM_WS_METHODS.teamRespond]({ ...respond, grants });
+      expect(handled).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("allows ordinary operations and rejections with orchestration permission alone", () =>
+    Effect.gen(function* () {
+      const handled: string[] = [];
+      const handlers = group.toLayer({
+        [TEAM_WS_METHODS.teamStart]: () =>
+          Effect.sync(() => (handled.push("start"), { teamId: "team", revision: 1, seq: 1 })),
+        [TEAM_WS_METHODS.teamRespond]: () =>
+          Effect.sync(() => (handled.push("respond"), { status: "declined" as const })),
+        [TEAM_WS_METHODS.teamCommand]: () =>
+          Effect.sync(
+            () => (handled.push("reject"), { revision: 4, seq: 2, status: "running" as const }),
+          ),
+      });
+      const operator = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+        ),
+      );
+      yield* operator[TEAM_WS_METHODS.teamStart](start);
+      yield* operator[TEAM_WS_METHODS.teamRespond]({ ...respond, decision: "decline" });
+      for (const kind of ["gate_command", "publish_checkout"] as const) {
+        yield* operator[TEAM_WS_METHODS.teamCommand]({
+          ...command,
+          command: { type: "rejectAction", actionId: "action", kind },
+        });
+      }
+      expect(handled).toEqual(["start", "respond", "reject", "reject"]);
+    }).pipe(Effect.scoped),
+  );
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {

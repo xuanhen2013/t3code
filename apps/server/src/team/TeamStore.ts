@@ -28,6 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
+import { TeamContext } from "./TeamRecovery.ts";
 import * as TeamMigrations from "./TeamMigrations.ts";
 
 export class TeamRevisionConflict extends Schema.TaggedError<TeamRevisionConflict>()(
@@ -54,7 +55,7 @@ export class TeamStoreError extends Schema.TaggedError<TeamStoreError>()("TeamSt
   }
 }
 
-interface TeamEffect {
+export interface TeamEffect {
   readonly effectId: string;
   readonly kind: string;
   readonly payload: Schema.Json;
@@ -62,7 +63,7 @@ interface TeamEffect {
 type Request = { readonly requestId: string } | { readonly clientRequestId: string };
 type RunRef = { readonly threadId: ThreadId; readonly teamId: string };
 type ArtifactRef = { readonly teamId: string; readonly artifactId: string };
-type StoreResult<A> = Effect.Effect<
+export type StoreResult<A> = Effect.Effect<
   A,
   SqlError | Schema.SchemaError | TeamStoreError | TeamRevisionConflict
 >;
@@ -70,9 +71,14 @@ type StoreResult<A> = Effect.Effect<
 export class TeamStore extends Context.Service<
   TeamStore,
   {
+    readonly receipt: (threadId: ThreadId, key: string) => StoreResult<TeamEvent | null>;
+    readonly activeTeamId: (threadId: ThreadId) => StoreResult<string | null>;
+    readonly readContext: (teamId: string) => StoreResult<TeamContext | null>;
+    readonly recoverable: StoreResult<readonly { threadId: ThreadId; teamId: string }[]>;
     readonly createRun: (
       input: Request & {
         readonly snapshot: TeamSnapshot;
+        readonly runtime?: TeamContext;
         readonly proposalId?: string;
         readonly effects?: readonly TeamEffect[];
       },
@@ -92,6 +98,9 @@ export class TeamStore extends Context.Service<
         RunRef & {
           readonly expectedRevision: number;
           readonly changes: TeamRunChanges;
+          readonly runtime?: TeamContext;
+          readonly expectedSeq?: number;
+          readonly completeEffectId?: string;
           readonly effects?: readonly TeamEffect[];
         },
     ) => StoreResult<TeamCommandResult>;
@@ -122,6 +131,7 @@ const jsonCodec = <S extends Schema.Top>(schema: S) => {
   const json = Schema.fromJsonString(schema);
   return { encode: Schema.encodeEffect(json), decode: Schema.decodeEffect(json) };
 };
+const runtimeJson = jsonCodec(TeamContext);
 const snapshotJson = jsonCodec(TeamSnapshot);
 const proposalJson = jsonCodec(TeamProposal);
 const eventJson = jsonCodec(TeamEvent);
@@ -306,6 +316,8 @@ const make = Effect.gen(function* () {
     const seq = (yield* lastSeq(parentThreadId)) + (proposal ? 2 : 1);
     const run = { ...snapshot, revision: 1, seq };
     yield* saveRun(run, null, input.effects);
+    if (input.runtime)
+      yield* sql`UPDATE team_runs SET runtime_json=${yield* runtimeJson.encode(input.runtime)} WHERE team_id=${teamId}`;
     if (proposal) yield* saveProposal({ ...proposal, teamId, status: "accepted" }, null);
     yield* appendEvent({ type: "started", parentThreadId, snapshot: run, seq }, key);
     return { teamId, revision: run.revision, seq };
@@ -328,6 +340,8 @@ const make = Effect.gen(function* () {
         expectedRevision,
         currentRevision: current.revision,
       });
+    if (input.expectedSeq !== undefined && current.seq !== input.expectedSeq)
+      return yield* new TeamStoreError({ reason: "invalid_state" });
     const reqVersion = changes.ledger?.reqVersion ?? current.reqVersion;
     if (
       terminal(current.status) ||
@@ -353,6 +367,10 @@ const make = Effect.gen(function* () {
       seq,
     };
     yield* saveRun(run, changes, input.effects);
+    if (input.runtime)
+      yield* sql`UPDATE team_runs SET runtime_json=${yield* runtimeJson.encode(input.runtime)} WHERE team_id=${teamId}`;
+    if (input.completeEffectId)
+      yield* sql`UPDATE team_effects SET completed=1 WHERE team_id=${teamId} AND effect_id=${input.completeEffectId}`;
     yield* appendEvent(
       {
         type: "changed",
@@ -452,6 +470,24 @@ const make = Effect.gen(function* () {
   }, sql.withTransaction);
 
   return TeamStore.of({
+    receipt,
+    activeTeamId: Effect.fn("TeamStore.activeTeamId")(function* (threadId) {
+      const [row] = yield* sql<{
+        team_id: string;
+      }>`SELECT team_id FROM team_runs WHERE thread_id=${threadId} AND status NOT IN ('completed','cancelled','failed')`;
+      return row?.team_id ?? null;
+    }),
+    readContext: Effect.fn("TeamStore.readContext")(function* (teamId) {
+      const [row] = yield* sql<{
+        runtime_json: string | null;
+      }>`SELECT runtime_json FROM team_runs WHERE team_id=${teamId}`;
+      return row?.runtime_json ? yield* runtimeJson.decode(row.runtime_json) : null;
+    }),
+    recoverable: sql<{
+      threadId: ThreadId;
+      teamId: string;
+    }>`SELECT thread_id AS threadId,team_id AS teamId FROM team_runs r WHERE runtime_json IS NOT NULL AND
+       (status NOT IN ('completed','cancelled','failed') OR EXISTS(SELECT 1 FROM team_effects e WHERE e.team_id=r.team_id AND e.completed=0))`,
     createRun,
     createProposal,
     closeProposal,
