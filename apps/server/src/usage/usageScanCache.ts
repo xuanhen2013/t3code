@@ -92,6 +92,7 @@ interface SerializedFile {
 }
 
 interface SerializedCache {
+  readonly grokTurnFallback?: boolean;
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
@@ -184,6 +185,7 @@ export function makeScanCacheWriter(): (
     const tail = JSON.stringify({
       ...extra,
       version: USAGE_SCAN_CACHE_VERSION,
+      grokTurnFallback: true,
       models: tables.models,
       sessions: tables.sessions,
     });
@@ -417,7 +419,8 @@ export function decodeScanCache(
     // v17 time-keyed Grok turns, v18 Grok modelCalls, v19 Codex and v20 Pi timing.
     // Our v19 and v20 snapshots predate upstream's Claude thinking tokens and v21 Grok costs.
     const legacy =
-      ((entry.p === "claude" || entry.p === "grok") && version < 21) ||
+      (entry.p === "claude" && version < 21) ||
+      (entry.p === "grok" && (version < 21 || root.grokTurnFallback !== true)) ||
       (entry.p === "pi" && version < 20) ||
       (format.state !== undefined && (version < 6 || (entry.p === "codex" && version < 19)));
     // A corrupt state disqualifies the entry: resuming with it would attach

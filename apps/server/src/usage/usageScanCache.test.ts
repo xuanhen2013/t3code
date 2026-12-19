@@ -403,40 +403,50 @@ describe("scan cache round trip", () => {
     });
   });
 
-  it("re-parses v20 Claude and Grok usage while retaining compatible Pi and Codex state", () => {
-    const original = cacheWith([
-      ["/claude.jsonl", 100, [record()]],
-      ["/grok/updates.jsonl", 100, [record({ provider: "grok", model: "grok-4.5" })]],
-    ]);
-    original.set("/grok/updates.jsonl", {
-      ...original.get("/grok/updates.jsonl")!,
-      provider: "grok",
-    });
-    original.set("/pi.jsonl", {
-      ...original.get("/claude.jsonl")!,
-      provider: "pi",
-      records: [record({ provider: "pi", model: "anthropic/model" })],
-      position: position({ state: { sessionId: "session-a" } }),
-    });
-    original.set("/codex.jsonl", {
-      ...original.get("/claude.jsonl")!,
-      provider: "codex",
-      records: [record({ provider: "codex", model: "gpt-6-astra", dedupeKey: null })],
-      position: position({ state: initialCodexScanState() }),
-    });
-    const encoded = parse(makeScanCacheWriter()(original, {}));
-    const restored = decodeScanCache({ ...encoded, version: 20 }, TEST_FORMAT_MAP);
-    for (const path of ["/claude.jsonl", "/grok/updates.jsonl"]) {
-      expect(restored.get(path)).toEqual({
-        ...original.get(path),
-        size: -1,
-        position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+  it.each([20, 21])(
+    "re-parses legacy v%i usage while retaining compatible Pi and Codex state",
+    (version) => {
+      const original = cacheWith([
+        ["/claude.jsonl", 100, [record()]],
+        ["/grok/updates.jsonl", 100, [record({ provider: "grok", model: "grok-4.5" })]],
+      ]);
+      original.set("/grok/updates.jsonl", {
+        ...original.get("/grok/updates.jsonl")!,
+        provider: "grok",
       });
-    }
-    expect(restored.get("/pi.jsonl")).toEqual(original.get("/pi.jsonl"));
-    expect(restored.get("/codex.jsonl")).toEqual(original.get("/codex.jsonl"));
-    expect(decodeScanCache(encoded, TEST_FORMAT_MAP)).toEqual(original);
-  });
+      original.set("/pi.jsonl", {
+        ...original.get("/claude.jsonl")!,
+        provider: "pi",
+        records: [record({ provider: "pi", model: "anthropic/model" })],
+        position: position({ state: { sessionId: "session-a" } }),
+      });
+      original.set("/codex.jsonl", {
+        ...original.get("/claude.jsonl")!,
+        provider: "codex",
+        records: [record({ provider: "codex", model: "gpt-6-astra", dedupeKey: null })],
+        position: position({ state: initialCodexScanState() }),
+      });
+      const encoded = parse(makeScanCacheWriter()(original, {}));
+      const restored = decodeScanCache(
+        { ...encoded, version, grokTurnFallback: undefined },
+        TEST_FORMAT_MAP,
+      );
+      for (const path of ["/claude.jsonl", "/grok/updates.jsonl"]) {
+        if (path === "/claude.jsonl" && version === 21) {
+          expect(restored.get(path)).toEqual(original.get(path));
+          continue;
+        }
+        expect(restored.get(path)).toEqual({
+          ...original.get(path),
+          size: -1,
+          position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+        });
+      }
+      expect(restored.get("/pi.jsonl")).toEqual(original.get("/pi.jsonl"));
+      expect(restored.get("/codex.jsonl")).toEqual(original.get("/codex.jsonl"));
+      expect(decodeScanCache(encoded, TEST_FORMAT_MAP)).toEqual(original);
+    },
+  );
 
   it("rewrites only changed entries and still restores the whole cache", () => {
     const write = makeScanCacheWriter();
