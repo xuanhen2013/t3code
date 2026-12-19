@@ -827,10 +827,13 @@ export const make = Effect.gen(function* () {
       : graph.order.find((id) => run.nodeStates[id]?.status !== "succeeded");
     if (head) {
       // An amendment can reopen a prerequisite while its consumers occupy every slot.
-      // Only displaced consumers need rework. Independent workers can still integrate.
+      // Drain active workers in topological order and require rework whenever any unsettled
+      // prerequisite can still impact the worker; independent workers can still integrate.
       const worker =
         workers.find((w) => w.nodeId === head) ??
-        (!ctx.conflict && run.nodeStates[head]?.status === "pending" ? workers[0] : undefined);
+        (!ctx.conflict && run.nodeStates[head]?.status === "pending"
+          ? graph.order.flatMap((id) => workers.filter((w) => w.nodeId === id))[0]
+          : undefined);
       const node = worker && getNode(run, worker.nodeId);
       if (!worker || node?.kind !== "agent") {
         yield* commit(frame, { status: ctx.conflict ? "paused_conflict" : "paused" });
@@ -838,8 +841,11 @@ export const make = Effect.gen(function* () {
       }
       const result = yield* agents.result(run, worker);
       if (result === undefined) return "wait" as const;
+      const unsettled = graph.order.filter(
+        (id) => id !== worker.nodeId && run.nodeStates[id]?.status !== "succeeded",
+      );
       const rebaseRequired =
-        worker.nodeId !== head && computeImpactClosure(run.dag, [head]).includes(worker.nodeId);
+        worker.nodeId !== head && computeImpactClosure(run.dag, unsettled).includes(worker.nodeId);
       yield* finishWorker(frame, worker, node, result, rebaseRequired);
       return "again" as const;
     }

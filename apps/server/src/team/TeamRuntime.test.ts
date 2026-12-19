@@ -615,6 +615,95 @@ describe("TeamRuntime", () => {
     ),
   );
 
+  it.live(
+    "requires rework when a non-head unsettled prerequisite reopens behind another head",
+    () =>
+      withRuntime(
+        ({ launches, completeWorker }) =>
+          Effect.gen(function* () {
+            const runtime = yield* TeamRuntime.TeamRuntime;
+            const started = yield* runtime.start({
+              threadId,
+              requestId: "dep-order",
+              goal: "Build",
+            });
+            const agent = (
+              id: string,
+              isolation: "shared" | "worktree",
+              dependsOn: readonly string[] = [],
+              reads: readonly string[] = ["constraints.platform"],
+            ) => ({
+              id,
+              title: id,
+              kind: "agent" as const,
+              capability: "coder",
+              isolation,
+              task: "Build",
+              dependsOn,
+              reads,
+            });
+            const dag = (nodes: readonly ReturnType<typeof agent>[]) => ({
+              phases: [{ id: "build", title: "Build", nodes }],
+            });
+            yield* runtime.mcp.apply({
+              threadId,
+              clientRequestId: "plan-dep-order",
+              operation: "plan",
+              expectedRevision: started.revision,
+              json: JSON.stringify(
+                dag([
+                  agent("b_base", "worktree", [], ["constraints.base"]),
+                  agent("c_child", "worktree", ["b_base"]),
+                ]),
+              ),
+            });
+            const first = yield* Queue.take(launches);
+            expect(first.title).toBe("b_base");
+            yield* completeWorker;
+            yield* runtime.recover;
+            const second = yield* Queue.take(launches);
+            expect(second.title).toBe("c_child");
+            const running = (yield* runtime.get({ threadId })).activeRun!;
+            yield* runtime.mcp.apply({
+              threadId,
+              clientRequestId: "amend-dep-order",
+              operation: "amend",
+              expectedRevision: running.revision,
+              json: JSON.stringify({
+                summary: "Add independent shared work and reopen b_base",
+                constraints: { base: "v2" },
+                dag: dag([
+                  agent("a_shared", "shared"),
+                  agent("b_base", "shared", [], ["constraints.base"]),
+                  agent("c_child", "worktree", ["b_base"]),
+                ]),
+              }),
+            });
+            // c_child finishes while both head (a_shared) and its prerequisite (b_base) are unsettled.
+            // c_child must be marked for rework rather than succeeding ahead of b_base.
+            yield* completeWorker;
+            yield* runtime.recover;
+            const third = yield* Queue.take(launches);
+            expect(third.title).toBe("a_shared");
+            const mid = (yield* runtime.get({ threadId })).activeRun!;
+            expect(mid.nodeStates.b_base?.status).toBe("pending");
+            expect(mid.nodeStates.c_child).toMatchObject({
+              status: "pending",
+              stale: true,
+              reworkCount: 1,
+            });
+            yield* completeWorker;
+            yield* runtime.recover;
+            const fourth = yield* Queue.take(launches);
+            expect(fourth.title).toBe("b_base");
+            expect((yield* runtime.get({ threadId })).activeRun?.nodeStates.a_shared?.status).toBe(
+              "succeeded",
+            );
+          }),
+        { git: true },
+      ),
+  );
+
   it.live("runs, verifies, approves and publishes an isolated worker before archiving", () =>
     withRuntime(
       ({ root, sent, launches, archived, completeWorker }) =>
