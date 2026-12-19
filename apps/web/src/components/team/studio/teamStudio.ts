@@ -1,3 +1,4 @@
+import type { EffectiveCapabilityProfile } from "@t3tools/client-runtime/team";
 import {
   type EnvironmentId,
   type ServerProvider,
@@ -92,9 +93,26 @@ export type Studio = {
   nodes: readonly TeamDagNode[];
   memory: ReturnType<typeof ledgerEntries>;
   providers: readonly ServerProvider[];
+  profiles: Readonly<Record<string, EffectiveCapabilityProfile>>;
   labels: Readonly<Record<string, string | undefined>>;
   records: TeamRunHistory | null | undefined;
 };
+
+export function isNodeIsolated(
+  studio: Studio,
+  node: TeamDagNode,
+  checkoutCwd?: string | null,
+): boolean {
+  if (node.kind !== "agent") return false;
+  if (checkoutCwd) return true;
+  const { run } = studio.controls;
+  if (run.integration === null && run.status !== "planning") return false;
+  return (
+    node.isolation === "worktree" ||
+    studio.profiles[node.capability]?.workspace === "isolated" ||
+    Boolean(node.allowedPathsOverride?.length)
+  );
+}
 
 export function nodeLink({ memory, ui }: Studio, id: string) {
   const item = memory.find((entry) => entry.key === ui.hoveredMemoryKey);

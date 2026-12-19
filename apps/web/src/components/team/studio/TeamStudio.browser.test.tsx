@@ -377,9 +377,123 @@ describe("Team Studio", () => {
         .some(([target]) => target.input.cwd === "/workspace/parent"),
     ).toBe(false);
     await expect.element(screen.getByRole("button", { name: "Back to details" })).toBeVisible();
+    const drawer = screen.container.querySelector<HTMLElement>('aside[aria-label="Node details"]')!;
+    const diffHost = drawer.children[1] as HTMLElement | undefined;
+    expect(diffHost?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(160);
     expect(get).toHaveBeenCalled();
     expect(history).toHaveBeenCalled();
     expect(workspace).toHaveBeenCalled();
+  });
+
+  it("derives isolated worktree status from capability profiles and non-git fallbacks", async () => {
+    using test = fixture("isolation-truth");
+    const base = studioRun();
+    const run = {
+      ...base,
+      status: "running" as const,
+      dag: {
+        phases: [
+          {
+            id: "phase-1",
+            title: "Build",
+            nodes: [
+              {
+                kind: "agent" as const,
+                id: "upgraded",
+                title: "Capability-upgraded coder",
+                capability: "coder",
+                task: "Implement feature",
+                isolation: "shared" as const,
+                dependsOn: [],
+              },
+            ],
+          },
+        ],
+      },
+      nodeStates: {
+        upgraded: teamNode({
+          status: "running",
+          attempt: 1,
+          childThreadId: workerThreadId,
+          startedAt: createdAt,
+        }),
+      },
+    };
+    using get = vi
+      .spyOn(serverEnvironment.team.get, "run")
+      .mockReturnValue(Effect.succeed({ activeRun: run, proposals: [], archivedRuns: [] }));
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: run.teamId, parentThreadId, attempts: [], events: [] }),
+      );
+    const originalWorkspace = environmentThreadShells.threadWorkspaceAtom;
+    const workerWorkspace = Atom.make({
+      projectId: run.projectId,
+      worktreePath: "/workspace/worker-upgraded",
+    });
+    const parentWorkspace = Atom.make({
+      projectId: run.projectId,
+      worktreePath: "/workspace/parent",
+    });
+    using workspace = vi
+      .spyOn(environmentThreadShells, "threadWorkspaceAtom")
+      .mockImplementation((ref) =>
+        ref.environmentId === test.environmentId && ref.threadId === workerThreadId
+          ? workerWorkspace
+          : ref.environmentId === test.environmentId && ref.threadId === parentThreadId
+            ? parentWorkspace
+            : originalWorkspace(ref),
+      );
+    await using screen = await render(test.ui, { container: panelContainer() });
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('[data-team-node="upgraded"]')).not.toBeNull(),
+    );
+    const card = screen.container.querySelector('[data-team-node="upgraded"]')!;
+    expect(card.textContent).toContain("Isolated worktree");
+    await page.elementLocator(card).click();
+    await expect.element(screen.getByRole("button", { name: "View changes" })).toBeVisible();
+    expect(get).toHaveBeenCalled();
+    expect(history).toHaveBeenCalled();
+    expect(workspace).toHaveBeenCalled();
+
+    // Non-git fallback: declared worktree with no integration and shared checkout shows Shared workspace
+    using nonGit = fixture("non-git-fallback");
+    const nonGitRun = {
+      ...base,
+      status: "running" as const,
+      integration: null,
+      dag: {
+        phases: [
+          {
+            id: "phase-1",
+            title: "Build",
+            nodes: [
+              {
+                kind: "agent" as const,
+                id: "fallback",
+                title: "Non-git worktree node",
+                capability: "coder",
+                task: "Implement feature",
+                isolation: "worktree" as const,
+                dependsOn: [],
+              },
+            ],
+          },
+        ],
+      },
+      nodeStates: {
+        fallback: teamNode({ status: "running", attempt: 1, startedAt: createdAt }),
+      },
+    };
+    get.mockReturnValue(Effect.succeed({ activeRun: nonGitRun, proposals: [], archivedRuns: [] }));
+    await using nonGitScreen = await render(nonGit.ui, { container: panelContainer() });
+    await vi.waitFor(() =>
+      expect(nonGitScreen.container.querySelector('[data-team-node="fallback"]')).not.toBeNull(),
+    );
+    expect(
+      nonGitScreen.container.querySelector('[data-team-node="fallback"]')!.textContent,
+    ).toContain("Shared workspace");
   });
 
   it("links the selected worker across Stage, Graph, and Timeline", async () => {

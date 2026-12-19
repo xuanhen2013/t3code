@@ -210,7 +210,25 @@ const make = Effect.gen(function* () {
       SELECT ${teamId}, COALESCE(MAX(attempt_seq), 0) + 1, ${record.nodeId}, ${record.attempt}, ${json}
       FROM team_attempt_history WHERE team_id = ${teamId}
       ON CONFLICT(team_id, node_id, attempt) DO NOTHING RETURNING attempt_seq`;
-    return rows.length > 0;
+    if (rows.length > 0) return true;
+    if (record.status === "succeeded") {
+      const [existingRow] = yield* sql<{ record_json: string }>`
+        SELECT record_json FROM team_attempt_history
+        WHERE team_id = ${teamId} AND node_id = ${record.nodeId} AND attempt = ${record.attempt}`;
+      if (existingRow) {
+        const existing = yield* attemptJson.decode(existingRow.record_json);
+        if (existing.status === "blocked" && existing.reason === "merge_conflict") {
+          const closed: Attempt = {
+            ...record,
+            startedAt: existing.startedAt ?? record.startedAt,
+            ...(existing.diffStats ? { diffStats: existing.diffStats } : {}),
+          };
+          yield* sql`UPDATE team_attempt_history SET record_json = ${yield* attemptJson.encode(closed)}
+            WHERE team_id = ${teamId} AND node_id = ${record.nodeId} AND attempt = ${record.attempt}`;
+        }
+      }
+    }
+    return false;
   });
 
   const appendTimelineEvent = Effect.fn("TeamStore.appendTimelineEvent")(function* (

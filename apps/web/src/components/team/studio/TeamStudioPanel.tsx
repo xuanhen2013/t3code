@@ -140,6 +140,7 @@ function StudioBody({
     ui,
     nodes,
     memory,
+    profiles,
     labels,
     providers,
     records,

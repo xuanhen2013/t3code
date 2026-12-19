@@ -24,8 +24,8 @@ import {
 } from "../teamPresentation";
 import { useTeamVisibility } from "../useTeamSnapshot";
 import { TeamConvergenceSpine } from "./TeamConvergenceSpine";
-import { linkRing, nodeInteraction, nodeLink, type Studio } from "./teamStudio";
-import { DiffTotals, LiveActivity, LiveDiff } from "./TeamWorkerActivity";
+import { isNodeIsolated, linkRing, nodeInteraction, nodeLink, type Studio } from "./teamStudio";
+import { DiffTotals, LiveActivity, LiveDiff, useWorkerCheckout } from "./TeamWorkerActivity";
 
 export function NodeCard({
   node,
@@ -45,7 +45,11 @@ export function NodeCard({
   const running = state?.status === "running" && !isTeamTerminal(run.status);
   const worker = visible && running && node.kind === "agent" ? state.childThreadId : null;
   const status = state?.status ?? "pending";
-  const isolated = node.kind === "agent" && node.isolation === "worktree";
+  const checkout = useWorkerCheckout(
+    controls,
+    node.kind === "agent" ? (state?.childThreadId ?? null) : null,
+  );
+  const isolated = isNodeIsolated(studio, node, checkout?.cwd ?? null);
   const selected = ui.selectedNodeId === node.id;
   const stats = records?.attempts.findLast(
     (attempt) => attempt.nodeId === node.id && attempt.attempt === state?.attempt,

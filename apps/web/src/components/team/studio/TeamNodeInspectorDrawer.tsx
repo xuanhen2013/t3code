@@ -4,6 +4,7 @@ import { useGT } from "gt-react";
 import { ArrowUpRightIcon, FileDiffIcon, HistoryIcon, TerminalIcon, XIcon } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import { useDiffPanelStore } from "../../../diffPanelStore";
+import { cn } from "../../../lib/utils";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { exhaustedNodes } from "../teamControls";
@@ -34,10 +35,7 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
     (current?.status === "failed" || current?.status === "blocked") &&
     !exhaustedNodes(run).some((n) => n.id === nodeId);
   const child = state?.childThreadId;
-  const checkout = useWorkerCheckout(
-    controls,
-    node?.kind === "agent" && node.isolation === "worktree" ? (child ?? null) : null,
-  );
+  const checkout = useWorkerCheckout(controls, node?.kind === "agent" ? (child ?? null) : null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const worker = child ? scopeThreadRef(environmentId, child) : null;
   const showDiff = !!diffPath && diffPath === checkout?.cwd;
@@ -48,7 +46,10 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
   return (
     <aside
       aria-label={gt`Node details`}
-      className="flex max-h-[48%] min-h-0 shrink-0 flex-col border-t bg-card shadow-sm"
+      className={cn(
+        "flex min-h-0 shrink-0 flex-col border-t bg-card shadow-sm",
+        showDiff && worker ? "h-[48%] min-h-72" : "max-h-[48%]",
+      )}
     >
       <header className="flex items-center gap-2 border-b px-3 py-2">
         {historical ? (
@@ -70,7 +71,7 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
         </Button>
       </header>
       {showDiff && worker ? (
-        <div className="h-96 min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-hidden">
           <Suspense fallback={gt`Loading…`}>
             <DiffPanel
               key={diffPath}

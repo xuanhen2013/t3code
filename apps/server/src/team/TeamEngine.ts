@@ -322,20 +322,44 @@ export const make = Effect.gen(function* () {
     const conflict = ctx.conflict;
     if (!conflict) return yield* invalid("This team has no merge conflict.");
     const integration = yield* workspaces.resolve(run, ctx);
+    const at = yield* timestamp;
     const states: Record<string, TeamNodeState | null> = { resolver: null };
     const state = run.nodeStates[conflict.nodeId]!;
-    states[conflict.nodeId] = { ...state, status: "running" };
+    const settled =
+      conflict.index + 1 >= ctx.checkouts.length &&
+      !state.stale &&
+      state.output?.status === "success";
+    states[conflict.nodeId] = settled
+      ? { ...state, status: "succeeded", completedAt: at }
+      : { ...state, status: "running" };
+    const ledger =
+      settled && state.output
+        ? {
+            ...run.ledger,
+            facts: { ...run.ledger.facts, ...state.output.facts },
+            stepArtifacts: {
+              ...run.ledger.stepArtifacts,
+              [conflict.nodeId]: state.output.artifacts ?? [],
+            },
+          }
+        : undefined;
     // Gates that observed an earlier integration prefix do not verify this
     // resolution. A subsequent integration gate must pass before publishing.
     return yield* commit(
       frame,
-      { integration, status: "running", nodeStates: states, pendingActions: [] },
+      {
+        integration,
+        status: "running",
+        ...(ledger ? { ledger } : {}),
+        nodeStates: states,
+        pendingActions: [],
+      },
       {
         runtime: { ...ctx, conflict: null, verifiedAfterConflict: false },
         timeline: [
           {
             kind: "merge_completed",
-            at: yield* timestamp,
+            at,
             reqVersion: run.reqVersion,
             nodeId: conflict.nodeId,
             summary: "Conflict resolved",

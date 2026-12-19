@@ -793,6 +793,31 @@ describe("TeamRuntime", () => {
             { nodeId: "left", status: "succeeded", diffStats },
             { nodeId: "right", status: "blocked", reason: "merge_conflict", diffStats },
           ]);
+          const integrationPath = paused.integration!.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(integrationPath, "base.txt"), "left+right\n");
+          git(integrationPath, "add", "base.txt");
+          yield* runtime.command({
+            threadId,
+            teamId: paused.teamId,
+            requestId: "resolve-manual-1",
+            expectedRevision: paused.revision,
+            command: { type: "resolveConflict", strategy: "manual" },
+          });
+          const resolvedRun = (yield* runtime.get(ref)).activeRun!;
+          expect(resolvedRun.nodeStates.right?.status).toBe("succeeded");
+          const resolvedHistory = yield* runtime.history(ref);
+          expect(resolvedHistory.events.map((entry) => [entry.kind, entry.nodeId])).toEqual([
+            ["run_started", null],
+            ["merge_started", "left"],
+            ["merge_completed", "left"],
+            ["merge_started", "right"],
+            ["merge_conflict", "right"],
+            ["merge_completed", "right"],
+          ]);
+          expect(resolvedHistory.attempts).toMatchObject([
+            { nodeId: "left", status: "succeeded", diffStats },
+            { nodeId: "right", status: "succeeded", reason: null, diffStats },
+          ]);
           expect(git(root, "status", "--porcelain")).toBe("");
         }),
       { git: true },
