@@ -1,3 +1,4 @@
+import { DiffAuditButton } from "./workbench/DiffAuditButton";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -1820,6 +1821,23 @@ export default function DiffPanel({
           headerCommitSha !== null && "gap-0",
         )}
       >
+        {visible &&
+        threadRef &&
+        canReadFiles &&
+        isGitRepo &&
+        gitCwd === activeCwd &&
+        isGitSelection &&
+        selectedGitSource ? (
+          <DiffAuditButton
+            key={JSON.stringify([
+              threadRef.environmentId,
+              threadRef.threadId,
+              selectedGitSource.id,
+            ])}
+            thread={threadRef}
+            source={selectedGitSource}
+          />
+        ) : null}
         {(sourceLineStat !== null || !isSelectedPatchTruncated) &&
         (codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length)) ? (
           <span className={cn("contents", narrowHeaderHidden)}>

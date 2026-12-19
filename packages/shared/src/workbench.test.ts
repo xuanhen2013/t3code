@@ -18,6 +18,7 @@ import {
   modelIdentity,
   selectChallenge,
   specExcerpt,
+  summarizeSpec,
   workbenchModelPool,
 } from "./workbench.ts";
 
@@ -119,6 +120,13 @@ describe("spec edits", () => {
     expect(excerpt.text).not.toContain("\uFFFD");
     expect(excerpt.blocks.map(({ blockId }) => blockId)).toEqual(["goal", "large"]);
     expect(excerpt.text).not.toContain("Hidden");
+    expect(summarizeSpec({ ...initial, blocks: [goal, large, excluded] })).toBe(excerpt.text);
+
+    const longTitle = { ...initial, title: "a".repeat(3068) + "🙂", blocks: [goal] };
+    const summary = summarizeSpec(longTitle);
+    expect(new TextEncoder().encode(summary).length).toBe(3070);
+    expect(summary).toBe("# " + "a".repeat(3068));
+    expect(summary).not.toContain("\uFFFD");
   });
   it("locks human edits, rejects stale same-block writes with a three-way conflict, and proposes agent edits", () => {
     const human = applySpecPatch(

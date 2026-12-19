@@ -3,10 +3,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
-  ProjectId,
   ProviderInstanceId,
   ThreadId,
-  type TeamSnapshot,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,20 +17,18 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
-import type * as TeamRecovery from "./TeamRecovery.ts";
-import * as TeamStore from "./TeamStore.ts";
 import * as TeamToolPolicy from "./TeamToolPolicy.ts";
-
-const { teamToolAllowed } = TeamToolPolicy;
-
-const restricted = { browser: false, device: false, delegate: false };
-const enabled = { browser: true, device: true, delegate: true };
 
 const directAndProxy = (name: string, args: Record<string, unknown> = {}) =>
   [
     { name, payload: args },
     { name: "tool_call", payload: { name, arguments: args } },
   ] as const;
+
+const { teamToolAllowed } = TeamToolPolicy;
+
+const restricted = { browser: false, device: false, delegate: false };
+const enabled = { browser: true, device: true, delegate: true };
 
 const nativeModeTarget = { options: { "_t3/session-mode": "yolo" } };
 const remoteTarget = { environmentId: "environment:other" };
@@ -117,7 +113,6 @@ describe("Team worker MCP tool policy", () => {
 
   it("keeps reads and worker output available when optional tools are off", () => {
     for (const target of [
-      "t3_team_read",
       "t3_thread_read",
       "t3_project_read",
       "pull_request_read",
@@ -130,6 +125,7 @@ describe("Team worker MCP tool policy", () => {
         expect(teamToolAllowed(restricted, name, payload), `${name} -> ${target}`).toBe(true);
       }
     }
+    expect(teamToolAllowed(restricted, "t3_team_read", {})).toBe(false);
     expect(teamToolAllowed(restricted, "tool_search", { query: "team" })).toBe(true);
   });
 });
@@ -182,11 +178,9 @@ it.effect(
       const threads = {
         getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
       } as unknown as ThreadManagement.ThreadManagementService["Service"];
-      const team = {} as TeamStore.TeamStore["Service"];
       const policy = yield* TeamToolPolicy.make.pipe(
         Effect.provideService(WorkbenchStore.WorkbenchStore, workbench),
         Effect.provideService(ThreadManagement.ThreadManagementService, threads),
-        Effect.provideService(TeamStore.TeamStore, team),
       );
       for (const request of directAndProxy("t3_spec_read")) {
         expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(true);
@@ -213,153 +207,91 @@ it.effect(
     }),
 );
 
-it.effect("enforces worker policy on direct and proxied MCP calls, including descendants", () =>
+it.effect("enforces workbench grants and fails closed for legacy workers over MCP", () =>
   Effect.gen(function* () {
-    const coordinator = ThreadId.make("thread:coordinator");
-    const worker = ThreadId.make("thread:worker");
-    const descendant = ThreadId.make("thread:descendant");
+    const parent = ThreadId.make("thread:coordinator");
+    const legacy = ThreadId.make("thread:legacy-worker");
+    const legacyChild = ThreadId.make("thread:legacy-descendant");
+    const worker = ThreadId.make("thread:workbench-worker");
+    const child = ThreadId.make("thread:workbench-descendant");
     const provider = ProviderInstanceId.make("codex");
-    const now = "2026-11-01T00:00:00.000Z";
-    const workerTools = { ...restricted };
-    const run: TeamSnapshot = {
-      teamId: "team",
-      parentThreadId: coordinator,
-      projectId: ProjectId.make("project:team"),
-      status: "running",
-      reqVersion: 1,
-      revision: 1,
-      seq: 0,
-      ledger: {
-        reqVersion: 1,
-        goal: "Ship the feature",
-        constraints: {},
-        contracts: {},
-        facts: {},
-        stepArtifacts: {},
-        amendments: [],
-      },
-      dag: { phases: [] },
-      nodeStates: {
-        implement: {
-          status: "running",
-          childThreadId: worker,
-          resolvedModel: null,
-          basedOnReqVersion: 1,
-          stale: false,
-          attempt: 1,
-          reworkCount: 0,
-          startedAt: now,
-          completedAt: null,
-        },
-      },
-      pendingWorkerRequests: [],
-      pendingActions: [],
-      integration: null,
-      afterTurnItemId: null,
-      anchorRunId: null,
-      createdAt: now,
-      completedAt: null,
-    };
-    const runtime: TeamRecovery.TeamContext = {
-      root: "/test/repo",
-      checkouts: [],
-      grants: [],
-      workers: {
-        [worker]: {
-          nodeId: "implement",
-          attempt: 1,
-          threadId: worker,
-          runId: null,
-          cwd: "/test/repo",
-          baseHeadSha: "base",
-          model: { instanceId: provider, model: "test" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          profile: {
-            enabled: true,
-            primary: null,
-            fallbacks: [],
-            workspace: "isolated",
-            writePolicy: "allow",
-            allowedPaths: [],
-            tools: workerTools,
-          },
-          fallback: 0,
-          isolated: true,
-          resolver: false,
-          bases: [],
-        },
-      },
-      conflict: null,
-      resolverAttempts: 0,
-      finishRequested: false,
-      milestones: [],
-      approvedScripts: {},
-      changes: [],
-    };
     const shells = new Map([
-      [coordinator, McpToolAccessTestkit.liveThreadShell(coordinator)],
+      [parent, McpToolAccessTestkit.liveThreadShell(parent)],
       [
-        worker,
+        legacy,
         {
-          ...McpToolAccessTestkit.liveThreadShell(worker),
+          ...McpToolAccessTestkit.liveThreadShell(legacy),
           lineage: {
-            rootThreadId: coordinator,
-            parentThreadId: coordinator,
+            rootThreadId: parent,
+            parentThreadId: parent,
             relationshipToParent: "subagent" as const,
             teamWorker: true,
           },
         },
       ],
       [
-        descendant,
+        legacyChild,
         {
-          ...McpToolAccessTestkit.liveThreadShell(descendant),
+          ...McpToolAccessTestkit.liveThreadShell(legacyChild),
           lineage: {
-            rootThreadId: coordinator,
+            rootThreadId: parent,
+            parentThreadId: legacy,
+            relationshipToParent: "subagent" as const,
+          },
+        },
+      ],
+      [
+        worker,
+        {
+          ...McpToolAccessTestkit.liveThreadShell(worker),
+          lineage: {
+            rootThreadId: parent,
+            parentThreadId: parent,
+            relationshipToParent: null,
+            workbenchWorker: true,
+          },
+        },
+      ],
+      [
+        child,
+        {
+          ...McpToolAccessTestkit.liveThreadShell(child),
+          lineage: {
+            rootThreadId: parent,
             parentThreadId: worker,
             relationshipToParent: "subagent" as const,
           },
         },
       ],
     ]);
-    const store = {
-      activeTeamId: (threadId: ThreadId) =>
-        Effect.succeed(threadId === coordinator ? "team" : null),
-      readRunDetail: () => Effect.succeed(run),
-      readContext: () => Effect.succeed(runtime),
-    } as unknown as TeamStore.TeamStore["Service"];
+    const workbench = {
+      grant: (id: ThreadId) =>
+        Effect.succeed(
+          id === worker
+            ? { wave: { parentThreadId: parent }, context: { grant: { tools: ["t3_spec_read"] } } }
+            : null,
+        ),
+    } as unknown as WorkbenchStore.WorkbenchStore["Service"];
     const threads = {
-      getThreadShell: (threadId: ThreadId) => Effect.succeed(shells.get(threadId) ?? null),
+      getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
     } as unknown as ThreadManagement.ThreadManagementService["Service"];
     const reached: string[] = [];
     const probe = <Name extends string>(name: Name) =>
       Tool.make(name, {
-        description: "Team policy probe",
-        parameters: Schema.Struct({
-          task: Schema.optional(Schema.String),
-          target: Schema.optional(Schema.Unknown),
-          runtimeMode: Schema.optional(Schema.String),
-        }),
+        description: "Worker policy probe",
+        parameters: Schema.Struct({ task: Schema.optional(Schema.String) }),
         success: Schema.Struct({ ran: Schema.Boolean }),
         failure: OrchestratorMcpFailure,
         failureMode: "return",
       });
-    const probes = Toolkit.make(
-      probe("preview_open"),
-      probe("t3_team_apply"),
-      probe("delegate_task"),
-      probe("t3_team_read"),
-    );
+    const probes = Toolkit.make(probe("t3_spec_read"), probe("delegate_task"));
     const record = (name: string) =>
       McpToolAccess.reads(() => Effect.sync(() => (reached.push(name), { ran: true })));
     const registration = McpHttpServer.toolkitRegistration(
       probes,
       McpToolAccess.toLayer(probes, {
-        preview_open: record("preview_open"),
-        t3_team_apply: record("t3_team_apply"),
+        t3_spec_read: record("t3_spec_read"),
         delegate_task: record("delegate_task"),
-        t3_team_read: record("t3_team_read"),
       }),
     );
     const serverLayer = Layer.mergeAll(
@@ -368,7 +300,7 @@ it.effect("enforces worker policy on direct and proxied MCP calls, including des
       McpHttpServer.layerTeamToolPolicy,
     ).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provide(Layer.succeed(TeamStore.TeamStore, store)),
+      Layer.provide(Layer.succeed(WorkbenchStore.WorkbenchStore, workbench)),
       Layer.provide(Layer.succeed(ThreadManagement.ThreadManagementService, threads)),
       Layer.provide(NodeCrypto.layer),
     );
@@ -376,11 +308,11 @@ it.effect("enforces worker policy on direct and proxied MCP calls, including des
       clientId: 1,
       protocolVersion: "2025-06-18",
       clientCapabilities: {},
-      clientInfo: { name: "team-policy-test", version: "1" },
+      clientInfo: { name: "worker-policy-test", version: "1" },
       initializePayload: {
         protocolVersion: "2025-06-18",
         capabilities: {},
-        clientInfo: { name: "team-policy-test", version: "1" },
+        clientInfo: { name: "worker-policy-test", version: "1" },
       },
       getClient: Effect.die("unused"),
     });
@@ -389,58 +321,34 @@ it.effect("enforces worker policy on direct and proxied MCP calls, including des
         Effect.flatMap((server) => server.callTool({ name, arguments: args })),
         Effect.provideService(McpSchema.McpServerClient, client),
         Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          environmentId: EnvironmentId.make("environment:team"),
-          requestNamespace: "session:team",
-          thread: { threadId, providerSessionId: "session:team", providerInstanceId: provider },
+          environmentId: EnvironmentId.make("environment:worker"),
+          requestNamespace: "session:worker",
+          thread: { threadId, providerSessionId: "session:worker", providerInstanceId: provider },
           client: undefined,
-          capabilities: new Set(["orchestration", "preview"] as const),
+          capabilities: new Set(["orchestration"] as const),
           issuedAt: 0,
         }),
       );
 
     yield* Effect.gen(function* () {
-      for (const threadId of [worker, descendant]) {
-        for (const target of ["preview_open", "t3_team_apply", "delegate_task"]) {
+      for (const threadId of [legacy, legacyChild, child]) {
+        for (const target of ["t3_spec_read", "delegate_task"]) {
           for (const request of directAndProxy(target)) {
-            const error = yield* call(threadId, request.name, request.payload).pipe(Effect.flip);
-            expect(error.message).toContain("This tool is unavailable to the team worker.");
+            yield* call(threadId, request.name, request.payload).pipe(Effect.flip);
           }
         }
+      }
+      for (const request of directAndProxy("delegate_task")) {
+        yield* call(worker, request.name, request.payload).pipe(Effect.flip);
       }
       expect(reached).toEqual([]);
-      for (const request of directAndProxy("t3_team_read")) {
+      for (const request of directAndProxy("t3_spec_read")) {
         expect((yield* call(worker, request.name, request.payload)).isError).not.toBe(true);
       }
-      for (const request of directAndProxy("preview_open")) {
-        expect((yield* call(coordinator, request.name, request.payload)).isError).not.toBe(true);
+      for (const request of directAndProxy("delegate_task")) {
+        expect((yield* call(parent, request.name, request.payload)).isError).not.toBe(true);
       }
-      expect(reached).toEqual(["t3_team_read", "t3_team_read", "preview_open", "preview_open"]);
-
-      workerTools.delegate = true;
-      for (const threadId of [worker, descendant]) {
-        for (const args of unsafeDelegations) {
-          for (const request of directAndProxy("delegate_task", args)) {
-            const outcome = yield* call(threadId, request.name, request.payload).pipe(
-              Effect.match({
-                onFailure: (error) => error.message,
-                onSuccess: () => "tool handler ran",
-              }),
-            );
-            expect(outcome, `${threadId}: ${request.name}: ${JSON.stringify(args)}`).toContain(
-              "This tool is unavailable to the team worker.",
-            );
-          }
-        }
-      }
-      expect(reached).toEqual(["t3_team_read", "t3_team_read", "preview_open", "preview_open"]);
-      for (const args of safeDelegations) {
-        for (const request of directAndProxy("delegate_task", args)) {
-          expect((yield* call(worker, request.name, request.payload)).isError).not.toBe(true);
-        }
-      }
-      expect(reached.slice(4)).toEqual(
-        safeDelegations.flatMap(() => ["delegate_task", "delegate_task"]),
-      );
+      expect(reached).toEqual(["t3_spec_read", "t3_spec_read", "delegate_task", "delegate_task"]);
     }).pipe(Effect.provide(serverLayer));
   }),
 );

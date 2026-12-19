@@ -10,7 +10,7 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
-import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -20,6 +20,7 @@ import {
   applyPendingScopedWrites,
   createScopedSettingsWriter,
   listProjectOverrides,
+  overrideChangesField,
   pendingScopedWritesAtom,
   persistScopedSettingsPatch,
   planScopedSettingsClear,
@@ -560,6 +561,89 @@ describe("scoped settings writes", () => {
         "followChangeRequestTemplates",
       ),
     ).toEqual([{ environmentId: server.environmentId, projectId }]);
+  });
+
+  it("resets sparse Workbench model overrides one slot at a time without losing siblings", () => {
+    const execute = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const challenge = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-sonnet-4-6",
+    };
+    const projectChallenge = { instanceId: ProviderInstanceId.make("codex"), model: "o3" };
+    const otherProject = ProjectId.make("other-project");
+    const preferences = {
+      models: { execute, challenge, explore: null },
+      diversity: "prefer" as const,
+      habits: "Environment conventions",
+    };
+    const sparse = {
+      models: { execute: null, challenge: projectChallenge },
+      diversity: "require" as const,
+      habits: "Project conventions",
+    };
+    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      workbenchPreferences: preferences,
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true, workbenchPreferences: sparse },
+        [otherProject]: { workbenchPreferences: { models: { execute } } },
+      },
+    });
+    expect(overrideChangesField(sparse, preferences, "models.execute")).toBe(true);
+    expect(overrideChangesField(sparse, preferences, "models.challenge")).toBe(true);
+    expect(overrideChangesField(sparse, preferences, "models.explore")).toBe(false);
+    expect(overrideChangesField({ models: { execute } }, preferences, "models.execute")).toBe(
+      false,
+    );
+
+    const reset = (current: ServerSettings, field: string) => {
+      const target = environment("Server", { settings: current });
+      const plan = planScopedSettingsClear(checkout, [target], ["workbenchPreferences"], field);
+      expect(plan.unavailableReason).toBeNull();
+      expect(plan.serverWrites).toHaveLength(1);
+      return applyServerSettingsPatch(current, plan.serverWrites[0]!.patch);
+    };
+    const afterExecute = reset(settings, "models.execute");
+    expect(afterExecute.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+      workbenchPreferences: {
+        models: { challenge: projectChallenge },
+        diversity: "require",
+        habits: "Project conventions",
+      },
+    });
+    expect(
+      resolveProjectSettings(afterExecute, projectId).settings.workbenchPreferences.models,
+    ).toEqual({
+      execute,
+      challenge: projectChallenge,
+      explore: null,
+    });
+    const afterChallenge = reset(afterExecute, "models.challenge");
+    expect(afterChallenge.projectSettingsOverrides[projectId]).toEqual({
+      defaultAutoPull: true,
+      workbenchPreferences: { diversity: "require", habits: "Project conventions" },
+    });
+    expect(
+      resolveProjectSettings(afterChallenge, projectId).settings.workbenchPreferences.models,
+    ).toEqual(preferences.models);
+    expect(afterChallenge.projectSettingsOverrides[otherProject]).toEqual(
+      settings.projectSettingsOverrides[otherProject],
+    );
+    expect(afterChallenge.workbenchPreferences).toEqual(preferences);
+
+    const singleSlot = applyServerSettingsPatch(settings, {
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true, workbenchPreferences: { models: { execute: null } } },
+      },
+    });
+    const afterLastSlot = reset(singleSlot, "models.execute");
+    expect(afterLastSlot.projectSettingsOverrides[projectId]).toEqual({ defaultAutoPull: true });
+    expect(resolveProjectSettings(afterLastSlot, projectId).settings.workbenchPreferences).toEqual(
+      preferences,
+    );
+    expect(afterLastSlot.projectSettingsOverrides[otherProject]).toEqual(
+      settings.projectSettingsOverrides[otherProject],
+    );
   });
 
   it("resets the writing mode of a project and keeps its pull request templates choice", () => {

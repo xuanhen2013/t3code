@@ -8,6 +8,7 @@ import {
   RunId,
   ServerProvider,
   ThreadId,
+  WorkbenchPatchSpecInput,
   type Attempt,
   type Wave,
 } from "@t3tools/contracts";
@@ -35,6 +36,7 @@ import * as WorkbenchService from "./WorkbenchService.ts";
 import * as WorkbenchStore from "./WorkbenchStore.ts";
 
 const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
+const decodePatchInput = Schema.decodeEffect(WorkbenchPatchSpecInput);
 const threadId = ThreadId.make("thread:workbench-service");
 const projectId = ProjectId.make("project:workbench-service");
 const instanceId = ProviderInstanceId.make("codex");
@@ -244,6 +246,80 @@ it.effect(
             .flatMap((block) => (block.kind === "evidence" ? [block.content.claim] : []))
             .toSorted(),
         ).toEqual(["Finding A", "Finding B", "Manual"]);
+
+        const title = final.spec?.title;
+        if (!title) throw new Error("Missing spec title");
+        const rename = yield* decodePatchInput({
+          threadId,
+          requestId: "rename",
+          patch: { kind: "rename", title: "Edited spec", expectedTitle: title },
+        });
+        yield* service.patchSpec(rename);
+        expect((yield* service.get({ threadId })).spec?.title).toBe("Edited spec");
+        expect(
+          yield* service
+            .patchSpec({
+              threadId,
+              requestId: "rename-stale",
+              patch: { kind: "rename", title: "Stale", expectedTitle: title },
+            })
+            .pipe(Effect.flip),
+        ).toMatchObject({ code: "revision_conflict" });
+        expect(
+          yield* service
+            .patchSpec(
+              {
+                threadId,
+                requestId: "rename-agent",
+                patch: { kind: "rename", title: "Agent", expectedTitle: "Edited spec" },
+              },
+              false,
+            )
+            .pipe(Effect.flip),
+        ).toMatchObject({ code: "forbidden" });
+
+        const patchSlice = (blockId: string, dependsOn: string[]) =>
+          service.patchSpec({
+            threadId,
+            requestId: `create-${blockId}`,
+            patch: {
+              blockId,
+              expectedBlockVersion: 0,
+              value: { kind: "slice", content: { title: blockId, task: "Implement", dependsOn } },
+            },
+          });
+        yield* patchSlice("slice-a", []);
+        yield* patchSlice("slice-b", ["slice-a"]);
+        const remove = (
+          requestId: string,
+          blockId: string,
+          expectedBlockVersion: number,
+          human = true,
+        ) =>
+          decodePatchInput({
+            threadId,
+            requestId,
+            patch: { kind: "delete", blockId, expectedBlockVersion },
+          }).pipe(Effect.flatMap((input) => service.patchSpec(input, human)));
+        expect(yield* remove("delete-stale", "goal", 1).pipe(Effect.flip)).toMatchObject({
+          code: "revision_conflict",
+        });
+        expect(yield* remove("delete-evidence", "manual", 1).pipe(Effect.flip)).toMatchObject({
+          code: "invalid_request",
+        });
+        expect(yield* remove("delete-agent", "goal", 2, false).pipe(Effect.flip)).toMatchObject({
+          code: "forbidden",
+        });
+        expect(yield* remove("delete-dependency", "slice-a", 1).pipe(Effect.flip)).toMatchObject({
+          code: "invalid_request",
+        });
+        yield* remove("delete-dependent", "slice-b", 1);
+        yield* remove("delete-slice", "slice-a", 1);
+        yield* remove("delete-goal", "goal", 2);
+        const remaining = (yield* service.get({ threadId })).spec?.blocks ?? [];
+        expect(remaining.map((block) => block.blockId)).not.toContain("goal");
+        expect(remaining.map((block) => block.blockId)).not.toContain("slice-a");
+        expect(remaining.find((block) => block.blockId === "manual")?.kind).toBe("evidence");
       }).pipe(Effect.provide(WorkbenchService.layer.pipe(Layer.provide(dependencies))));
     }).pipe(Effect.provide(WorkbenchStore.layer), Effect.scoped, Effect.provide(layerTest)),
 );

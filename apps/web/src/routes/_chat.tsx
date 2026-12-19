@@ -15,7 +15,10 @@ import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 
-const teamIndexes = environmentAtomList("web-team-indexes", serverEnvironment.team.indexAtom);
+const workbenchIndexes = environmentAtomList(
+  "web-workbench-indexes",
+  serverEnvironment.workbench.indexAtom,
+);
 
 function ChatRouteLayout() {
   const connected = useConnectedEnvironmentIds();
@@ -23,7 +26,7 @@ function ChatRouteLayout() {
     connected.map((environmentId) => ({ environmentId })),
     AuthOrchestrationReadScope,
   );
-  useAtomMount(teamIndexes(environmentIdsKey([...readable])));
+  useAtomMount(workbenchIndexes(environmentIdsKey([...readable])));
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   return (

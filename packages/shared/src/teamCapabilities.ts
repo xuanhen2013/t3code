@@ -2,43 +2,20 @@ import {
   type CapabilityEnforcementTier,
   type CapabilityHealthStatus,
   type CapabilityId,
-  type CapabilityProfile,
+  type WorkerProfile,
   type ModelSelection,
   type ProjectId,
   type ProviderDriverKind,
   type ServerProvider,
   type ServerSettings,
-  type STOCK_CAPABILITY_IDS,
   isProviderAvailable,
   resolveReportedProviderEnabled,
 } from "@t3tools/contracts";
 
 import { resolveProjectSettings } from "./projectSettings.ts";
 
-const stock = (
-  label: string,
-  writePolicy: CapabilityProfile["writePolicy"],
-  browser = false,
-): CapabilityProfile => ({
-  label,
-  enabled: true,
-  primary: null,
-  fallbacks: [],
-  workspace: "isolated",
-  writePolicy,
-  allowedPaths: [],
-  tools: { browser, device: false, delegate: false },
-});
-
-export const STOCK_CAPABILITY_PROFILES = {
-  research: stock("Research", "reject-changes", true),
-  architect: stock("Architect", "reject-changes"),
-  coder: stock("Coder", "allow"),
-  tester: stock("Tester", "allow"),
-  reviewer: stock("Reviewer", "reject-changes"),
-} satisfies Record<(typeof STOCK_CAPABILITY_IDS)[number], CapabilityProfile>;
-
 interface CapabilityResolutionInput {
+  readonly profiles: Readonly<Record<string, WorkerProfile>>;
   readonly settings: ServerSettings;
   readonly projectId: ProjectId | null;
   readonly providers: readonly ServerProvider[];
@@ -48,13 +25,13 @@ interface CapabilityResolutionInput {
 
 type ModelHealth = Exclude<CapabilityHealthStatus, "fallback_active" | "no_runnable_model">;
 export interface EffectiveCapabilityProfile {
-  readonly profile: CapabilityProfile;
+  readonly profile: WorkerProfile;
   readonly resolvedModel: ModelSelection | null;
   readonly resolvedDriver: ProviderDriverKind | null;
   readonly health: CapabilityHealthStatus;
   readonly trail: readonly { readonly selection: ModelSelection; readonly health: ModelHealth }[];
   readonly fallbacks: readonly ModelSelection[];
-  readonly workspace: CapabilityProfile["workspace"];
+  readonly workspace: WorkerProfile["workspace"];
   readonly enforcement: Readonly<
     Record<
       "tools" | "runtimeMode" | "writePolicy" | "allowedPaths" | "instructions",
@@ -88,7 +65,7 @@ function providerHealth(
 
 function resolveEnforcement(
   provider: ServerProvider | undefined,
-  workspace: CapabilityProfile["workspace"],
+  workspace: WorkerProfile["workspace"],
   mode: ServerSettings["defaultRuntimeMode"],
 ): EffectiveCapabilityProfile["enforcement"] {
   // Older native drivers predate advertised modes. Unknown drivers must opt in.
@@ -106,6 +83,7 @@ function resolveEnforcement(
 }
 
 export function resolveEffectiveCapabilityProfiles({
+  profiles,
   settings,
   projectId,
   providers,
@@ -113,7 +91,6 @@ export function resolveEffectiveCapabilityProfiles({
   isGitRepo = true,
 }: CapabilityResolutionInput): Readonly<Record<CapabilityId, EffectiveCapabilityProfile>> {
   const effective = resolveProjectSettings(settings, projectId).settings;
-  const profiles = { ...STOCK_CAPABILITY_PROFILES, ...effective.capabilityProfiles };
   const catalog = new Map(
     providers.map((provider) => [
       provider.instanceId,
@@ -144,18 +121,8 @@ export function resolveEffectiveCapabilityProfiles({
     if (model) automatic.push({ instanceId: provider.instanceId, model: model.slug });
   }
 
-  const resolve = (
-    profile: CapabilityProfile,
-    avoid?: ModelSelection | null,
-  ): EffectiveCapabilityProfile => {
-    const alternatives = avoid
-      ? automatic.filter((model) => model.instanceId !== avoid.instanceId)
-      : [];
-    const primary =
-      profile.primary ??
-      alternatives.find((model) => model.model !== avoid?.model) ??
-      alternatives[0] ??
-      automatic[0];
+  const resolve = (profile: WorkerProfile): EffectiveCapabilityProfile => {
+    const primary = profile.primary ?? automatic[0];
     const candidates = primary ? [primary, ...profile.fallbacks] : profile.fallbacks;
     const trail = candidates.map((selection) => ({ selection, health: healthOf(selection) }));
     const runnable = profile.enabled ? trail.filter((entry) => entry.health === "ready") : [];
@@ -183,11 +150,7 @@ export function resolveEffectiveCapabilityProfiles({
     };
   };
 
-  const coder = resolve(profiles.coder);
   return Object.fromEntries(
-    Object.entries(profiles).map(([id, profile]) => [
-      id,
-      id === "coder" ? coder : resolve(profile, id === "reviewer" ? coder.resolvedModel : null),
-    ]),
+    Object.entries(profiles).map(([id, profile]) => [id, resolve(profile)]),
   );
 }

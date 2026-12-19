@@ -4,10 +4,10 @@ import { MergeIcon, PackageCheckIcon, ShieldCheckIcon } from "lucide-react";
 import { useEnvironmentScope } from "../../../state/session";
 import { ShellCommandBlock } from "../../chat/ShellCommandBlock";
 import { Badge } from "../../ui/badge";
-import { formatGateCommand, NodeStatus, PublishOutcome } from "../teamPresentation";
+import { formatGateCommand, NodeStatus, PublishOutcome } from "./BuildStatus";
 import { GateLog } from "./GateLog";
 import { nodeInteraction, type Studio } from "./teamStudio";
-import { RevisionPair } from "./TeamTriageBanner";
+import { RevisionPair } from "./BuildStatus";
 
 export function GateDetails({
   studio,
@@ -35,7 +35,7 @@ export function GateDetails({
         key={gate.artifactId}
         gate={gate}
         environmentId={environmentId}
-        teamId={run.teamId}
+        threadId={run.parentThreadId}
       />
     ) : (
       <span className="text-muted-foreground">{gt`Terminal permission required`}</span>

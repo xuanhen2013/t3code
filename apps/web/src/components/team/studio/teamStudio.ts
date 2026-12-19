@@ -1,14 +1,21 @@
-import type { EffectiveCapabilityProfile } from "@t3tools/client-runtime/team";
 import {
   type EnvironmentId,
   type ServerProvider,
   type TeamDagNode,
   type TeamRunHistory,
-  type TeamSnapshot,
+  type BuildRun,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { create } from "zustand";
-import type { TeamControls } from "../teamControls";
-
+export interface TeamControls {
+  readonly environmentId: EnvironmentId;
+  readonly run: BuildRun;
+  readonly canOperate: boolean;
+  readonly onOpenWorker: (id: ThreadId) => void;
+  readonly onRetry: (nodeId: string) => void;
+}
+export const isTeamTerminal = (status: BuildRun["status"]) =>
+  status === "completed" || status === "failed" || status === "cancelled";
 export type Lens = "stage" | "graph" | "timeline";
 type Session = {
   activeLens: Lens;
@@ -26,7 +33,7 @@ const initial: Session = {
 };
 const useSessions = create<Record<string, Session>>(() => ({}));
 
-export function useStudioState(environmentId: EnvironmentId, run: TeamSnapshot) {
+export function useStudioState(environmentId: EnvironmentId, run: BuildRun) {
   const key = JSON.stringify([environmentId, run.parentThreadId, run.teamId]);
   const session = useSessions((state) => state[key] ?? initial);
   const patch = (change: Partial<Session>) =>
@@ -43,57 +50,18 @@ export function useStudioState(environmentId: EnvironmentId, run: TeamSnapshot) 
   };
 }
 
-export const sections = ["constraints", "contracts", "facts", "stepArtifacts"] as const;
-
-function declaresRead(node: TeamDagNode, key: string) {
-  return (
-    node.kind === "agent" &&
-    node.reads?.some(
-      (read) =>
-        read === "*" ||
-        read === key ||
-        key.startsWith(read.replace(/\.\*$/, "") + ".") ||
-        key.slice(key.indexOf(".") + 1) === read,
-    )
-  );
-}
-
-export function ledgerEntries(run: TeamSnapshot, nodes: readonly TeamDagNode[]) {
-  const facts = new Map<string, string[]>();
-  for (const node of nodes) {
-    const state = run.nodeStates[node.id];
-    if (state?.status !== "succeeded") continue;
-    for (const [name, value] of Object.entries(state.output?.facts ?? {})) {
-      if (run.ledger.facts[name] === value) facts.set(name, [...(facts.get(name) ?? []), node.id]);
-    }
-  }
-  return sections.flatMap((section) =>
-    Object.entries(run.ledger[section]).flatMap(([name, value]) => {
-      if (typeof value !== "string" && !value.length) return [];
-      const key = section + "." + name;
-      const producers =
-        section === "facts" ? (facts.get(name) ?? []) : section === "stepArtifacts" ? [name] : [];
-      return [
-        {
-          section,
-          name,
-          key,
-          count: typeof value === "string" ? 1 : value.length,
-          value: typeof value === "string" ? value : value.join("\n"),
-          producers,
-          readers: nodes.filter((node) => declaresRead(node, key)).map((node) => node.id),
-        },
-      ];
-    }),
-  );
-}
 export type Studio = {
   controls: TeamControls;
   ui: ReturnType<typeof useStudioState>;
   nodes: readonly TeamDagNode[];
-  memory: ReturnType<typeof ledgerEntries>;
+  memory: readonly {
+    key: string;
+    value: string;
+    producers: readonly string[];
+    readers: readonly string[];
+  }[];
   providers: readonly ServerProvider[];
-  profiles: Readonly<Record<string, EffectiveCapabilityProfile>>;
+  profiles: Readonly<Record<string, { workspace: "isolated" | "shared" }>>;
   labels: Readonly<Record<string, string | undefined>>;
   records: TeamRunHistory | null | undefined;
 };
@@ -114,7 +82,7 @@ export function isNodeIsolated(
   );
 }
 
-export function nodeLink({ memory, ui }: Studio, id: string) {
+function nodeLink({ memory, ui }: Studio, id: string) {
   const item = memory.find((entry) => entry.key === ui.hoveredMemoryKey);
   return item?.producers.includes(id)
     ? "producer"

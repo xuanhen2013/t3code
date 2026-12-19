@@ -1,7 +1,10 @@
-import type { Opinion } from "@t3tools/contracts";
+import { CouncilSummary, type Opinion } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { reduceCouncil, type CouncilParticipant } from "./CouncilReducer.ts";
+
+const decodeSummary = Schema.decodeSync(CouncilSummary);
 
 const participant = (
   slotId: string,
@@ -51,7 +54,19 @@ describe("Council reducer", () => {
       ["Simpler correctness"],
     ]);
     expect(summary.options[1]?.claims).toEqual([{ opinionRef: "opinion-c", claimIndex: 0 }]);
+    expect(summary.options.map(({ objections }) => objections)).toEqual([
+      [],
+      ["Invalidation is unsafe"],
+    ]);
     expect(summary.openQuestions).toEqual(["Invalidation is unsafe", "What is the expiry?"]);
+    const legacy = {
+      ...summary,
+      options: summary.options.map(({ objections: _, ...option }) => option),
+    };
+    expect(decodeSummary(legacy).options.map(({ objections }) => objections)).toEqual([
+      undefined,
+      undefined,
+    ]);
     expect(summary.blindSpots).toEqual(
       expect.arrayContaining(["Stale data", "Missing responses: d"]),
     );

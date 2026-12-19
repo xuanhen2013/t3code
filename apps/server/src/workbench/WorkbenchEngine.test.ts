@@ -5,17 +5,20 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  WorkbenchResolveActionInput,
   type Opinion,
   type SpecBlock,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import { control, finishAttempt, resolveAction, startWave } from "./WorkbenchEngine.ts";
 import * as WorkbenchStore from "./WorkbenchStore.ts";
 import { intersectLimits } from "./WorkbenchWorkers.ts";
 
+const decodeResolveInput = Schema.decodeEffect(WorkbenchResolveActionInput);
 const environmentId = EnvironmentId.make("environment:workbench");
 const threadId = ThreadId.make("thread:workbench-engine");
 const projectId = ProjectId.make("project:workbench-engine");
@@ -209,6 +212,73 @@ describe("Workbench engine transitions", () => {
           });
         }),
       ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("records a custom Council decision without attributing it to an opinion", () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkbenchStore.WorkbenchStore;
+        const started = yield* store.transact(resource, (state) =>
+          startWave(
+            state,
+            { threadId, requestId: "council-custom", kind: "council", intent: "Choose a cache" },
+            prepared(1),
+          ),
+        );
+        const waveId = started?.wave?.id;
+        if (!waveId) throw new Error("Missing wave");
+        const attempt = (yield* store.get(threadId)).attempts[0];
+        if (!attempt) throw new Error("Missing attempt");
+        yield* store.transact({ ...resource, waveId }, (state) =>
+          finishAttempt(
+            environmentId,
+            state,
+            {
+              threadId,
+              waveId,
+              attemptId: attempt.id,
+              generation: attempt.generation,
+              kind: "dispatch",
+            },
+            { kind: "opinion", value: opinion("Cache") },
+          ),
+        );
+        const action = (yield* store.get(threadId)).actions[0];
+        if (!action) throw new Error("Missing decision action");
+        const request = yield* decodeResolveInput({
+          ...action,
+          threadId,
+          requestId: "custom",
+          decision: "accept",
+          customDecision: "Use a queue",
+          rationale: "Durable delivery",
+        });
+        expect(
+          yield* store
+            .transact({ ...resource, waveId }, (state) =>
+              resolveAction(environmentId, state, { ...request, option: "Cache" }),
+            )
+            .pipe(Effect.flip),
+        ).toMatchObject({ code: "invalid_request" });
+        yield* store.transact({ ...resource, waveId }, (state) =>
+          resolveAction(environmentId, state, request),
+        );
+        const decided = yield* store.get(threadId);
+        const decision = decided.spec?.blocks.find((block) => block.kind === "decision");
+        expect(decided.actions).toEqual([]);
+        expect(decided.waves[0]?.status).toBe("succeeded");
+        expect(decision).toMatchObject({
+          lockedByHuman: true,
+          content: {
+            conclusion: "Use a queue",
+            rationale: "Durable delivery",
+            sourceWaveId: waveId,
+          },
+        });
+        if (decision?.kind !== "decision") throw new Error("Missing decision");
+        expect(decision.content).not.toHaveProperty("sourceRef");
+      }),
+    ).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("retains minority opinions and missing participants in an independent diff audit", () =>

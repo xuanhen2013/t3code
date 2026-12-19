@@ -85,8 +85,6 @@ import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
-import * as TeamRuntime from "../team/TeamRuntime.ts";
-import * as TeamStore from "../team/TeamStore.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -313,9 +311,6 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(WorkbenchService.layer),
   Layer.provide(WorkbenchStore.layer),
   Layer.provide(PullRequestSyncReactor.layer),
-  Layer.provide(TeamRuntime.layerMcp),
-  Layer.provide(TeamRuntime.layer),
-  Layer.provide(TeamStore.layer),
   Layer.provide(RuntimeLayer.layerEventSink),
   Layer.provide(layerPeersAndHandoff),
 );
@@ -353,6 +348,9 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;
+        expect(
+          mcp.tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("t3_team_")),
+        ).toEqual([]);
         const alwaysLoad = mcp.tools
           .filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined)
           .map(({ tool }) => [tool.name, tool._meta]);

@@ -1,3 +1,4 @@
+import { registerWaveNavigation } from "../workbench/waveNavigation";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -285,7 +286,7 @@ interface MessagesTimelineProps {
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
-  /** Indexed team cards can precede the saved scroll anchor. Wait for them before restoring it. */
+  /** Indexed wave cards can precede the saved scroll anchor. Wait for them before restoring it. */
   deferPositionRestore?: boolean;
   runlessWorkActive?: boolean;
   activeTurnStartedAt?: string | null;
@@ -910,6 +911,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  const revealWave = useStableCallback((id: string) => {
+    const index = rows.findIndex((row) => row.kind === "wave" && row.wave.id === id);
+    if (index < 0) return;
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: false,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a spec link must reach offscreen virtual rows in this thread
+  useEffect(() => registerWaveNavigation(routeThreadKey, revealWave), [routeThreadKey, revealWave]);
   const restoreReady = !deferPositionRestore && restoringThreadPosition && rows.length > 0;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
@@ -2151,12 +2164,7 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TeamProposalCard = lazy(() =>
-  import("../team/TeamProposalCard").then((module) => ({ default: module.TeamProposalCard })),
-);
-const TeamRunSummaryCard = lazy(() =>
-  import("../team/TeamRunSummaryCard").then((module) => ({ default: module.TeamRunSummaryCard })),
-);
+const WaveRow = lazy(() => import("../workbench/WaveRow"));
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
@@ -2240,22 +2248,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         <AssistantTimelineRow row={row} />
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
-      {row.kind === "team-proposal" ? (
+      {row.kind === "wave" ? (
         <Suspense fallback={null}>
-          <TeamProposalCard
-            key={JSON.stringify([row.environmentId, row.id])}
-            environmentId={row.environmentId}
-            proposal={row.proposal}
-          />
-        </Suspense>
-      ) : null}
-      {row.kind === "team-run-summary" ? (
-        <Suspense fallback={null}>
-          <TeamRunSummaryCard
-            key={JSON.stringify([row.environmentId, row.id])}
-            environmentId={row.environmentId}
-            summary={row.summary}
-          />
+          <WaveRow key={row.id} environmentId={row.environmentId} wave={row.wave} />
         </Suspense>
       ) : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}

@@ -1,3 +1,4 @@
+import { useRightPanelStore } from "../../rightPanelStore";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -37,7 +38,6 @@ import {
   type ScopedThreadRef,
   type ThreadContextRecord,
   type ThreadId,
-  type TeamSnapshot,
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -66,7 +66,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  parseTeamSlashCommand,
+  parseWorkbenchSlashCommand,
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
@@ -239,10 +239,8 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
-  readonly teamEnabled: boolean;
-  readonly teamManaged: boolean;
-  readonly activeTeamRun: TeamSnapshot | null;
-  readonly teamIntent: "auto" | "question" | "update";
+  readonly workbenchEnabled: boolean;
+  readonly workerManaged: boolean;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -431,8 +429,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
-  const startTeam = useAtomCommand(serverEnvironment.team.start);
-  const commandTeam = useAtomCommand(serverEnvironment.team.command);
+  const startWave = useAtomCommand(serverEnvironment.workbench.startWave);
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -491,20 +488,19 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
-    const teamArmed =
-      input.teamEnabled &&
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.teamArmed === true;
+    const waveDraft =
+      input.workbenchEnabled && !queuedRunEdit.isEditing && !directAnnotation
+        ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.waveDraft
+        : undefined;
     const fork =
-      !teamArmed &&
-      !input.activeTeamRun &&
+      !waveDraft &&
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
       pendingApprovals.length === 0 &&
       isForkComposerCommand(promptAtSend);
     if (
       (fork ||
-        (!teamArmed &&
-          !input.activeTeamRun &&
+        (!waveDraft &&
           usageLimitsOffered &&
           usageLimitsKey !== null &&
           isUsageLimitsCommand(promptAtSend))) &&
@@ -561,7 +557,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
-    if (input.teamManaged) return;
+    if (input.workerManaged) return;
     const notifyDirectAnnotationAttached = () => {
       if (!directAnnotation) return;
       toastManager.add(
@@ -844,24 +840,12 @@ export function useComposerSend(input: ComposerSendInput) {
       onAdvanceActivePendingUserInput();
       return;
     }
-    const teamSlash =
-      input.teamEnabled && !sideChatCommand ? parseTeamSlashCommand(promptAtSend) : null;
-    const activeTeam = input.teamEnabled && !sideChatCommand ? input.activeTeamRun : null;
-    const wantsTeam =
-      input.teamEnabled &&
-      !sideChatCommand &&
-      (teamArmed || teamSlash !== null || activeTeam !== null);
-    let teamGoal: string | null = null;
-    if (wantsTeam && sendCtx) {
-      if (queuedRunEdit.isEditing || sendCtx.multipleModelSelections !== null) {
-        toastManager.add({
-          type: "warning",
-          title: m(msg("Finish editing the queue and choose a single model for a team run.")),
-        });
-        return;
-      }
+    const slash =
+      input.workbenchEnabled && !sideChatCommand && !queuedRunEdit.isEditing && !directAnnotation
+        ? parseWorkbenchSlashCommand(promptAtSend)
+        : null;
+    if ((slash || waveDraft) && !sideChatCommand && sendCtx) {
       const drafts = useComposerDraftStore.getState();
-      const setArmed = (armed: boolean) => drafts.setTeamArmed(composerDraftTarget, armed);
       const clearPrompt = () => {
         if ((drafts.getComposerDraft(composerDraftTarget)?.prompt ?? "") !== promptAtSend) return;
         setComposerDraftPrompt(composerDraftTarget, "");
@@ -870,51 +854,60 @@ export function useComposerSend(input: ComposerSendInput) {
           composerRef.current?.resetCursorState();
         }
       };
-      if (teamSlash === "") {
-        if (!activeTeam) setArmed(true);
+      if (slash?.kind === "spec") {
+        useRightPanelStore.getState().open(scopeThreadRef(environmentId, activeThread.id), "spec");
+        if (!slash.intent) clearPrompt();
+        return;
+      }
+      const kind = slash?.kind ?? waveDraft?.kind;
+      if (!kind) return;
+      const intent = slash?.intent ?? promptAtSend.trim();
+      if (!intent) {
+        drafts.setWaveDraft(composerDraftTarget, { kind });
         clearPrompt();
         return;
       }
-      const text = teamSlash ?? promptAtSend.trim();
-      if (directAnnotation || !text || draftHasNonPromptContent(composerDraftTarget)) {
-        notifyDirectAnnotationAttached();
+      if (
+        draftHasNonPromptContent(composerDraftTarget) ||
+        sendCtx.multipleModelSelections !== null
+      ) {
         toastManager.add({
           type: "warning",
-          title: m(msg("Team messages require text without attachments.")),
+          title: m(msg("Use text only and choose models in the wave menu.")),
         });
         return;
       }
-      if (!activeTeam) setArmed(true);
-      if (activeTeam || isServerThread) {
-        sendInFlightRef.current = true;
-        setThreadError(activeThread.id, null);
-        const target = { threadId: activeThread.id, requestId: newMessageId() };
-        const result = activeTeam
-          ? await commandTeam({
-              environmentId,
-              input: {
-                ...target,
-                teamId: activeTeam.teamId,
-                expectedRevision: activeTeam.revision,
-                command: { type: "change", text, intent: input.teamIntent },
-              },
-            })
-          : await startTeam({ environmentId, input: { ...target, goal: text } });
-        sendInFlightRef.current = false;
-        if (result._tag === "Success") {
-          setArmed(false);
-          clearPrompt();
-          acknowledgeActiveThreadWoke();
-        } else {
-          setThreadError(
-            activeThread.id,
-            thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-              m(msg("Team request failed.")),
-          );
-        }
-        return;
-      }
-      teamGoal = text;
+      const model = waveDraft?.kind === kind ? waveDraft.model : undefined;
+      const participants = model
+        ? kind === "council"
+          ? [sendCtx.selectedModelSelection, model]
+          : [model]
+        : undefined;
+      sendInFlightRef.current = true;
+      setThreadError(activeThread.id, null);
+      const result = await startWave({
+        environmentId,
+        input: {
+          threadId: activeThread.id,
+          requestId: newMessageId(),
+          kind,
+          intent,
+          ...(participants ? { overrides: { participants } } : {}),
+        },
+      });
+      sendInFlightRef.current = false;
+      if (result._tag === "Success") {
+        if (drafts.getComposerDraft(composerDraftTarget)?.waveDraft === waveDraft)
+          drafts.setWaveDraft(composerDraftTarget, null);
+        clearPrompt();
+        acknowledgeActiveThreadWoke();
+      } else
+        setThreadError(
+          activeThread.id,
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+            m(msg("Could not start wave.")),
+        );
+      return;
     }
     if (!sendCtx?.providerAvailable) {
       notifyDirectAnnotationAttached();
@@ -986,7 +979,7 @@ export function useComposerSend(input: ComposerSendInput) {
       : promptAtSend;
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
-    const promptForSend = teamGoal ?? withReplyReference(draftPrompt, replyTo);
+    const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
@@ -1038,7 +1031,6 @@ export function useComposerSend(input: ComposerSendInput) {
         composerEnvironmentContexts.length,
     });
     const feedbackCommand =
-      teamGoal === null &&
       ctxSelectedProvider === "codex" &&
       composerImages.length === 0 &&
       composerFiles.length === 0 &&
@@ -1111,12 +1103,7 @@ export function useComposerSend(input: ComposerSendInput) {
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
       replyTo === null;
-    if (
-      teamGoal === null &&
-      freshSessionAvailable &&
-      composerHoldsOnlyText &&
-      isClearComposerCommand(trimmed)
-    ) {
+    if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -1636,7 +1623,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const optimisticAttachments = optimisticMessageAttachments(composerAttachmentsSnapshot);
-    if (teamGoal === null && !shouldQueueBehindActiveRun) {
+    if (!shouldQueueBehindActiveRun) {
       anchorNewTurn(
         scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
         messageIdForSend,
@@ -1767,7 +1754,6 @@ export function useComposerSend(input: ComposerSendInput) {
               ...(isLocalDraftThread
                 ? {
                     createThread: {
-                      ...(teamGoal === null ? {} : { teamCoordinator: true }),
                       projectId: activeProject.id,
                       title,
                       modelSelection: threadCreateModelSelection,
@@ -1870,38 +1856,6 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (teamGoal !== null) {
-          const started = await startTeam({
-            environmentId,
-            input: {
-              threadId: threadIdForSend,
-              requestId: messageIdForSend,
-              goal: teamGoal,
-            },
-          });
-          // The coordinator owns the first message, so no echo will retire this local row.
-          setOptimisticUserMessages((messages) =>
-            messages.filter((message) => message.id !== messageIdForSend),
-          );
-          if (isCurrentRouteThread()) resetLocalDispatch();
-          const drafts = useComposerDraftStore.getState();
-          const target = scopeThreadRef(environmentId, threadIdForSend);
-          drafts.setTeamArmed(target, started._tag === "Failure");
-          if (started._tag === "Failure") {
-            if (!drafts.getComposerDraft(target)?.prompt) {
-              setComposerDraftPrompt(target, teamGoal);
-              if (isCurrentRouteThread()) {
-                promptRef.current = teamGoal;
-                composerRef.current?.resetCursorState({ prompt: teamGoal });
-              }
-            }
-            toastManager.add({
-              type: "error",
-              title: m(msg("Thread started, but the team could not start.")),
-              description: thrownErrorMessage(squashAtomCommandFailure(started), m) ?? undefined,
-            });
-          }
-        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1927,11 +1881,7 @@ export function useComposerSend(input: ComposerSendInput) {
         acknowledgeActiveThreadWoke();
         // A draft still on screen finalizes once its thread route takes over.
         if (sentDraftThreadRef) {
-          if (
-            teamGoal !== null ||
-            backgroundDraftOpened ||
-            currentRouteThreadKeyRef.current !== routeThreadKey
-          ) {
+          if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
             finalizePromotedDraftThreadByRef(sentDraftThreadRef);
           } else {
             clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
@@ -1963,8 +1913,6 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     if (failure !== null) {
-      if (teamGoal !== null)
-        useComposerDraftStore.getState().setTeamArmed(composerDraftTarget, true);
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(

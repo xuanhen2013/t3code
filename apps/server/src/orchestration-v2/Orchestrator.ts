@@ -4701,7 +4701,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
-    const coordinatorId = command.workbenchCoordinatorId ?? command.teamCoordinatorId;
+    const coordinatorId = command.workbenchCoordinatorId;
     const coordinator = coordinatorId === undefined ? null : yield* findThread(coordinatorId);
     if (
       coordinatorId !== undefined &&
@@ -4718,7 +4718,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorCommandRejectedError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: "Invalid team coordinator.",
+        cause: "Invalid workbench coordinator.",
       });
     }
     const thread: OrchestrationV2AppThread = {
@@ -4764,9 +4764,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(coordinator
           ? {
               workflowStep: true,
-              ...(command.workbenchCoordinatorId
-                ? { workbenchWorker: true }
-                : { teamWorker: true }),
+              workbenchWorker: true,
             }
           : {}),
       },

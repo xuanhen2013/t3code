@@ -92,6 +92,17 @@ export type WorkbenchFrame = typeof WorkbenchFrame.Type;
 export const WorkbenchPatchSpecInput = Schema.Struct({
   ...Request,
   patch: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("export_markdown") }),
+    Schema.Struct({
+      kind: Schema.Literal("rename"),
+      title: Spec.fields.title,
+      expectedTitle: Spec.fields.title,
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("delete"),
+      blockId: Id,
+      expectedBlockVersion: PositiveInt,
+    }),
     Schema.Struct({
       ...SpecPatch.fields,
       // Manual citations have no worker. The server stamps provenance on acceptance.
@@ -102,7 +113,6 @@ export const WorkbenchPatchSpecInput = Schema.Struct({
         ]),
       ),
     }),
-    Schema.Struct({ kind: Schema.Literal("export_markdown") }),
   ]),
 });
 export type WorkbenchPatchSpecInput = typeof WorkbenchPatchSpecInput.Type;
@@ -127,6 +137,7 @@ export const WorkbenchResolveActionInput = Schema.Struct({
   ...PendingAction.fields,
   decision: Schema.Literals(["accept", "reject"]),
   option: Schema.optionalKey(Id),
+  customDecision: Schema.optionalKey(Wave.fields.intent),
   rationale: Schema.optionalKey(Wave.fields.intent),
 });
 export type WorkbenchResolveActionInput = typeof WorkbenchResolveActionInput.Type;

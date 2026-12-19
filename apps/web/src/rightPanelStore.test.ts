@@ -60,74 +60,61 @@ describe("rightPanelStore", () => {
     );
   });
 
-  it("keeps team tabs alongside other surfaces, through reload, pop-out and automatic offers", async () => {
+  it("keeps the Spec alongside other surfaces through reload and automatic offers", async () => {
     const store = useRightPanelStore.getState();
-    const target = { coordinatorThreadId: refA.threadId, teamId: "run-a" };
     const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     store.open(refA, "diff");
     store.openBrowser(refA, "preview");
     store.openThread(refA, refB.threadId);
-    store.openTeamStudio(refA, target);
-    store.openTeamStudio(refA, { ...target, teamId: "run-b" });
-    store.openTeamStudio(refA, target);
+    store.open(refA, "spec");
+    store.open(refA, "spec");
     const before = read();
     expect(before.surfaces.map((tab) => tab.id)).toEqual([
+      "spec",
       "diff",
       "browser:preview",
       "thread:thread-B",
-      "team:run-a",
-      "team:run-b",
     ]);
-    expect(before.activeSurfaceId).toBe("team:run-a");
+    expect(before.activeSurfaceId).toBe("spec");
     await reloadRightPanelStore();
     expect(read()).toEqual(before);
     const popout = withoutConversationSurfaces(read());
-    expect(popout.activeSurfaceId).toBe("team:run-a");
-    expect(popout.surfaces.map((tab) => tab.kind)).toEqual(["diff", "preview", "team", "team"]);
+    expect(popout.activeSurfaceId).toBe("spec");
+    expect(popout.surfaces.map((tab) => tab.kind)).toEqual(["spec", "diff", "preview"]);
     const revision = store.getUserActionRevision(refA);
     const diff = { kind: "diff" as const, turnId: RunId.make("worker-turn") };
     expect(store.openProactive(refA, diff, revision)).toBe(false);
-    expect(
-      store.openProactive(
-        refA,
-        { kind: "subagents", key: "worker", activeThreadYields: true },
-        revision,
-        true,
-      ),
-    ).toBe(false);
-    expect(read().activeSurfaceId).toBe("team:run-a");
-    store.closeSurface(refA, "team:run-a");
+    expect(read().activeSurfaceId).toBe("spec");
+    store.closeSurface(refA, "spec");
     expect(useClosedViewStore.getState().entries[0]).toMatchObject({
       kind: "panel-tab",
       threadRef: refA,
-      surface: { ...target, kind: "team", id: "team:run-a" },
+      surface: { kind: "spec", id: "spec" },
     });
     store.open(refA, "files");
     expect(store.openProactive(refA, diff, store.getUserActionRevision(refA))).toBe(false);
     expect(read().activeSurfaceId).toBe("files");
   });
 
-  it("rebuilds saved Studio ids, deduplicates aliases and drops incomplete targets", () => {
-    const saved = { kind: "team", id: "old", coordinatorThreadId: refA.threadId, teamId: "run" };
-    const state = migratePersistedRightPanelState({
-      byThreadKey: {
-        key: {
-          isOpen: true,
-          activeSurfaceId: "old",
-          surfaces: [
-            { kind: "diff", id: "diff" },
-            saved,
-            { ...saved, id: "team:run" },
-            { ...saved, teamId: " " },
-            { ...saved, coordinatorThreadId: null, teamId: "invalid" },
-          ],
-        },
-      },
+  it("presents a new Spec first without replacing the user's active surface", () => {
+    const store = useRightPanelStore.getState();
+    const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    store.open(refA, "diff");
+    store.presentSpec(refA, "spec-1", true);
+    expect(read()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [
+        { id: "spec", kind: "spec", unread: true },
+        { id: "diff", kind: "diff" },
+      ],
     });
-    expect(state.byThreadKey.key).toMatchObject({
-      activeSurfaceId: "team:run",
-      surfaces: [{ kind: "diff" }, { ...saved, id: "team:run" }],
-    });
+    store.open(refA, "spec");
+    expect(read().surfaces[0]).toEqual({ id: "spec", kind: "spec" });
+    store.closeSurface(refA, "spec");
+    store.presentSpec(refA, "spec-1", true);
+    expect(read().surfaces.map((surface) => surface.id)).toEqual(["diff"]);
+    expect(read().activeSurfaceId).toBe("diff");
   });
 
   it("records single and bulk tab closes, newest first", () => {

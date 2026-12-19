@@ -1,5 +1,6 @@
 import {
-  TeamRpcError,
+  WorkbenchRpcError,
+  type WorkerProfile,
   type OrchestrationV2ThreadProjection,
   type RuntimeMode,
   type TeamDagNode,
@@ -29,7 +30,9 @@ import * as ServerSettings from "../serverSettings.ts";
 type Parent = Pick<OrchestrationV2ThreadProjection, "thread">;
 const lower = (a: RuntimeMode, b: RuntimeMode | undefined) =>
   b !== undefined && runtimeModeRank(b) < runtimeModeRank(a) ? b : a;
-export const make = Effect.gen(function* () {
+export const make = Effect.fn("TeamCapabilityResolver.make")(function* (
+  profilesById: Readonly<Record<string, WorkerProfile>>,
+) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const registry = yield* ProviderRegistry.ProviderRegistry;
   const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
@@ -40,6 +43,7 @@ export const make = Effect.gen(function* () {
   ) {
     const providers = withWorkspaceModels(yield* registry.getProviders, cwd);
     const profiles = resolveEffectiveCapabilityProfiles({
+      profiles: profilesById,
       settings: yield* settings.getSettings,
       projectId: parent.thread.projectId,
       threadModelSelection: parent.thread.modelSelection,
@@ -58,7 +62,7 @@ export const make = Effect.gen(function* () {
     const { profiles, providers } = yield* catalog(parent, cwd, isGitRepo);
     const cap = Object.hasOwn(profiles, node.capability) ? profiles[node.capability] : undefined;
     if (!cap?.resolvedModel)
-      return yield* new TeamRpcError({
+      return yield* new WorkbenchRpcError({
         code: "unavailable",
         message: "No runnable model for this capability.",
       });
@@ -118,7 +122,7 @@ export const make = Effect.gen(function* () {
           { runtimeMode: mode, interactionMode },
         )
       )
-        return yield* new TeamRpcError({
+        return yield* new WorkbenchRpcError({
           code: "forbidden",
           message: "Worker exceeds the dispatch limit.",
         });
@@ -136,7 +140,7 @@ export const make = Effect.gen(function* () {
         interactionMode,
       };
     }
-    return yield* new TeamRpcError({
+    return yield* new WorkbenchRpcError({
       code: "unavailable",
       message: "Capability fallback chain exhausted.",
     });

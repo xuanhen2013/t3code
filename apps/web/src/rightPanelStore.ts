@@ -32,7 +32,7 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
-  "team",
+  "spec",
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
@@ -114,7 +114,7 @@ export type RightPanelSurface =
    * the thread's own lineage, so the surface only names it.
    */
   | ThreadSurface
-  | TeamSurface
+  | { id: "spec"; kind: "spec"; unread?: true }
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
   | LinkedThreadSurface
   /** A run opened on the Workflows page, titled as the run is for its tab. */
@@ -125,26 +125,6 @@ export type RightPanelSurface =
       runId: string;
       title: string;
     };
-
-export type TeamStudioTarget = { coordinatorThreadId: ThreadId; teamId: string };
-type TeamSurface = TeamStudioTarget & { id: `team:${string}`; kind: "team" };
-
-function teamSurface({ coordinatorThreadId, teamId }: TeamStudioTarget): TeamSurface {
-  return { id: `team:${teamId}`, kind: "team", coordinatorThreadId, teamId };
-}
-
-export function decodeTeamSurface(surface: object): TeamSurface | null {
-  const { kind, coordinatorThreadId, teamId } = surface as Record<string, unknown>;
-  if (
-    kind !== "team" ||
-    typeof coordinatorThreadId !== "string" ||
-    !coordinatorThreadId.trim() ||
-    typeof teamId !== "string" ||
-    !teamId.trim()
-  )
-    return null;
-  return teamSurface({ coordinatorThreadId: ThreadId.make(coordinatorThreadId), teamId });
-}
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -193,6 +173,7 @@ export interface ThreadRightPanelState {
   surfaces: RightPanelSurface[];
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
+  presentedSpecId?: string;
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
@@ -235,17 +216,10 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      | "file"
-      | "terminal"
-      | "pull-request"
-      | "issue"
-      | "thread"
-      | "linked-thread"
-      | "workflow-run"
-      | "team"
+      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
     >,
   ) => void;
-  openTeamStudio: (ref: ScopedThreadRef, target: TeamStudioTarget) => void;
+  presentSpec: (ref: ScopedThreadRef, specId: string, wide: boolean) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -380,10 +354,11 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
-    | "team"
   >,
 ): RightPanelSurface => {
   switch (kind) {
+    case "spec":
+      return { id: "spec", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -553,7 +528,9 @@ const upsertSurface = (
   isOpen: true,
   surfaces: current.surfaces.some((entry) => entry.id === surface.id)
     ? current.surfaces
-    : [...current.surfaces, surface],
+    : surface.kind === "spec"
+      ? [surface, ...current.surfaces]
+      : [...current.surfaces, surface],
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
@@ -569,6 +546,7 @@ const updateThreadStateMap = (
     next.activeSurfaceId === null &&
     next.surfaces.length === 0 &&
     !next.dismissedDeviceSurfaceIds?.length &&
+    next.presentedSpecId === undefined &&
     next.proactiveDiffTurnId === undefined &&
     next.proactiveSubagentsKey === undefined &&
     next.proactivePullRequestsKey === undefined
@@ -785,7 +763,15 @@ const withoutTerminal = (
 
 const activated = (current: ThreadRightPanelState, surfaceId: string): ThreadRightPanelState =>
   current.surfaces.some((surface) => surface.id === surfaceId)
-    ? { ...current, isOpen: true, activeSurfaceId: surfaceId }
+    ? {
+        ...current,
+        isOpen: true,
+        activeSurfaceId: surfaceId,
+        surfaces:
+          surfaceId === "spec"
+            ? current.surfaces.map((tab) => (tab.kind === "spec" ? singletonSurface("spec") : tab))
+            : current.surfaces,
+      }
     : current;
 
 const closeAction = (
@@ -828,13 +814,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
-                    if (surface.kind === "team") {
-                      const decoded = decodeTeamSurface(surface);
-                      if (!decoded) return [];
-                      if (decoded.id !== surface.id) renamedSurfaceIds.set(surface.id, decoded.id);
-                      savedIdOf.set(decoded, surface.id);
-                      return [decoded];
-                    }
+                    if (surface.kind === "spec") return [singletonSurface("spec")];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -996,6 +976,9 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   isOpen,
                   surfaces,
                   activeSurfaceId,
+                  ...(typeof validThreadState?.presentedSpecId === "string"
+                    ? { presentedSpecId: validThreadState.presentedSpecId }
+                    : {}),
                   ...(typeof validThreadState?.proactiveDiffTurnId === "string"
                     ? { proactiveDiffTurnId: RunId.make(validThreadState.proactiveDiffTurnId) }
                     : {}),
@@ -1093,7 +1076,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           const threadKey = scopedThreadKey(ref);
           const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
           const canActivate =
-            activePanel !== "team" &&
+            activePanel !== "spec" &&
             (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision;
           if (request.kind === "diff") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
@@ -1156,6 +1139,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       open: (ref, kind) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
+            if (kind === "spec" && current.surfaces.some((s) => s.kind === "spec"))
+              return activated(current, "spec");
             if (kind === "preview") {
               const existing = current.surfaces.find((surface) => surface.kind === "preview");
               return upsertSurface(current, existing ?? browserSurface(null));
@@ -1185,11 +1170,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             );
           }),
         ),
-      openTeamStudio: (ref, target) =>
+      presentSpec: (ref, specId, wide) =>
         set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) =>
-            upsertSurface(current, teamSurface(target)),
-          ),
+          automaticUpdate(state, scopedThreadKey(ref), (current) => {
+            if (current.presentedSpecId === specId) return current;
+            const next = { ...current, presentedSpecId: specId };
+            if (!wide || current.surfaces.some((tab) => tab.kind === "spec")) return next;
+            if (!current.isOpen) return upsertSurface(next, singletonSurface("spec"));
+            return {
+              ...next,
+              surfaces: [{ kind: "spec", id: "spec", unread: true }, ...current.surfaces],
+            };
+          }),
         ),
       openThread: (ref, threadId) =>
         set((state) =>

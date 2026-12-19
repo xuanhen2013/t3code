@@ -287,15 +287,7 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
-    const {
-      capabilityProfiles,
-      workbenchPreferences = current[projectId]?.workbenchPreferences,
-      ...rest
-    } = entry;
-    const profiles = mergeSettingsEntries(
-      {},
-      { ...current[projectId]?.capabilityProfiles, ...capabilityProfiles },
-    );
+    const { workbenchPreferences = current[projectId]?.workbenchPreferences, ...rest } = entry;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
@@ -303,7 +295,6 @@ function mergeProjectSettingsOverridesPatch(
       ...(workbenchPreferences && Object.keys(workbenchPreferences).length
         ? { workbenchPreferences }
         : {}),
-      ...(Object.keys(profiles).length > 0 ? { capabilityProfiles: profiles } : {}),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
@@ -450,7 +441,6 @@ export function applyServerSettingsPatch(
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
     workbenchPreferences,
-    capabilityProfiles: capabilityProfilesPatch,
     removeProjectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
@@ -734,14 +724,6 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(workbenchPreferences === undefined ? {} : { workbenchPreferences }),
-    ...(capabilityProfilesPatch !== undefined
-      ? {
-          capabilityProfiles: mergeSettingsEntries(
-            current.capabilityProfiles,
-            capabilityProfilesPatch,
-          ),
-        }
-      : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }

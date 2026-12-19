@@ -244,8 +244,6 @@
     },
     "./teamCapabilities": "./src/teamCapabilities.ts",
     "./workbench": "./src/workbench.ts",
-    "./teamGraph": "./src/teamGraph.ts",
-    "./teamLedger": "./src/teamLedger.ts",
     "./serverSettings": {
       "types": "./src/serverSettings.ts",
       "import": "./src/serverSettings.ts"

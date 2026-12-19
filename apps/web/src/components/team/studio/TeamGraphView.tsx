@@ -21,7 +21,7 @@ import { createContext, use, useId, useState } from "react";
 import { useRenderedAppearance } from "../../../hooks/useTheme";
 import { usePanelAnimationSettings } from "../../../panelAnimations";
 import { Button } from "../../ui/button";
-import { NodeCard } from "./TeamStageView";
+import { NodeCard } from "./NodeCard";
 import type { Studio } from "./teamStudio";
 
 type Direction = "LR" | "TB";

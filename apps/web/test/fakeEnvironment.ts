@@ -613,7 +613,7 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
-    readonly teamProtocolVersion?: number;
+    readonly workbenchProtocolVersion?: number;
   },
 ): Disposable {
   threads = fixtures;
@@ -625,9 +625,9 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
-    ...(options?.teamProtocolVersion === undefined
+    ...(options?.workbenchProtocolVersion === undefined
       ? {}
-      : { teamProtocolVersion: options.teamProtocolVersion }),
+      : { workbenchProtocolVersion: options.workbenchProtocolVersion }),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;

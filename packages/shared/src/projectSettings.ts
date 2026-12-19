@@ -155,16 +155,6 @@ function resolveProjectOverrides(
       sources[key] = "project";
       continue;
     }
-    if (key === "capabilityProfiles") {
-      const profiles = { ...settings.capabilityProfiles };
-      for (const [id, profile] of Object.entries(overrides.capabilityProfiles ?? {})) {
-        if (profile === null) continue;
-        profiles[id] = profile;
-        sources[key] = "project";
-      }
-      effective[key] = profiles;
-      continue;
-    }
     if (key === "mcpServers") {
       effective[key] = mergeProjectMcpServers(settings.mcpServers, overrides.mcpServers);
       sources[key] = "project";
@@ -312,15 +302,6 @@ export function clearProjectSettingsOverrides(
     Object.keys(next).length > 0
   )
     next.workbenchPreferences = {};
-  if (
-    keys.includes("capabilityProfiles") &&
-    current.capabilityProfiles &&
-    Object.keys(next).length > 0
-  ) {
-    next.capabilityProfiles = Object.fromEntries(
-      Object.keys(current.capabilityProfiles).map((id) => [id, null]),
-    );
-  }
   return Object.keys(next).length === 0 ? null : next;
 }
 

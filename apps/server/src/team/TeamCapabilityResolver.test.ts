@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CapabilityProfile,
+  WorkerProfile,
   ProjectId,
   ProviderInstanceId,
   ServerProvider,
@@ -28,7 +28,7 @@ const selection = (instanceId: string, model = "model") => ({
 });
 const first = selection("first");
 const second = selection("second");
-const decodeProfile = Schema.decodeUnknownSync(CapabilityProfile);
+const decodeProfile = Schema.decodeUnknownSync(WorkerProfile);
 const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
 const profile = (overrides: Record<string, unknown> = {}) =>
   decodeProfile({
@@ -88,13 +88,10 @@ const fixture = (
   } = {},
 ) => {
   const providers = options.providers ?? [provider("first")];
-  return TeamCapabilityResolver.make.pipe(
+  return TeamCapabilityResolver.make({ coder: options.profile ?? profile() }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        ServerSettings.layerTest(
-          { capabilityProfiles: { coder: options.profile ?? profile() } },
-          options.policy,
-        ),
+        ServerSettings.layerTest({}, options.policy),
         ProviderRegistryMock.layer(providers),
         Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
           list: () =>
@@ -187,8 +184,8 @@ it.effect("falls back when a provider has no adapter or cannot enforce the reque
     const exhausted = yield* noAdapter
       .resolve(parent(), agent, "/workspace", true, 2)
       .pipe(Effect.flip);
-    assert.equal(exhausted._tag, "TeamRpcError");
-    if (exhausted._tag === "TeamRpcError") assert.equal(exhausted.code, "unavailable");
+    assert.equal(exhausted._tag, "WorkbenchRpcError");
+    if (exhausted._tag === "WorkbenchRpcError") assert.equal(exhausted.code, "unavailable");
 
     const unsupported = yield* fixture({
       profile: alternatives,

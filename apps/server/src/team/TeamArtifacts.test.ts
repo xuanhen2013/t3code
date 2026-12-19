@@ -1,6 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId, type TeamSnapshot } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -8,53 +7,17 @@ import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
-import * as TeamStore from "./TeamStore.ts";
 
-const thread = ThreadId.make("artifact-parent");
 const teamId = "artifact-team";
-const snapshot: TeamSnapshot = {
-  teamId,
-  parentThreadId: thread,
-  projectId: ProjectId.make("project"),
-  status: "planning",
-  reqVersion: 1,
-  revision: 1,
-  seq: 0,
-  ledger: {
-    reqVersion: 1,
-    goal: "Build with logs",
-    constraints: {},
-    contracts: {},
-    facts: {},
-    stepArtifacts: {},
-    amendments: [],
-  },
-  dag: { phases: [] },
-  nodeStates: {},
-  pendingWorkerRequests: [],
-  pendingActions: [],
-  integration: null,
-  afterTurnItemId: null,
-  anchorRunId: null,
-  createdAt: "2026-11-01T00:00:00.000Z",
-  completedAt: null,
-};
 
 const layerTest = TeamArtifacts.layer.pipe(
-  Layer.provideMerge(TeamStore.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-artifacts-" })),
   Layer.provideMerge(NodeServices.layer),
 );
 
-const createRun = Effect.gen(function* () {
-  const store = yield* TeamStore.TeamStore;
-  yield* store.createRun({ snapshot, requestId: "start" });
-});
-
 describe("TeamArtifacts", () => {
   it.effect("appends live gate logs and pages and tails them on UTF-8 boundaries", () =>
     Effect.gen(function* () {
-      yield* createRun;
       const artifacts = yield* TeamArtifacts.TeamArtifacts;
       const artifactId = "build-log";
       const first = "head-汉";
@@ -134,19 +97,45 @@ describe("TeamArtifacts", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("keeps artifact indexes isolated and readable after the service restarts", () =>
+    Effect.gen(function* () {
+      const artifactId = "report";
+      yield* Effect.gen(function* () {
+        const artifacts = yield* TeamArtifacts.TeamArtifacts;
+        yield* artifacts.write({ teamId, artifactId, kind: "reports", text: "first" });
+        yield* artifacts.write({
+          teamId: "other-team",
+          artifactId,
+          kind: "reports",
+          text: "second",
+        });
+        yield* artifacts
+          .write({ teamId, artifactId, kind: "gates", text: "collision" })
+          .pipe(Effect.flip);
+      }).pipe(Effect.provide(Layer.fresh(TeamArtifacts.layer)));
+      yield* Effect.gen(function* () {
+        const artifacts = yield* TeamArtifacts.TeamArtifacts;
+        expect(yield* artifacts.read({ teamId, artifactId })).toMatchObject({
+          kind: "reports",
+          text: "first",
+        });
+        expect(yield* artifacts.read({ teamId: "other-team", artifactId })).toMatchObject({
+          kind: "reports",
+          text: "second",
+        });
+      }).pipe(Effect.provide(Layer.fresh(TeamArtifacts.layer)));
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-artifacts-restart-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps non-log artifacts immutable and isolates them by team", () =>
     Effect.gen(function* () {
-      yield* createRun;
-      const store = yield* TeamStore.TeamStore;
       const artifacts = yield* TeamArtifacts.TeamArtifacts;
-      yield* store.createRun({
-        snapshot: {
-          ...snapshot,
-          teamId: "other-team",
-          parentThreadId: ThreadId.make("other-thread"),
-        },
-        requestId: "other-start",
-      });
       yield* artifacts.write({ teamId, artifactId: "report", kind: "reports", text: "original" });
       yield* artifacts
         .write({ teamId, artifactId: "report", kind: "reports", text: "replacement" })
@@ -164,7 +153,6 @@ describe("TeamArtifacts", () => {
 
   it.effect("rejects traversal and symlinks on both reads and writes", () =>
     Effect.gen(function* () {
-      yield* createRun;
       const artifacts = yield* TeamArtifacts.TeamArtifacts;
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;

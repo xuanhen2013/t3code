@@ -22,7 +22,7 @@ import { useEnvironmentScope } from "../../../state/session";
 import { vcsEnvironment } from "../../../state/vcs";
 import { CommandOutputPanel, useCommandOutputStreaming } from "../../chat/CommandOutputPanel";
 import { ShellCommandBlock } from "../../chat/ShellCommandBlock";
-import type { TeamControls } from "../teamControls";
+import type { TeamControls } from "./teamStudio";
 
 type Worker = { environmentId: EnvironmentId; threadId: ThreadId };
 export function LiveActivity({ environmentId, threadId }: Worker) {

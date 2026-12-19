@@ -14,7 +14,6 @@ import {
   composerStateAtPromptEnd,
   detectComposerTrigger,
   expandCollapsedComposerCursor,
-  parseTeamSlashCommand,
 } from "./composer-logic";
 import { carryDisplacedCustomAnswerIntoPrompt } from "./pendingUserInput";
 import { formatTerminalContextReference } from "./lib/terminalContext";
@@ -38,21 +37,6 @@ const citation: AssistantCitation = {
   suffix: " 後",
 };
 const citationSource = serializeAssistantCitation(citation).replaceAll("+", "%20");
-
-describe("parseTeamSlashCommand", () => {
-  it.each([
-    ["/team", ""],
-    ["  /TEAM  \n ", ""],
-    ["/team Ship the feature", "Ship the feature"],
-    [" \t/TeAm \n  Ship the feature\nwith tests  ", "Ship the feature\nwith tests"],
-    ["/teammate Ship the feature", null],
-    ["Please run /team Ship the feature", null],
-    ["/team: Ship the feature", null],
-    ["/side /team Ship the feature", null],
-  ] as const)("parses %j as %j", (prompt, expected) => {
-    expect(parseTeamSlashCommand(prompt)).toBe(expected);
-  });
-});
 
 describe("composerSubmissionIntentForKey", () => {
   const input = {

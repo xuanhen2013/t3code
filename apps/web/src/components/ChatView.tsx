@@ -40,7 +40,6 @@ import {
   reconcileOptimisticUserMessages,
 } from "./chat/optimisticUserMessages";
 import { useTimelineRewind } from "./chat/useTimelineRewind";
-import { nonTeamTasks, useTeamLifecycle, useTeamWorker } from "./team/useTeamLifecycle";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
@@ -523,7 +522,6 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
-      teamManaged?: boolean;
       routeKind: "server";
       draftId?: never;
     }
@@ -733,9 +731,7 @@ export default function ChatView(props: ChatViewProps) {
     () => (syncingPrimaryThread ? holdBrowserTraceUploads() : undefined),
     [syncingPrimaryThread],
   );
-  const team = useTeamLifecycle(routeThreadDetailRef);
-  // The index can shift the restored scroll position. Only a known team's detail must hold sends.
-  const threadDetailLoading = threadSyncPhase === "loading" || team.detailLoading;
+  const threadDetailLoading = threadSyncPhase === "loading";
   // Held back briefly, so a quick sync does not flash a status line at the end of the timeline.
   const delayedThreadSyncPhase = useDelayedStatus(routeThreadKey, threadSyncPhase);
   const activeProviderThread = serverProjection?.providerThreads.find(
@@ -1367,6 +1363,23 @@ export default function ChatView(props: ChatViewProps) {
   if (anchorRunSettled) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
+  const workbenchAvailable = useAtomValue(serverEnvironment.workbench.availableAtom(environmentId));
+  const workbench = useAtomValue(
+    serverEnvironment.workbench.threadAtom(
+      !embedded && workbenchAvailable ? routeThreadDetailRef : null,
+    ),
+  );
+  const specId = workbench?.spec?.id;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- present each server-created spec once in its owning window
+  useEffect(() => {
+    if (specId && activeThreadRef && workbench?.threadId === activeThreadRef.threadId)
+      useRightPanelStore
+        .getState()
+        .presentSpec(activeThreadRef, specId, view.innerWidth > 980 && !prefersPlanSidebarSheet);
+  }, [specId, activeThreadRef, view, prefersPlanSidebarSheet, workbench?.threadId]);
+  const openSpec = useStableCallback(() => {
+    if (activeThreadRef) useRightPanelStore.getState().open(activeThreadRef, "spec");
+  });
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
@@ -2204,31 +2217,20 @@ export default function ChatView(props: ChatViewProps) {
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
-  const teamSupported = serverConfig?.teamProtocolVersion !== undefined;
-  // Opening the same worker in the main view must keep dispatcher ownership intact.
-  const standaloneWorker = useTeamWorker(
-    teamSupported &&
-      !embedded &&
-      activeThread?.lineage.teamWorker === true &&
-      activeThread.lineage.parentThreadId
-      ? scopeThreadRef(environmentId, activeThread.lineage.parentThreadId)
-      : null,
-    activeThreadId,
-    activeThread?.lineage.teamWorker === true,
-  );
-  const teamManaged =
-    standaloneWorker.teamManaged || (props.routeKind === "server" && props.teamManaged === true);
-  const teamEnabled =
-    teamSupported &&
-    !teamManaged &&
-    activeThread?.lineage.teamWorker !== true &&
+  const workerManaged =
+    activeThread?.lineage.workbenchWorker === true || activeThread?.lineage.teamWorker === true;
+  const workbenchEnabled =
+    workbenchAvailable &&
+    isServerThread &&
+    !embedded &&
+    !workerManaged &&
     activeThread?.lineage.relationshipToParent !== "subagent" &&
     activeThread?.linkOrigin == null &&
     activeThread?.archivedAt == null;
-  const showProviderSubagentBar = isProviderSubagent && !teamManaged;
+  const showProviderSubagentBar = isProviderSubagent && !workerManaged;
   const composerMounted =
     !showProviderSubagentBar &&
-    (!teamManaged || pendingUserInputs.length > 0 || pendingApprovals.length > 0);
+    (!workerManaged || pendingUserInputs.length > 0 || pendingApprovals.length > 0);
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2965,7 +2967,6 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
-    openTeamStudioStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -3042,8 +3043,7 @@ export default function ChatView(props: ChatViewProps) {
     isWorking,
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
-    pendingBackgroundTasks: nonTeamTasks(pendingBackgroundTasks, team.activeTeamRun),
-    teamAttention: team.attention,
+    pendingBackgroundTasks,
     turnItems: serverProjection?.turnItems ?? EMPTY_TURN_ITEMS,
     activePendingApproval,
     activePendingUserInput,
@@ -3402,6 +3402,14 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      "rightPanel.toggleSpec": ({ event }) => {
+        if (!workbenchEnabled || !activeThreadRef) return false;
+        if (!event.repeat) {
+          if (activeRightPanelSurface?.kind === "spec")
+            useRightPanelStore.getState().close(activeThreadRef);
+          else openSpec();
+        }
+      },
       "rightPanel.close": ({ event }) => {
         if (!activeRightPanelSurface) return false;
         if (!event.repeat) closeActiveRightPanelSurfaceStable();
@@ -3654,10 +3662,8 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
-    teamEnabled,
-    activeTeamRun: team.activeTeamRun,
-    teamIntent: team.intent?.value ?? "auto",
-    teamManaged,
+    workbenchEnabled,
+    workerManaged,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -3940,8 +3946,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
-  const hasThreadNow =
-    attentionNow !== null || team.now !== null || workNow !== null || goalNow !== null;
+  const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -3954,7 +3959,7 @@ export default function ChatView(props: ChatViewProps) {
     );
   const scrollToEndSummary =
     [
-      team.attention?.waitingLabel ?? childInputNow?.waitingLabel ?? null,
+      childInputNow?.waitingLabel ?? null,
       queuedRunCount === 0
         ? null
         : gt`${plural(
@@ -3979,13 +3984,7 @@ export default function ChatView(props: ChatViewProps) {
     ) : (
       <>
         {pendingHandoff}
-        <ThreadNow
-          key={routeThreadKey}
-          attention={attentionNow}
-          team={team.now}
-          work={workNow}
-          goal={goalNow}
-        />
+        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
@@ -4084,7 +4083,6 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
-      onOpenTeamStudio={openTeamStudioStable}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
       terminal={{
@@ -4230,6 +4228,24 @@ export default function ChatView(props: ChatViewProps) {
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
             <ChatHeader
+              specBadge={
+                workbench &&
+                (workbench.spec ||
+                  workbench.waves.some((w) =>
+                    ["running", "waiting", "queued"].includes(w.status),
+                  )) &&
+                (!rightPanelOpen ||
+                  prefersPlanSidebarSheet ||
+                  !rightPanelState.surfaces.some((tab) => tab.kind === "spec"))
+                  ? {
+                      version: workbench.spec?.specRevision,
+                      active: workbench.waves.filter((w) =>
+                        ["running", "waiting", "queued"].includes(w.status),
+                      ).length,
+                      onOpen: openSpec,
+                    }
+                  : undefined
+              }
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -4310,12 +4326,11 @@ export default function ChatView(props: ChatViewProps) {
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
-                  teamState={team.timeline}
+                  waves={workbench?.waves}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
                   activeThreadKey={activeThreadKey}
-                  syncing={threadSyncPhase !== null || team.detailLoading}
+                  syncing={threadSyncPhase !== null}
                   detailLoading={threadDetailLoading}
-                  deferPositionRestore={team.loading}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
@@ -4491,9 +4506,9 @@ export default function ChatView(props: ChatViewProps) {
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">
-                            {teamManaged ? (
+                            {workerManaged ? (
                               <div className="px-4 py-3 text-center text-xs text-muted-foreground">
-                                {gt`This worker is managed by the team. Send changes in the parent thread.`}
+                                {gt`Send changes in the parent thread.`}
                               </div>
                             ) : null}
                             {showProviderSubagentBar ? (
@@ -4522,15 +4537,10 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                teamAvailable={
-                                  teamEnabled &&
-                                  canOperateThread &&
-                                  !team.activeTeamRun &&
-                                  !queuedRunEdit.isEditing
+                                workbenchAvailable={
+                                  workbenchEnabled && canOperateThread && !queuedRunEdit.isEditing
                                 }
-                                teamIntent={
-                                  teamEnabled && canOperateThread ? team.intent : undefined
-                                }
+                                onOpenSpec={openSpec}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

@@ -243,9 +243,12 @@ export function resolveAction(
   const completed = { ...nextWave(wave, state.at), completedAt: state.at, waitReasons: [] };
   if (!accepted) return { wave: { ...completed, status: "cancelled" }, removeAction };
   const choice = wave.summary.options.find((o) => o.option === request.option);
-  if (!choice) throw invalid("Choose an option from this Council.");
-  const sourceRef = choice.opinionRefs[0]!;
-  const rationale = request.rationale ?? state.opinions.get(sourceRef)?.rationale;
+  if (request.customDecision && request.option) throw invalid("Choose one decision.");
+  const conclusion = request.customDecision ?? choice?.option;
+  if (!conclusion) throw invalid("Choose an option from this Council.");
+  const sourceRef = choice?.opinionRefs[0];
+  const rationale =
+    request.rationale ?? (sourceRef ? state.opinions.get(sourceRef)?.rationale : wave.intent);
   if (!rationale) throw invalid("Missing decision rationale.");
   const target = wave.input.target;
   const existing =
@@ -259,7 +262,12 @@ export function resolveAction(
       expectedBlockVersion: existing ? wave.input.blockVersions[existing.blockId]! : 0,
       value: {
         kind: "decision",
-        content: { conclusion: choice.option, rationale, sourceWaveId: wave.id, sourceRef },
+        content: {
+          conclusion,
+          rationale,
+          sourceWaveId: wave.id,
+          ...(sourceRef ? { sourceRef } : {}),
+        },
       },
     },
     "council",

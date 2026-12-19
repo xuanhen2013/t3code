@@ -241,10 +241,7 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
-it.live.each([
-  { coordinatorKey: "teamCoordinatorId", workerKey: "teamWorker" },
-  { coordinatorKey: "workbenchCoordinatorId", workerKey: "workbenchWorker" },
-] as const)(
+it.live.each([{ coordinatorKey: "workbenchCoordinatorId", workerKey: "workbenchWorker" }] as const)(
   "only server-created system $workerKey workers can claim a live coordinator's lineage",
   ({ coordinatorKey, workerKey }) =>
     withGitRepo("launch-team-lineage-", ({ repo }) => {
@@ -728,7 +725,7 @@ it.live(
                 message: "Start",
                 workspace: { type: "worktree", baseRef: "main", branch: "feature/team-below" },
               }),
-              teamCoordinatorId: askerId,
+              workbenchCoordinatorId: askerId,
               runtimeMode: "auto",
               createdBy: "system",
               creationSource: "server",
@@ -797,7 +794,7 @@ it.live("a plain worktree checkout skips project setup scripts for links below f
           message: "Start",
           workspace: { type: "worktree", baseRef: "main", branch: "feature/plain-worker" },
         }),
-        teamCoordinatorId: coordinator.threadId,
+        workbenchCoordinatorId: coordinator.threadId,
         runtimeMode: "approval-required",
         createdBy: "system",
         creationSource: "server",

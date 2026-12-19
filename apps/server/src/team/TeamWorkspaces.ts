@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import type {
   TeamIntegrationState,
   TeamPendingAction,
-  TeamSnapshot,
+  BuildRun,
   TeamDagNode,
   ThreadId,
 } from "@t3tools/contracts";
@@ -19,11 +19,12 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
-import { invalid } from "./TeamDispatcher.ts";
+import { WorkbenchRpcError } from "@t3tools/contracts";
 import {
   freezeCheckout,
   gitResult,
   snapshotWorker,
+  safeId,
   snapshotRef,
   dirtyFiles,
   type FrozenCheckout,
@@ -38,7 +39,8 @@ import {
   writePatch,
 } from "./TeamMergeService.ts";
 import { cleanupWorkspace } from "./TeamWorkspaceCleanup.ts";
-import type { TeamContext, Worker } from "./TeamRecovery.ts";
+import type { TeamContext, Worker } from "./WorkerContext.ts";
+const invalid = (message: string) => new WorkbenchRpcError({ code: "invalid_request", message });
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type Repository = NonNullable<TeamIntegrationState["repositories"]>[number];
@@ -52,7 +54,11 @@ export const make = Effect.gen(function* () {
   const vcs = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const idle = (cwd: string) => assertCheckoutIdle("Team.publish", cwd, { failClosed: true });
-  const owned = (teamId: string) => path.join(stateDir, "team-runs", "worktrees", teamId);
+  const stateRoot = yield* fs.realPath(stateDir);
+  const owned = (teamId: string) => {
+    if (!safeId(teamId)) throw invalid("Invalid workspace ID.");
+    return path.join(stateRoot, "team-runs", "worktrees", teamId);
+  };
   const location = (context: TeamContext, root: string, index: number) =>
     context.checkouts.length === 1
       ? root
@@ -114,7 +120,8 @@ export const make = Effect.gen(function* () {
     return { root, checkouts: [...distinct.values()] };
   });
   const directory = Effect.fn("TeamWorkspaces.directory")(function* (teamId: string) {
-    let root = yield* fs.realPath(stateDir);
+    if (!safeId(teamId)) return yield* invalid("Invalid workspace ID.");
+    let root = stateRoot;
     for (const segment of ["team-runs", "worktrees", teamId]) {
       root = path.join(root, segment);
       yield* fs.makeDirectory(root, { recursive: true, mode: 0o700 });
@@ -179,8 +186,11 @@ export const make = Effect.gen(function* () {
         : repo,
     ),
   });
-  const workerPath = (teamId: string, nodeId: string, attempt: number) =>
-    path.join(owned(teamId), `${nodeId}-${attempt}`);
+  const workerPath = (teamId: string, nodeId: string, attempt: number) => {
+    if (!safeId(nodeId) || !Number.isSafeInteger(attempt) || attempt < 1)
+      throw invalid("Invalid worker identity.");
+    return path.join(owned(teamId), nodeId + "-" + attempt);
+  };
   // Unrestricted shared nodes can reuse a clean checkout at the same integrated
   // revision. Never offer the parent or the verification checkout to a worker.
   const sharedPath = Effect.fn("TeamWorkspaces.sharedPath")(function* (
@@ -188,9 +198,23 @@ export const make = Effect.gen(function* () {
     bases: readonly string[],
     fallback: string,
   ) {
+    const teamId = path.basename(path.dirname(fallback));
+    if (
+      !safeId(teamId) ||
+      path.dirname(fallback) !== owned(teamId) ||
+      bases.length !== ctx.checkouts.length
+    )
+      return yield* invalid("Invalid shared workspace.");
     const reusable = Object.values(ctx.workers).find(
       (worker) =>
-        !worker.isolated && !worker.resolver && worker.bases.every((base, i) => base === bases[i]),
+        !worker.isolated &&
+        !worker.resolver &&
+        safeId(worker.nodeId) &&
+        Number.isSafeInteger(worker.attempt) &&
+        worker.attempt > 0 &&
+        worker.cwd === workerPath(teamId, worker.nodeId, worker.attempt) &&
+        worker.bases.length === bases.length &&
+        worker.bases.every((base, i) => base === bases[i]),
     );
     if (!reusable) return fallback;
     for (const [i, checkout] of ctx.checkouts.entries()) {
@@ -198,6 +222,8 @@ export const make = Effect.gen(function* () {
       const current = yield* freezeCheckout(cwd).pipe(Effect.option);
       if (
         current._tag === "None" ||
+        current.value.parentCheckoutPath !== cwd ||
+        current.value.parentCheckoutPath === checkout.parentCheckoutPath ||
         current.value.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
         current.value.baseHeadSha !== bases[i] ||
         current.value.branch !== "HEAD" ||
@@ -250,7 +276,7 @@ export const make = Effect.gen(function* () {
   );
 
   const integrate = Effect.fn("TeamWorkspaces.integrate")(function* (
-    run: TeamSnapshot,
+    run: BuildRun,
     ctx: TeamContext,
     worker: Worker,
     node: Extract<TeamDagNode, { kind: "agent" }>,
@@ -293,10 +319,7 @@ export const make = Effect.gen(function* () {
     }
     return { integration: all, mergeStartedAt, conflict: null };
   });
-  const resolve = Effect.fn("TeamWorkspaces.resolve")(function* (
-    run: TeamSnapshot,
-    ctx: TeamContext,
-  ) {
+  const resolve = Effect.fn("TeamWorkspaces.resolve")(function* (run: BuildRun, ctx: TeamContext) {
     if (!run.integration || !ctx.conflict) return yield* invalid("No integration conflict.");
     const { index, sha } = ctx.conflict;
     const current = part(ctx, run.integration, index);
@@ -311,7 +334,7 @@ export const make = Effect.gen(function* () {
     for (const i of ctx.checkouts.keys()) yield* verifyIntegration(part(ctx, all, i));
   });
   const publishAction = Effect.fn("TeamWorkspaces.publishAction")(function* (
-    run: TeamSnapshot,
+    run: BuildRun,
     ctx: TeamContext,
     index: number,
   ) {
@@ -362,7 +385,7 @@ export const make = Effect.gen(function* () {
     };
   });
   const preserve = Effect.fn("TeamWorkspaces.preserve")(function* (
-    run: TeamSnapshot,
+    run: BuildRun,
     ctx: TeamContext,
   ) {
     if (!run.integration) return null;
@@ -381,10 +404,7 @@ export const make = Effect.gen(function* () {
     });
     return { ...run.integration, patchArtifactId: artifactId };
   });
-  const cleanup = Effect.fn("TeamWorkspaces.cleanup")(function* (
-    run: TeamSnapshot,
-    ctx: TeamContext,
-  ) {
+  const cleanup = Effect.fn("TeamWorkspaces.cleanup")(function* (run: BuildRun, ctx: TeamContext) {
     for (const worker of Object.values(ctx.workers)) {
       if (worker.resolver) continue;
       for (const [i, checkout] of ctx.checkouts.entries()) {

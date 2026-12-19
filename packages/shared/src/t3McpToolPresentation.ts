@@ -256,9 +256,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_spec_read: tool(["Read", "Reading", "Read", "the spec"], "thread-read"),
   t3_spec_propose: tool(["Propose", "Proposing", "Proposed", "a spec edit"], "thread-update"),
   t3_wave: tool(["Manage", "Managing", "Managed", "a wave"], "thread-update"),
-  t3_team_propose: tool(["Propose", "Proposing", "Proposed", "a team run"], "thread-create"),
-  t3_team_read: tool(["Read", "Reading", "Read", "a team run"], "thread-read"),
-  t3_team_apply: tool(["Update", "Updating", "Updated", "a team run"], "thread-update"),
   t3_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",

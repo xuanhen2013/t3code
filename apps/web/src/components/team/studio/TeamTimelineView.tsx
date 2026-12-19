@@ -1,4 +1,4 @@
-import { isTeamTerminal } from "@t3tools/client-runtime/team";
+import { isTeamTerminal } from "./teamStudio";
 import {
   TeamAttemptRecord,
   type TeamNodeState,
@@ -21,7 +21,7 @@ import { useNowSecond } from "../../../hooks/useNowSecond";
 import { useClientSettings } from "../../../hooks/useSettings";
 import { cn } from "../../../lib/utils";
 import { formatShortTimestamp } from "../../../timestampFormat";
-import { NodeStatus, nodeStatusLabel, RunStatus, PublishOutcome } from "../teamPresentation";
+import { NodeStatus, nodeStatusLabel, RunStatus, PublishOutcome } from "./BuildStatus";
 import { linkRing, nodeInteraction, type Studio } from "./teamStudio";
 import { DiffTotals } from "./TeamWorkerActivity";
 
@@ -72,7 +72,7 @@ function Milestone({ event }: { event: TeamTimelineEvent }) {
     case "node_rework_triggered":
       return gt`Rework`;
     case "run_started": {
-      const label = gt`Team started`;
+      const label = gt`Started`;
       return summary && summary !== label ? (
         <>
           {label} · {summary}
@@ -234,7 +234,7 @@ function Trace({ studio, now }: { studio: Studio; now: number }) {
         </div>
       </div>
       {records === null ? (
-        <p className="text-warning-foreground">{gt`Team history unavailable`}</p>
+        <p className="text-warning-foreground">{gt`History unavailable`}</p>
       ) : !records ? (
         <p className="text-muted-foreground">{gt`Loading…`}</p>
       ) : null}

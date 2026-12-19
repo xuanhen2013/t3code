@@ -308,7 +308,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon, UsersIcon } from "lucide-react";
+import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
@@ -492,16 +492,10 @@ export interface ChatComposerHandle {
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
 }
 
-const TeamMessageIntent = lazy(() => import("../team/TeamMessageIntent"));
-
+const WaveChip = lazy(() => import("../workbench/WaveChip"));
 export interface ChatComposerProps {
-  teamAvailable?: boolean;
-  teamIntent?:
-    | {
-        value: "auto" | "question" | "update";
-        onChange: (intent: "auto" | "question" | "update") => void;
-      }
-    | undefined;
+  workbenchAvailable?: boolean;
+  onOpenSpec?: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -837,13 +831,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
-  const teamArmed = useComposerDraftStore(
-    (state) => state.getComposerDraft(composerDraftTarget)?.teamArmed === true,
+  const waveDraft = useComposerDraftStore(
+    (state) => state.getComposerDraft(composerDraftTarget)?.waveDraft,
   );
-  const setTeamArmed = useComposerDraftStore((state) => state.setTeamArmed);
-  const changeTeamArm = useStableCallback((armed: boolean) =>
-    setTeamArmed(composerDraftTarget, armed),
-  );
+  const setWaveDraft = useComposerDraftStore((state) => state.setWaveDraft);
   const {
     heldRequestIds,
     onDraftChange: onTypingGuardDraftChange,
@@ -1539,7 +1530,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestProjectId,
     pullRequestRepository,
     threadPullRequests,
-    teamAvailable: props.teamAvailable === true,
+    workbenchAvailable: props.workbenchAvailable === true,
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
@@ -2662,13 +2653,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         else if (clearCommand()) props.onFreshSession?.();
         return;
       }
-      if (item.command === "team" && props.teamAvailable) {
+      if (
+        (item.command === "council" || item.command === "probe" || item.command === "spec") &&
+        props.workbenchAvailable
+      ) {
         if (
           applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
             expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
           })
         ) {
-          changeTeamArm(true);
+          if (item.command === "spec") props.onOpenSpec?.();
+          else setWaveDraft(composerDraftTarget, { kind: item.command });
           setComposerHighlightedItemId(null);
         }
         return;
@@ -3367,7 +3362,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
-        team={props.teamAvailable ? { armed: teamArmed, onChange: changeTeamArm } : undefined}
         environmentId={environmentId}
         workspaceCwd={gitCwd}
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
@@ -3481,26 +3475,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
-  const teamBanner: readonly ComposerBannerStackItem[] =
-    props.teamAvailable && teamArmed
-      ? [
-          {
-            id: "team-armed",
-            variant: "default",
-            icon: <UsersIcon />,
-            title: gt`Team run`,
-            description: gt`Send a goal to start a team.`,
-            dismissLabel: gt`Cancel team run`,
-            onDismiss: () => changeTeamArm(false),
-          },
-        ]
-      : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...teamBanner, ...replyBannerItems]
+      ? [...props.bannerItems, ...replyBannerItems]
       : [
           ...props.bannerItems,
-          ...teamBanner,
           ...replyBannerItems,
           {
             id: "managed-runtime-mode",
@@ -5310,11 +5289,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               </div>
             ) : null}
-            {props.teamIntent ? (
+            {props.workbenchAvailable && waveDraft && (
               <Suspense fallback={null}>
-                <TeamMessageIntent {...props.teamIntent} />
+                <WaveChip
+                  environmentId={environmentId}
+                  projectId={activeProjectId}
+                  wave={waveDraft}
+                  onChange={(next) => setWaveDraft(composerDraftTarget, next)}
+                />
               </Suspense>
-            ) : null}
+            )}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />

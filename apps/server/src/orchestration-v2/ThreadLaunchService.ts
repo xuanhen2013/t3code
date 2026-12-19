@@ -144,7 +144,6 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
-  readonly teamCoordinatorId?: ThreadId;
   readonly workbenchCoordinatorId?: ThreadId;
 }
 
@@ -1707,9 +1706,6 @@ const make = Effect.gen(function* () {
               ...(input.workbenchCoordinatorId === undefined
                 ? {}
                 : { workbenchCoordinatorId: input.workbenchCoordinatorId }),
-              ...(input.teamCoordinatorId === undefined
-                ? {}
-                : { teamCoordinatorId: input.teamCoordinatorId }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined
@@ -1761,9 +1757,7 @@ const make = Effect.gen(function* () {
               // launch with the same key, created with broader modes. The orchestrator
               // refuses the message under the thread's lock; the user's own clients
               // launch into their own drafts, whatever modes those hold.
-              input.createdBy === "agent" ||
-                input.teamCoordinatorId !== undefined ||
-                input.workbenchCoordinatorId !== undefined
+              input.createdBy === "agent" || input.workbenchCoordinatorId !== undefined
                 ? Effect.provideService(DispatchModeLimit, {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
@@ -1858,10 +1852,10 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
           const askedBy =
             current === null || acceptedRun === undefined || acceptedMessages === null
-              ? input.teamCoordinatorId !== undefined || input.workbenchCoordinatorId !== undefined
+              ? input.workbenchCoordinatorId !== undefined
                 ? {
                     askedByAgent: {
-                      threadId: input.teamCoordinatorId ?? input.workbenchCoordinatorId,
+                      threadId: input.workbenchCoordinatorId,
                     },
                   }
                 : input.createdBy === "agent"

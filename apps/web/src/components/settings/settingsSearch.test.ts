@@ -82,6 +82,34 @@ describe("searchSettings", () => {
     }
   });
 
+  it("finds orchestration settings in both environment and project scopes", () => {
+    const result = searchSettings("orchestration").find(
+      (item) => item.to === "/settings/capabilities",
+    );
+    expect(result).toBeDefined();
+    const scope = getSettingsSearchTargetScope(result!.targetId ?? result!.id)?.scope;
+    expect(scope).toBe("project-defaults");
+    expect(isSettingsSearchScopeAvailable(scope!, "environment")).toBe(true);
+    expect(isSettingsSearchScopeAvailable(scope!, "project")).toBe(true);
+    for (const enabled of [false, true]) {
+      const available = filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        hasWorkbenchEnvironment: enabled,
+        canManageLocalBackend: false,
+        isWslSettingsRowVisible: false,
+        hasThreadAutoSettlement: false,
+      });
+      for (const query of ["orchestration", "council", "probe", "challenge"]) {
+        expect(
+          searchSettings(query, available).some((item) => item.id === "orchestration"),
+          query,
+        ).toBe(enabled);
+      }
+    }
+  });
+
   it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
     for (const enabled of [false, true]) {
       const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);

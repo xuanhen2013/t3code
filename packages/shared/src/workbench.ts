@@ -74,14 +74,16 @@ export function selectChallenge<T extends { identity: ModelIdentity }>(
 }
 export function workbenchModelPool(
   settings: ServerSettings,
-  projectId: ProjectId,
+  projectId: ProjectId | null,
   providers: readonly ServerProvider[],
 ) {
   return providers.flatMap((provider) => {
     const { instanceId, driver } = provider;
     const configured =
       Object.hasOwn(settings.providerInstances, instanceId) ||
-      settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId] !== undefined;
+      (projectId !== null &&
+        settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId] !==
+          undefined);
     if (
       !provider.enabled ||
       !provider.installed ||
@@ -196,6 +198,7 @@ function checkDependencies(blocks: readonly SpecBlock[]) {
 export interface SpecEdit {
   readonly spec: Spec;
   readonly block?: SpecBlock;
+  readonly removed?: SpecBlock;
   readonly change?: SpecChange;
   readonly proposal?: SpecProposal;
 }
@@ -245,7 +248,7 @@ export function applySpecPatch(
     author === "human" || author === "council"
       ? value !== undefined || order !== undefined || patch.lockedByHuman === true
       : false;
-  const nextOrder = order ?? current?.order ?? spec.blocks.length;
+  const nextOrder = order ?? current?.order ?? (spec.blocks.at(-1)?.order ?? -1) + 1;
   const changedContent = !current || !sameContent(content, current);
   if (
     current &&

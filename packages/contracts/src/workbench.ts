@@ -188,6 +188,7 @@ export const CouncilSummary = Schema.Struct({
     Schema.Struct({
       option: Id,
       reasons: Strings,
+      objections: Schema.optionalKey(Strings),
       opinionRefs: Ids,
       claims: Schema.Array(ClaimRef),
     }),

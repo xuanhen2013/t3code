@@ -23,7 +23,7 @@ export function useSettingsSectionPrefetch() {
     void router.preloadRoute({ to });
     if (
       to === "/settings/capabilities" &&
-      environment?.serverConfig?.teamProtocolVersion !== undefined
+      environment?.serverConfig?.workbenchProtocolVersion === 1
     ) {
       registry.mount(serverEnvironment.providersValueAtom(environment.environmentId))();
     }

@@ -12,7 +12,6 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import * as TeamStore from "./TeamStore.ts";
 
 export class TeamArtifactError extends Schema.TaggedError<TeamArtifactError>()(
   "TeamArtifactError",
@@ -56,7 +55,6 @@ const artifactError = (cause: unknown) =>
   isArtifactError(cause) ? cause : new TeamArtifactError({ reason: "io", cause });
 
 const make = Effect.gen(function* () {
-  const store = yield* TeamStore.TeamStore;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -66,10 +64,10 @@ const make = Effect.gen(function* () {
 
   const artifactPath = Effect.fn("TeamArtifacts.path")(function* (
     { teamId, artifactId }: ArtifactRef,
-    kind: TeamArtifactKind,
+    kind: TeamArtifactKind | "index",
     create: boolean,
   ) {
-    if (!safeComponent(teamId) || !safeComponent(artifactId) || !isKind(kind))
+    if (!safeComponent(teamId) || !safeComponent(artifactId) || (kind !== "index" && !isKind(kind)))
       return yield* new TeamArtifactError({ reason: "unsafe_path" });
     let directory = root;
     for (const component of ["team-runs", "artifacts", teamId, kind]) {
@@ -86,8 +84,17 @@ const make = Effect.gen(function* () {
     ref: ArtifactRef,
     flag: "r" | "a",
   ) {
-    const kind = yield* store.artifactKind(ref);
-    if (kind === null) return yield* new TeamArtifactError({ reason: "not_found" });
+    const index = yield* artifactPath(ref, "index", false);
+    const info = yield* fs.lstat(index);
+    if (!singleFile(info) || info.size > 16n)
+      return yield* new TeamArtifactError({ reason: "unsafe_path" });
+    const manifest = yield* fs.open(index, { flag: "r", noFollow });
+    if (!sameFile(info, yield* manifest.stat))
+      return yield* new TeamArtifactError({ reason: "unsafe_path" });
+    const bytes = new Uint8Array(Number(info.size));
+    const size = yield* manifest.read(bytes);
+    const kind = new TextDecoder().decode(bytes.subarray(0, size));
+    if (!isKind(kind)) return yield* new TeamArtifactError({ reason: "not_found" });
     if (flag === "a" && kind !== "gates")
       return yield* new TeamArtifactError({ reason: "immutable" });
     const filePath = yield* artifactPath(ref, kind, false);
@@ -121,7 +128,9 @@ const make = Effect.gen(function* () {
         if ((yield* fs.realPath(filePath)) !== filePath || !singleFile(created))
           return yield* new TeamArtifactError({ reason: "unsafe_path" });
         yield* file.writeAll(content);
-        yield* store.registerArtifact(input);
+        const index = yield* artifactPath(input, "index", true);
+        const manifest = yield* fs.open(index, { flag: "wx", mode: 0o600, noFollow });
+        yield* manifest.writeAll(encoder.encode(input.kind));
       }).pipe(Effect.onError(() => Effect.ignore(removeCreated)));
       return content.byteLength;
     },

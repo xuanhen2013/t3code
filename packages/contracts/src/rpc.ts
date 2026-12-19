@@ -1,5 +1,4 @@
 import * as WorkbenchRpc from "./workbenchRpc.ts";
-import * as TeamRpc from "./teamRpc.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -542,7 +541,6 @@ import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
   ...WorkbenchRpc.WORKBENCH_WS_METHODS,
-  ...TeamRpc.TEAM_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -2816,48 +2814,8 @@ const workbenchRpcs = [
     error: workbenchRpcError,
   }),
 ] as const;
-const teamRpcError = Schema.Union([TeamRpc.TeamRpcError, EnvironmentAuthorizationError]);
-const teamRpcs = [
-  Rpc.make(WS_METHODS.teamStart, {
-    payload: TeamRpc.TeamStartInput,
-    success: TeamRpc.TeamStartResult,
-    error: teamRpcError,
-  }),
-  Rpc.make(WS_METHODS.teamRespond, {
-    payload: TeamRpc.TeamRespondInput,
-    success: TeamRpc.TeamRespondResult,
-    error: teamRpcError,
-  }),
-  Rpc.make(WS_METHODS.teamGet, {
-    payload: TeamRpc.TeamGetInput,
-    success: TeamRpc.TeamGetResult,
-    error: teamRpcError,
-  }),
-  Rpc.make(WS_METHODS.teamHistory, {
-    payload: TeamRpc.TeamHistoryInput,
-    success: TeamRpc.TeamHistoryResult,
-    error: teamRpcError,
-  }),
-  Rpc.make(WS_METHODS.teamCommand, {
-    payload: TeamRpc.TeamCommandInput,
-    success: TeamRpc.TeamCommandResult,
-    error: teamRpcError,
-  }),
-  Rpc.make(WS_METHODS.teamSubscribe, {
-    payload: TeamRpc.TeamSubscribeInput,
-    success: TeamRpc.TeamSubscribeResult,
-    error: teamRpcError,
-    stream: true,
-  }),
-  Rpc.make(WS_METHODS.teamReadArtifact, {
-    payload: TeamRpc.TeamReadArtifactInput,
-    success: TeamRpc.TeamReadArtifactResult,
-    error: teamRpcError,
-  }),
-] as const;
 export const WsRpcGroup = RpcGroup.make(
   ...workbenchRpcs,
-  ...teamRpcs,
   WsIssuesListRpc,
   WsIssuesSummariesRpc,
   WsIssuesDetailRpc,

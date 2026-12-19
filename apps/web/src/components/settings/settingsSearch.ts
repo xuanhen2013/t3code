@@ -70,7 +70,7 @@ export interface SettingsSearchItem {
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
-  readonly teamOnly?: boolean;
+  readonly workbenchOnly?: boolean;
   readonly localBackendManagementOnly?: boolean;
   readonly localEnvironmentOnly?: boolean;
   readonly primaryEnvironmentOnly?: boolean;
@@ -89,7 +89,7 @@ export interface SettingsSearchAvailability {
   readonly hasCloudPublicConfig: boolean;
   readonly hasEnvironment: boolean;
   readonly hasProviderSettingsEnvironment: boolean;
-  readonly hasTeamEnvironment?: boolean;
+  readonly hasWorkbenchEnvironment?: boolean;
   readonly canManageLocalBackend: boolean;
   readonly isWslSettingsRowVisible: boolean;
   readonly hasThreadAutoSettlement: boolean;
@@ -114,7 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
-  "/settings/capabilities": msg("Team capabilities"),
+  "/settings/capabilities": msg("Orchestration"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -1132,21 +1132,16 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
   },
   {
-    id: "team-capabilities",
-    title: msg("Team capabilities"),
+    id: "orchestration",
+    title: msg("Orchestration"),
     to: "/settings/capabilities",
-    teamOnly: true,
+    workbenchOnly: true,
     scope: "project-defaults",
-    providerSettingsOnly: true,
-  },
-  {
-    id: "capability-fallback-chain",
-    targetId: "team-capabilities",
-    title: msg("Capability fallback chain"),
-    to: "/settings/capabilities",
-    teamOnly: true,
-    scope: "project-defaults",
-    providerSettingsOnly: true,
+    searchTerms: [
+      msg(
+        "Living Spec Council Probe execute challenge explore models diversity working conventions",
+      ),
+    ],
   },
   {
     id: "app-version",
@@ -1918,7 +1913,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.cloudOnly || availability.hasCloudPublicConfig) &&
       (!item.environmentOnly || availability.hasEnvironment) &&
       (!item.providerSettingsOnly || availability.hasProviderSettingsEnvironment) &&
-      (!item.teamOnly || availability.hasTeamEnvironment === true) &&
+      (!item.workbenchOnly || availability.hasWorkbenchEnvironment === true) &&
       (!item.localBackendManagementOnly || availability.canManageLocalBackend) &&
       (!item.localEnvironmentOnly || !availability.localEnvironmentDisabled) &&
       (!item.primaryEnvironmentOnly || availability.hasPrimaryEnvironment === true) &&

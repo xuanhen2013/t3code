@@ -1,21 +1,17 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
-  NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
-  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -28,10 +24,8 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as TeamStore from "../team/TeamStore.ts";
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
@@ -43,7 +37,6 @@ import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -67,7 +60,6 @@ const makeLayer = (options?: {
   readonly worktreeRestore?: Layer.Layer<ThreadWorktreeRestore>;
   readonly agentScope?: Layer.Layer<never>;
   readonly runEffectWorker?: boolean;
-  readonly teamStore?: Layer.Layer<TeamStore.TeamStore>;
 }) => {
   const layerDb = SqlitePersistence.layerMemory;
   const layerSettings = ServerSettings.layerTest(options?.settings);
@@ -83,22 +75,20 @@ const makeLayer = (options?: {
     },
   );
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
-  const layerTeam = options?.teamStore ?? Layer.empty;
   const layerMgmt = Layer.fresh(ThreadManagementService.layerWithLegacyImporter).pipe(
     Layer.provide(
       options?.worktreeRestore === undefined
-        ? Layer.mergeAll(layerCore, layerReceipts, layerSettings, layerTeam)
+        ? Layer.mergeAll(layerCore, layerReceipts, layerSettings)
         : Layer.mergeAll(
             layerCore,
             layerReceipts,
             layerSettings,
-            layerTeam,
             LegacyV1ThreadImporter.layer.pipe(Layer.provide(Layer.mergeAll(layerCore, layerDb))),
             options.worktreeRestore,
           ),
     ),
   );
-  const base = Layer.mergeAll(layerCore, layerReceipts, layerSettings, layerMgmt, layerTeam).pipe(
+  const base = Layer.mergeAll(layerCore, layerReceipts, layerSettings, layerMgmt).pipe(
     Layer.provideMerge(NodeCrypto.layer),
   );
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
@@ -235,212 +225,6 @@ it.effect(
         creationSource: "server",
       });
     }).pipe(Effect.provide(layer));
-  },
-);
-
-it.effect(
-  "guards an active team parent while allowing coordinator turns and pending responses",
-  () => {
-    const threadId = ThreadId.make("thread:team-guard");
-    const otherThreadId = ThreadId.make("thread:team-guard-other");
-    const projectId = ProjectId.make("project:team-guard");
-    const teamId = "team:guard";
-    const now = "2026-11-01T00:00:00.000Z";
-    const teamStore = TeamStore.layer.pipe(
-      Layer.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-guard-" }).pipe(
-          Layer.provideMerge(NodeServices.layer),
-        ),
-      ),
-      Layer.orDie,
-    );
-    return Effect.flatMap(TeamStore.TeamStore, (teams) => {
-      const layer = makeLayer({ teamStore: Layer.succeed(TeamStore.TeamStore, teams) });
-      return Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const projections = yield* ProjectionStore.ProjectionStoreV2;
-        const threads = yield* ThreadManagementService.ThreadManagementService;
-
-        for (const id of [threadId, otherThreadId]) {
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make(`team-guard:create:${id}`),
-            threadId: id,
-            projectId,
-            title: "Team parent",
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            createdBy: "user",
-            creationSource: "web",
-          });
-        }
-        const started = yield* teams.createRun({
-          requestId: "start-team",
-          snapshot: {
-            teamId,
-            parentThreadId: threadId,
-            projectId,
-            status: "running",
-            reqVersion: 1,
-            revision: 1,
-            seq: 0,
-            ledger: {
-              reqVersion: 1,
-              goal: "Build the feature",
-              constraints: {},
-              contracts: {},
-              facts: {},
-              stepArtifacts: {},
-              amendments: [],
-            },
-            dag: { phases: [] },
-            nodeStates: {},
-            pendingWorkerRequests: [],
-            pendingActions: [],
-            integration: null,
-            afterTurnItemId: null,
-            anchorRunId: null,
-            createdAt: now,
-            completedAt: null,
-          },
-        });
-
-        const message = {
-          type: "message.dispatch" as const,
-          commandId: CommandId.make("team-guard:message"),
-          threadId,
-          messageId: MessageId.make("team-guard:message"),
-          text: "A direct parent turn",
-          attachments: [],
-          dispatchMode: { type: "queue_after_active" as const },
-          createdBy: "user" as const,
-          creationSource: "web" as const,
-        };
-        const blocked = yield* Effect.flip(threads.dispatch(message));
-        expect(blocked).toMatchObject({
-          _tag: "OrchestratorCommandRejectedError",
-          commandType: "message.dispatch",
-          cause: "A team run is active. Send changes or questions through the team.",
-        });
-        const blockedSend = yield* Effect.flip(
-          threads.sendToThread({
-            projectId,
-            threadId,
-            commandId: CommandId.make("team-guard:send"),
-            messageId: MessageId.make("team-guard:send"),
-            text: "Send directly",
-            attachments: [],
-            mode: "auto",
-            createdBy: "user",
-            creationSource: "web",
-          }),
-        );
-        expect(blockedSend).toMatchObject({ _tag: "OrchestratorCommandRejectedError" });
-        const blockedContinuation = yield* Effect.flip(
-          threads.dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make("team-guard:continuation"),
-            threadId,
-            continuation: {
-              messageId: MessageId.make("team-guard:continuation"),
-              text: "Continue",
-            },
-          }),
-        );
-        expect(blockedContinuation).toMatchObject({ _tag: "OrchestratorCommandRejectedError" });
-        const wrongCoordinator = yield* Effect.flip(
-          threads
-            .dispatch(message)
-            .pipe(
-              Effect.provideService(ThreadManagementService.TeamCoordinatorTurn, otherThreadId),
-            ),
-        );
-        expect(wrongCoordinator).toMatchObject({ _tag: "OrchestratorCommandRejectedError" });
-        expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
-
-        const requestId = RuntimeRequestId.make("team-guard:approval");
-        const sessionId = ProviderSessionId.make("team-guard:session");
-        const date = yield* DateTime.now;
-        yield* projections.apply({
-          id: EventId.make("team-guard:session-event"),
-          type: "provider-session.attached",
-          threadId,
-          occurredAt: date,
-          payload: {
-            id: sessionId,
-            driver,
-            providerInstanceId: codexInstanceId,
-            status: "ready",
-            cwd: "/repo",
-            model: modelSelection.model,
-            capabilities: CodexProviderCapabilities,
-            createdAt: date,
-            updatedAt: date,
-            lastError: null,
-          },
-        });
-        yield* projections.apply({
-          id: EventId.make("team-guard:request-event"),
-          type: "runtime-request.updated",
-          threadId,
-          occurredAt: date,
-          payload: {
-            id: requestId,
-            nodeId: NodeId.make("team-guard:request-node"),
-            providerTurnId: null,
-            nativeRequestRef: null,
-            kind: "command",
-            status: "pending",
-            responseCapability: { type: "live", providerSessionId: sessionId },
-            createdAt: date,
-            resolvedAt: null,
-          },
-        });
-        yield* threads.dispatch({
-          type: "runtime-request.respond",
-          commandId: CommandId.make("team-guard:answer"),
-          threadId,
-          requestId,
-          decision: "accept",
-        });
-        expect(
-          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
-            (request) => request.id === requestId,
-          )?.status,
-        ).toBe("resolved");
-
-        const accepted = yield* threads
-          .dispatch(message)
-          .pipe(Effect.provideService(ThreadManagementService.TeamCoordinatorTurn, threadId));
-        const replayed = yield* threads.dispatch(message);
-        expect(replayed.replayed).toBe(true);
-        expect(replayed.sequence).toBe(accepted.sequence);
-        expect((yield* orchestrator.getThreadProjection(threadId)).messages).toHaveLength(1);
-
-        yield* threads.dispatch({
-          ...message,
-          threadId: otherThreadId,
-          commandId: CommandId.make("team-guard:other"),
-          messageId: MessageId.make("team-guard:other"),
-        });
-        yield* teams.commit({
-          threadId,
-          teamId,
-          requestId: "cancel-team",
-          expectedRevision: started.revision,
-          changes: { status: "cancelled", completedAt: now },
-        });
-        yield* threads.dispatch({
-          ...message,
-          commandId: CommandId.make("team-guard:after-cancel"),
-          messageId: MessageId.make("team-guard:after-cancel"),
-        });
-        expect((yield* orchestrator.getThreadProjection(threadId)).messages).toHaveLength(2);
-      }).pipe(Effect.provide(layer));
-    }).pipe(Effect.provide(teamStore));
   },
 );
 

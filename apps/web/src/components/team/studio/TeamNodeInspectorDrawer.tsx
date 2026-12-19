@@ -1,4 +1,4 @@
-import { isTeamTerminal } from "@t3tools/client-runtime/team";
+import { isTeamTerminal } from "./teamStudio";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
 import { ArrowUpRightIcon, FileDiffIcon, HistoryIcon, TerminalIcon, XIcon } from "lucide-react";
@@ -7,9 +7,8 @@ import { useDiffPanelStore } from "../../../diffPanelStore";
 import { cn } from "../../../lib/utils";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
-import { exhaustedNodes } from "../teamControls";
-import { Elapsed, ModelChip, NodeStatus, RoleIcon } from "../teamPresentation";
-import { useTeamVisibility } from "../useTeamSnapshot";
+import { Elapsed, ModelChip, NodeStatus, WorkerIcon } from "./BuildStatus";
+import { useTeamVisibility } from "./BuildStatus";
 import { GateDetails } from "./TeamConvergenceSpine";
 import { DiffTotals, LiveCommand, useWorkerCheckout } from "./TeamWorkerActivity";
 import type { Studio } from "./teamStudio";
@@ -33,7 +32,8 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
     !historical &&
     run.status === "paused" &&
     (current?.status === "failed" || current?.status === "blocked") &&
-    !exhaustedNodes(run).some((n) => n.id === nodeId);
+    current.reworkCount <
+      (node?.kind === "gate" ? (node.onFailure?.maxReworks ?? Infinity) : (node?.maxReworks ?? 2));
   const child = state?.childThreadId;
   const checkout = useWorkerCheckout(controls, node?.kind === "agent" ? (child ?? null) : null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
@@ -55,7 +55,7 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
         {historical ? (
           <HistoryIcon className="size-4" />
         ) : node?.kind === "agent" ? (
-          <RoleIcon id={node.capability} />
+          <WorkerIcon />
         ) : (
           <TerminalIcon className="size-4" />
         )}
@@ -151,13 +151,7 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
             <Button
               size="xs"
               variant="outline"
-              onClick={() =>
-                controls.onCommand({
-                  type: "retry",
-                  target: node?.kind === "gate" ? "gate" : "node",
-                  nodeId,
-                })
-              }
+              onClick={() => controls.onRetry(nodeId)}
             >{gt`Retry`}</Button>
           )}
           {!isTeamTerminal(run.status) && state?.status === "running" && child && (

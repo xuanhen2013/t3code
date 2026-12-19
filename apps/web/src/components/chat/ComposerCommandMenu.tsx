@@ -17,6 +17,9 @@ import {
 } from "@t3tools/contracts";
 import {
   BlocksIcon,
+  ClipboardListIcon,
+  ScanSearchIcon,
+  LandmarkIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -107,6 +110,11 @@ export type ComposerCommandItem =
       description: string;
     };
 
+const workbenchIcons: Partial<Record<ComposerSlashCommand, LucideIcon>> = {
+  council: LandmarkIcon,
+  probe: ScanSearchIcon,
+  spec: ClipboardListIcon,
+};
 const HIDDEN_BY_MODAL = '[aria-hidden="true"], [inert]';
 
 function isOwnFocusTarget(list: HTMLElement, listId: string, node: EventTarget | null) {
@@ -297,6 +305,8 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const m = useMessages();
+  const WorkbenchIcon =
+    props.item.type === "slash-command" ? workbenchIcons[props.item.command] : undefined;
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isSlashSkill =
@@ -348,6 +358,9 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           theme={props.resolvedTheme}
         />
       ) : null}
+      {WorkbenchIcon && (
+        <WorkbenchIcon aria-hidden className="size-4 shrink-0 text-secondary-label" />
+      )}
       {props.item.type === "thread" ? (
         <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
       ) : null}

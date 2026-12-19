@@ -1,5 +1,4 @@
-import { appendTeamArtifact } from "@t3tools/client-runtime/team";
-import type { EnvironmentId, TeamNodeState } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, TeamNodeState } from "@t3tools/contracts";
 import { normalizeTerminalOutput } from "@t3tools/shared/terminalOutput";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
@@ -8,20 +7,20 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { CommandOutputPanel } from "../../chat/CommandOutputPanel";
 import { InlineButton } from "../../ui/button";
-import { useTeamVisibility } from "../useTeamSnapshot";
+import { useTeamVisibility } from "./BuildStatus";
 
 export function GateLog({
   environmentId,
-  teamId,
+  threadId,
   gate,
 }: {
   environmentId: EnvironmentId;
-  teamId: string;
+  threadId: ThreadId;
   gate: NonNullable<TeamNodeState["gate"]>;
 }) {
   const gt = useGT();
   const read = useStableCallback(
-    useAtomCommand(serverEnvironment.team.readArtifact, { reportFailure: false }),
+    useAtomCommand(serverEnvironment.workbench.readArtifact, { reportFailure: false }),
   );
   const [log, setLog] = useState({ text: "", nextByteOffset: 0 });
   const [failed, setFailed] = useState(false);
@@ -36,7 +35,13 @@ export function GateLog({
     void read(
       {
         environmentId,
-        input: { teamId, artifactId, byteOffset: nextByteOffset, byteLimit: 65536 },
+        input: {
+          threadId,
+          kind: "gate_log",
+          artifactId,
+          byteOffset: nextByteOffset,
+          byteLimit: 65536,
+        },
       },
       { signal: controller.signal },
     ).then((result) => {
@@ -44,11 +49,18 @@ export function GateLog({
       if (result._tag === "Failure" || result.value.nextByteOffset <= nextByteOffset) {
         setFailed(true);
       } else {
-        setLog((previous) => appendTeamArtifact(previous, result.value));
+        setLog((previous) =>
+          previous.nextByteOffset === result.value.byteOffset
+            ? {
+                text: previous.text + result.value.text,
+                nextByteOffset: result.value.nextByteOffset,
+              }
+            : previous,
+        );
       }
     });
     return () => controller.abort();
-  }, [environmentId, teamId, artifactId, read, nextByteOffset, needsPage, visible]);
+  }, [environmentId, threadId, artifactId, read, nextByteOffset, needsPage, visible]);
   return (
     <div
       ref={observe}

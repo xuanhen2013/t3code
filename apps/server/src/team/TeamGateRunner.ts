@@ -1,10 +1,5 @@
 import { digestText } from "./TeamIdentity.ts";
-import {
-  TeamRpcError,
-  type TeamDagNode,
-  type TeamNodeState,
-  type TeamStartInput,
-} from "@t3tools/contracts";
+import { WorkbenchRpcError, type TeamDagNode, type TeamNodeState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -68,7 +63,10 @@ export const canRework = (reworkCount: number, maxReworks = 2) => reworkCount < 
 export const runGate = Effect.fn("TeamGateRunner.runGate")(function* <E, R>(
   input: GateRequest & {
     readonly attempt: number;
-    readonly grants: NonNullable<TeamStartInput["grants"]>;
+    readonly grants: readonly {
+      readonly kind: "gate_command" | "publish_checkout";
+      readonly digest: string;
+    }[];
     readonly artifacts: TeamArtifacts["Service"];
     readonly onProgress: (gate: Progress) => Effect.Effect<unknown, E, R>;
     readonly timeoutMs?: number;
@@ -78,7 +76,7 @@ export const runGate = Effect.fn("TeamGateRunner.runGate")(function* <E, R>(
   const { artifacts, teamId, command, cwd } = input;
   const digest = gateDigest(input);
   if (!input.grants.some((grant) => grant.kind === "gate_command" && grant.digest === digest))
-    return yield* new TeamRpcError({
+    return yield* new WorkbenchRpcError({
       code: "forbidden",
       message: "This gate requires approval for the exact command and checkout.",
     });
@@ -119,7 +117,7 @@ export const runGate = Effect.fn("TeamGateRunner.runGate")(function* <E, R>(
           yield* input.onProgress(progress);
         }
         if (read < text.length)
-          return yield* new TeamRpcError({
+          return yield* new WorkbenchRpcError({
             code: "invalid_state",
             message: "Gate exceeded its output limit.",
           });

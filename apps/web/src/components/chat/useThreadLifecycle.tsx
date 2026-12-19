@@ -92,8 +92,6 @@ import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
-import { resolveTeamAttention } from "../team/useTeamLifecycle";
-import type { ThreadNowItem } from "./ThreadNow";
 
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
@@ -108,7 +106,6 @@ type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;
 type LocalDispatchState = ReturnType<typeof useLocalDispatchState>;
 
 interface ThreadLifecycleInput {
-  readonly teamAttention?: ThreadNowItem | null;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
@@ -815,13 +812,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
     // A Stop that went unanswered needs the user; one in progress is the thread's work.
-    attentionNow: resolveTeamAttention(
-      runStop?.state === "unresponsive",
-      runStopNow,
-      input.teamAttention ?? null,
-      backgroundWorkNow?.userAction ?? null,
-      childInputNow,
-    ),
+    attentionNow:
+      runStop?.state === "unresponsive"
+        ? runStopNow
+        : (backgroundWorkNow?.userAction ?? childInputNow),
     workNow: runStop?.state === "stopping" ? runStopNow : (backgroundWorkNow?.background ?? null),
     childInputNow,
     goalNow,

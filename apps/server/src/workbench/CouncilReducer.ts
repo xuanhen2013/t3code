@@ -15,6 +15,7 @@ export function reduceCouncil(round: readonly CouncilParticipant[]): CouncilSumm
     {
       option: string;
       reasons: string[];
+      objections: string[];
       opinionRefs: string[];
       claims: { opinionRef: string; claimIndex: number }[];
     }
@@ -31,6 +32,7 @@ export function reduceCouncil(round: readonly CouncilParticipant[]): CouncilSumm
       const group = groups.get(key) ?? {
         option: opinion.option.trim(),
         reasons: [],
+        objections: [],
         opinionRefs: [],
         claims: [],
       };
@@ -42,6 +44,7 @@ export function reduceCouncil(round: readonly CouncilParticipant[]): CouncilSumm
         if (stance === "risk") blindSpots.add(claim);
         if (stance === "oppose") {
           objections.add(opinionRef);
+          if (!group.objections.includes(claim)) group.objections.push(claim);
           questions.add(claim);
         }
       });

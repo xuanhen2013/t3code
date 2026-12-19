@@ -23,7 +23,6 @@ import {
   WorkbenchReadArtifactInput,
   WorkbenchResolveActionInput,
 } from "./workbenchRpc.ts";
-import { TEAM_WS_METHODS, TeamCommandInput, TeamRespondInput, TeamStartInput } from "./teamRpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -110,13 +109,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workbenchControl]: AuthOrchestrationOperateScope,
   [WS_METHODS.workbenchPatchSpec]: AuthOrchestrationOperateScope,
   [WS_METHODS.workbenchResolveAction]: AuthOrchestrationOperateScope,
-  [WS_METHODS.teamStart]: AuthOrchestrationOperateScope,
-  [WS_METHODS.teamRespond]: AuthOrchestrationOperateScope,
-  [WS_METHODS.teamGet]: AuthOrchestrationReadScope,
-  [WS_METHODS.teamHistory]: AuthOrchestrationReadScope,
-  [WS_METHODS.teamCommand]: AuthOrchestrationOperateScope,
-  [WS_METHODS.teamSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.teamReadArtifact]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
@@ -148,20 +140,6 @@ const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
 const decodeWorkbenchReadArtifact = Schema.decodeUnknownSync(WorkbenchReadArtifactInput);
 const decodeWorkbenchResolveAction = Schema.decodeUnknownSync(WorkbenchResolveActionInput);
 const decodeWorkbenchStartWave = Schema.decodeUnknownSync(WorkbenchStartWaveInput);
-const decodeTeamStart = Schema.decodeUnknownSync(TeamStartInput);
-const decodeTeamRespond = Schema.decodeUnknownSync(TeamRespondInput);
-const decodeTeamCommand = Schema.decodeUnknownSync(TeamCommandInput);
-
-function teamOperationScopes(grants: TeamStartInput["grants"]): readonly AuthEnvironmentScope[] {
-  return [
-    AuthOrchestrationOperateScope,
-    ...(grants?.some(({ kind }) => kind === "gate_command") ? [AuthTerminalOperateScope] : []),
-    ...(grants?.some(({ kind }) => kind === "publish_checkout")
-      ? [AuthSourceControlWriteScope]
-      : []),
-  ];
-}
-
 export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
@@ -194,19 +172,6 @@ export function clientRpcRequiredScopes(
               ? [AuthSourceControlWriteScope]
               : []),
       ];
-    }
-    case TEAM_WS_METHODS.teamGet:
-    case TEAM_WS_METHODS.teamHistory:
-    case TEAM_WS_METHODS.teamSubscribe:
-    case TEAM_WS_METHODS.teamReadArtifact:
-      return [AuthOrchestrationReadScope];
-    case TEAM_WS_METHODS.teamStart:
-      return teamOperationScopes(input === undefined ? undefined : decodeTeamStart(input).grants);
-    case TEAM_WS_METHODS.teamRespond:
-      return teamOperationScopes(input === undefined ? undefined : decodeTeamRespond(input).grants);
-    case TEAM_WS_METHODS.teamCommand: {
-      const command = input === undefined ? undefined : decodeTeamCommand(input).command;
-      return teamOperationScopes(command?.type === "approveAction" ? [command] : undefined);
     }
   }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {

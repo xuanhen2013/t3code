@@ -58,6 +58,63 @@ const make = Effect.gen(function* () {
     if (prior) return prior;
     const resource = { threadId, request, projectId: thread.projectId };
     if ("kind" in patch) {
+      if (!human) return yield* refused("This edit requires a user.");
+      if (patch.kind === "rename")
+        return required(
+          yield* store.transact(resource, ({ spec }) => {
+            if (patch.expectedTitle !== spec.title)
+              throw new WorkbenchRpcError({
+                code: "revision_conflict",
+                message: "The spec title has changed.",
+              });
+            return { edits: [{ spec: { ...spec, title: patch.title } }] };
+          }),
+        );
+      if (patch.kind === "delete")
+        return required(
+          yield* store.transact({ ...resource, block: patch }, ({ spec, base, at, proposals }) => {
+            const removed = spec.blocks.find((b) => b.blockId === patch.blockId);
+            if (!removed || removed.blockVersion !== patch.expectedBlockVersion)
+              throw new WorkbenchRpcError({
+                code: "revision_conflict",
+                message: "This block has changed.",
+                conflict: {
+                  base,
+                  current: removed ?? null,
+                  proposed: {
+                    blockId: patch.blockId,
+                    expectedBlockVersion: patch.expectedBlockVersion,
+                  },
+                },
+              });
+            if (removed.kind !== "goal" && removed.kind !== "slice")
+              throw invalid("Only goals and slices can be removed.");
+            if (proposals.some((p) => p.blockId === patch.blockId))
+              throw invalid("Resolve pending proposals before removing this block.");
+            const blocks = spec.blocks.filter((b) => b !== removed);
+            if (
+              blocks.some((b) => b.kind === "slice" && b.content.dependsOn.includes(patch.blockId))
+            )
+              throw invalid("Another slice depends on this one.");
+            const toRevision = spec.specRevision + 1;
+            return {
+              edits: [
+                {
+                  spec: { ...spec, blocks, specRevision: toRevision },
+                  removed,
+                  change: {
+                    specId: spec.id,
+                    author: "human",
+                    fromRevision: spec.specRevision,
+                    toRevision,
+                    changedBlockIds: [removed.blockId],
+                    at,
+                  },
+                },
+              ],
+            };
+          }),
+        );
       const view = yield* store.get(threadId);
       if (!view.spec) return yield* invalid("No spec to export.");
       return required(

@@ -1,4 +1,3 @@
-import * as TeamStore from "../team/TeamStore.ts";
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -112,7 +111,6 @@ export function withCreationProvenance(
         initialMessage: _initialMessage,
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
-        teamCoordinatorId: _teamCoordinatorId,
         workbenchCoordinatorId: _workbenchCoordinatorId,
         ...rest
       } = command;
@@ -691,13 +689,7 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
-export const TeamCoordinatorTurn = Context.Reference<ThreadId | undefined>(
-  "t3/team/CoordinatorTurn",
-  { defaultValue: () => undefined },
-);
-
 const make = Effect.gen(function* () {
-  const teamStore = Option.getOrUndefined(yield* Effect.serviceOption(TeamStore.TeamStore));
   const observe = yield* HistoryReads.HistoryReads;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -919,36 +911,8 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const guardTeam = Effect.fn("ThreadManagementService.guardTeam")(function* (
-    threadId: ThreadId,
-    commandId: CommandId,
-    commandType: string,
-  ) {
-    if (!teamStore || (yield* TeamCoordinatorTurn) === threadId) return;
-    const active = yield* teamStore
-      .activeTeamId(threadId)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new Orchestrator.OrchestratorCommandRejectedError({ commandId, commandType, cause }),
-        ),
-      );
-    if (active && !(yield* hasReceipt(commandId)))
-      return yield* new Orchestrator.OrchestratorCommandRejectedError({
-        commandId,
-        commandType,
-        cause: "A team run is active. Send changes or questions through the team.",
-      });
-  });
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
-    const guard =
-      command.type === "message.dispatch" ||
-      command.type === "queued-message.promote-to-steer" ||
-      (command.type === "thread.metadata.update" && command.continuation !== undefined)
-        ? guardTeam(command.threadId, command.commandId, command.type)
-        : Effect.void;
-    const result = guard.pipe(
-      Effect.andThen(ensureCommandTranscripts(command)),
+    const result = ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
     );
@@ -1014,7 +978,6 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
-    yield* guardTeam(input.threadId, input.commandId, "message.dispatch");
     // A fresh send, or one that asks for a result, never joins a running turn.
     const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
     const mode =

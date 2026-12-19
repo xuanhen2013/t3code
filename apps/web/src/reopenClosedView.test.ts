@@ -42,13 +42,10 @@ beforeEach(() => {
 });
 
 describe("reopenClosedView", () => {
-  it("restores the pinned team in a panel that has since opened another tab", async () => {
+  it("restores the Spec in a panel that has since opened another tab", async () => {
     const panels = useRightPanelStore.getState();
-    panels.openTeamStudio(threadRef, {
-      teamId: "archived",
-      coordinatorThreadId: threadRef.threadId,
-    });
-    panels.closeSurface(threadRef, "team:archived");
+    panels.open(threadRef, "spec");
+    panels.closeSurface(threadRef, "spec");
     await useClosedViewStore.persist.rehydrate();
     panels.open(threadRef, "files");
     const entry = useClosedViewStore.getState().entries[0]!;
@@ -58,11 +55,8 @@ describe("reopenClosedView", () => {
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
     ).toMatchObject({
-      activeSurfaceId: "team:archived",
-      surfaces: [
-        { kind: "files" },
-        { kind: "team", teamId: "archived", coordinatorThreadId: threadRef.threadId },
-      ],
+      activeSurfaceId: "spec",
+      surfaces: [{ kind: "spec", id: "spec" }, { kind: "files" }],
     });
   });
 

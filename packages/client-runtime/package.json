@@ -4,9 +4,7 @@
   "type": "module",
   "exports": {
     "./workbench": "./src/workbench.ts",
-    "./team": "./src/team.ts",
     "./state/workbench": "./src/state/workbench.ts",
-    "./state/team": "./src/state/team.ts",
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./list-format": "./src/listFormat.ts",

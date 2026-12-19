@@ -97,8 +97,6 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkbenchToolkit } from "./toolkits/workbench/tools.ts";
 import * as WorkbenchHandlers from "./toolkits/workbench/handlers.ts";
-import { TeamToolkit } from "./toolkits/team/tools.ts";
-import * as TeamHandlers from "./toolkits/team/handlers.ts";
 import * as TeamToolPolicy from "../team/TeamToolPolicy.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
@@ -1761,7 +1759,6 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  servedToolkitRegistration(TeamToolkit, TeamHandlers.layer),
   servedToolkitRegistration(WorkbenchToolkit, WorkbenchHandlers.layer),
 );
 
@@ -1972,10 +1969,7 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (
-        (target.startsWith("t3_team_") || Object.hasOwn(WorkbenchToolkit.tools, target)) &&
-        providerSessionId === undefined
-      )
+      if (Object.hasOwn(WorkbenchToolkit.tools, target) && providerSessionId === undefined)
         return false;
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
@@ -2072,7 +2066,7 @@ export const layerTeamToolPolicy = McpServer.middleware(
           ))
         )
           return yield* new McpSchema.InvalidParams({
-            message: "This tool is unavailable to the team worker.",
+            message: "This tool is unavailable to this worker.",
           });
         return yield* effect;
       });

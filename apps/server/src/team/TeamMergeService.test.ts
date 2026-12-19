@@ -5,7 +5,6 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId, ThreadId, type TeamSnapshot } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -13,40 +12,10 @@ import * as ServerConfig from "../config.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
 import * as TeamGitSnapshot from "./TeamGitSnapshot.ts";
 import * as TeamMergeService from "./TeamMergeService.ts";
-import * as TeamStore from "./TeamStore.ts";
 import * as TeamWorkspaceCleanup from "./TeamWorkspaceCleanup.ts";
 
 const teamId = "merge-team";
-const snapshot: TeamSnapshot = {
-  teamId,
-  parentThreadId: ThreadId.make("merge-parent"),
-  projectId: ProjectId.make("project"),
-  status: "running",
-  reqVersion: 1,
-  revision: 1,
-  seq: 0,
-  ledger: {
-    reqVersion: 1,
-    goal: "Merge worker changes",
-    constraints: {},
-    contracts: {},
-    facts: {},
-    stepArtifacts: {},
-    amendments: [],
-  },
-  dag: { phases: [] },
-  nodeStates: {},
-  pendingWorkerRequests: [],
-  pendingActions: [],
-  integration: null,
-  afterTurnItemId: null,
-  anchorRunId: null,
-  createdAt: "2026-11-01T00:00:00.000Z",
-  completedAt: null,
-};
-
 const layerTest = TeamArtifacts.layer.pipe(
-  Layer.provideMerge(TeamStore.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-merge-" })),
   Layer.provideMerge(NodeServices.layer),
 );
@@ -60,9 +29,7 @@ const git = (cwd: string, ...args: ReadonlyArray<string>) =>
 
 const fixture = Effect.gen(function* () {
   const { baseDir } = yield* ServerConfig.ServerConfig;
-  const store = yield* TeamStore.TeamStore;
   const artifacts = yield* TeamArtifacts.TeamArtifacts;
-  yield* store.createRun({ snapshot, requestId: "start" });
   const repo = NodePath.join(baseDir, "repo");
   const workerA = NodePath.join(baseDir, "worker-a");
   const workerB = NodePath.join(baseDir, "worker-b");

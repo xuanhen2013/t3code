@@ -366,11 +366,11 @@ function clearStaleFileUploadMetadata(
   return changed ? { ...draft, files } : draft;
 }
 
-// A draft can move between machines without changing its draft id. Team support
-// and capability settings belong to the machine where the user armed the draft.
+// A model override belongs to the environment where it was selected.
 function moveDraftToEnvironment(draft: ComposerThreadDraftState, environmentId: EnvironmentId) {
   const next = clearStaleFileUploadMetadata(draft, environmentId);
-  return next.teamArmed ? { ...next, teamArmed: false } : next;
+  const { waveDraft: _wave, ...rest } = next;
+  return rest;
 }
 
 export const PersistedComposerFileAttachment = Schema.Struct({
@@ -409,8 +409,15 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
+const WaveDraft = Schema.Struct({
+  kind: Schema.Literals(["council", "probe"]),
+  model: Schema.optionalKey(
+    Schema.Struct({ instanceId: ProviderInstanceId, model: Schema.String }),
+  ),
+});
+export type WaveDraft = typeof WaveDraft.Type;
 const PersistedComposerThreadDraftState = Schema.Struct({
-  teamArmed: Schema.optionalKey(Schema.Boolean),
+  waveDraft: Schema.optionalKey(WaveDraft),
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
@@ -540,7 +547,7 @@ export type ComposerContextInsertionHandler = (
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
 export interface ComposerThreadDraftState {
-  teamArmed?: boolean;
+  waveDraft?: WaveDraft;
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
@@ -769,7 +776,7 @@ interface ComposerDraftStoreState {
       persistSticky?: boolean;
     },
   ) => void;
-  setTeamArmed: (target: ComposerThreadTarget, armed: boolean) => void;
+  setWaveDraft: (target: ComposerThreadTarget, armed: WaveDraft | null) => void;
   setRuntimeMode: (
     threadRef: ComposerThreadTarget,
     runtimeMode: RuntimeMode | null | undefined,
@@ -1047,7 +1054,7 @@ function composerDraftContent({
   modelSelectionByProvider: _modelSelectionByProvider,
   activeProvider: _activeProvider,
   modelSelectionExplicit: _modelSelectionExplicit,
-  teamArmed: _teamArmed,
+  waveDraft: _waveDraft,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   ...content
@@ -1152,7 +1159,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.replyTo === null &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
-    !draft.teamArmed &&
+    !draft.waveDraft &&
     draft.runtimeMode === null &&
     draft.interactionMode === null
   );
@@ -2436,7 +2443,7 @@ function normalizePersistedDraftsByThreadId(
       environmentContexts.length === 0 &&
       replyTo === null &&
       !hasModelData &&
-      !draftCandidate.teamArmed &&
+      !draftCandidate.waveDraft &&
       !runtimeMode &&
       !interactionMode
     ) {
@@ -2471,7 +2478,7 @@ function normalizePersistedDraftsByThreadId(
             ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
-      ...(draftCandidate.teamArmed ? { teamArmed: true } : {}),
+      ...(draftCandidate.waveDraft ? { waveDraft: draftCandidate.waveDraft } : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
     };
@@ -2514,7 +2521,7 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
         modelSelectionExplicit: _modelSelectionExplicit,
         ...retained
       } = draft;
-      return retained.teamArmed || retained.runtimeMode || retained.interactionMode
+      return retained.waveDraft || retained.runtimeMode || retained.interactionMode
         ? [[threadKey, retained]]
         : [];
     }),
@@ -2608,7 +2615,7 @@ export function partializeComposerDraftStoreState(
       draft.environmentContexts.length === 0 &&
       draft.replyTo === null &&
       !hasModelData &&
-      !draft.teamArmed &&
+      !draft.waveDraft &&
       draft.runtimeMode === null &&
       draft.interactionMode === null
     ) {
@@ -2678,7 +2685,7 @@ export function partializeComposerDraftStoreState(
             ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
-      ...(draft.teamArmed ? { teamArmed: true } : {}),
+      ...(draft.waveDraft ? { waveDraft: draft.waveDraft } : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
     };
@@ -2990,7 +2997,7 @@ function toHydratedThreadDraft(
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
-    ...(persistedDraft.teamArmed ? { teamArmed: true } : {}),
+    ...(persistedDraft.waveDraft ? { waveDraft: persistedDraft.waveDraft } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
   };
@@ -3782,13 +3789,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             };
           });
         },
-        setTeamArmed: (target, armed) => {
+        setWaveDraft: (target, armed) => {
           const key = resolveComposerDraftKey(get(), target);
           if (!key) return;
           set((state) => {
             const draft = state.draftsByThreadKey[key];
-            if (Boolean(draft?.teamArmed) === armed) return state;
-            const next = { ...(draft ?? createEmptyThreadDraft()), teamArmed: armed };
+            if ((draft?.waveDraft ?? null) === armed) return state;
+            const { waveDraft: _previous, ...rest } = draft ?? createEmptyThreadDraft();
+            const next = armed ? { ...rest, waveDraft: armed } : rest;
             const draftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(next)) delete draftsByThreadKey[key];
             else draftsByThreadKey[key] = next;

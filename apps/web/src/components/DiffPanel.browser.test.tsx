@@ -19,6 +19,8 @@ import {
   type ScopedThreadRef,
   type VcsListRefsResult,
   type VcsStatusResult,
+  type WorkbenchGetResult,
+  type WorkbenchStartWaveInput,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -69,11 +71,42 @@ const state = vi.hoisted(() => ({
   checkpointDiffReads: 0,
   turnItemDetailReads: 0,
   editorOpens: [] as string[],
+  workbenchAvailable: null as unknown as Atom.Atom<boolean>,
+  workbenchPermission: null as unknown as Atom.Atom<boolean>,
+  workbenchSnapshot: null as unknown as Atom.Atom<WorkbenchGetResult | null>,
+  workbenchStarts: [] as Array<{ environmentId: EnvironmentId; input: WorkbenchStartWaveInput }>,
 }));
 
-vi.mock("~/state/server", () => ({
-  serverEnvironment: { configValueAtom: () => state.config },
-}));
+vi.mock("~/state/server", async () => {
+  const Effect = await import("effect/Effect");
+  const command = (name: string) => ({
+    label: `workbench:${name}`,
+    permissionAtom: () => state.workbenchPermission,
+    run: (
+      _registry: unknown,
+      request: { environmentId: EnvironmentId; input: WorkbenchStartWaveInput },
+    ) => {
+      if (name === "start") {
+        state.workbenchStarts.push(request);
+        return Effect.succeed({ seq: 1, specRevision: 0 });
+      }
+      return Effect.die(new Error(`Unexpected workbench ${name}`));
+    },
+  });
+  return {
+    serverEnvironment: {
+      configValueAtom: () => state.config,
+      workbench: {
+        availableAtom: () => state.workbenchAvailable,
+        threadAtom: () => state.workbenchSnapshot,
+        patchSpec: command("patch"),
+        startWave: command("start"),
+        control: command("control"),
+        resolveAction: command("resolve"),
+      },
+    },
+  };
+});
 vi.mock("~/state/review", () => ({
   reviewEnvironment: {
     diffPreview: ({ input }: { input: { baseRef?: string } }) =>
@@ -145,7 +178,15 @@ vi.mock("~/state/orchestration", () => ({
     },
   },
 }));
-vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => async () => {} }));
+vi.mock("~/state/use-atom-command", () => ({
+  useAtomCommand: (command: { label?: string } | undefined) =>
+    command?.label === "workbench:start"
+      ? async (request: { environmentId: EnvironmentId; input: WorkbenchStartWaveInput }) => {
+          state.workbenchStarts.push(request);
+          return AsyncResult.success({ seq: 1, specRevision: 0 });
+        }
+      : async () => {},
+}));
 vi.mock("~/editorPreferences", () => ({
   useOpenInPreferredEditor: () => async (target: string) => {
     state.editorOpens.push(target);
@@ -265,6 +306,10 @@ function setup(failedBaseRef: string | null) {
   state.checkpointDiffReads = 0;
   state.turnItemDetailReads = 0;
   state.editorOpens = [];
+  state.workbenchAvailable = Atom.make(false);
+  state.workbenchPermission = Atom.make(false);
+  state.workbenchSnapshot = Atom.make<WorkbenchGetResult | null>(null);
+  state.workbenchStarts = [];
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
     AsyncResult.initial(),
   );
@@ -328,6 +373,44 @@ function setup(failedBaseRef: string | null) {
     },
   };
 }
+
+it("starts a Council audit from the selected Diff panel", async () => {
+  using context = setup(null);
+  state.workbenchAvailable = Atom.make(true);
+  state.workbenchPermission = Atom.make(true);
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    kind: "working-tree" as const,
+    diff: "+changed line",
+    files: [{ path: "changed.ts", previousPath: null, additions: 1, deletions: 0 }],
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
+  await using screen = await render(
+    <RegistryContext value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext>,
+  );
+  await screen.getByRole("button", { name: "Audit diff with Council" }).click();
+  await vi.waitFor(() => expect(state.workbenchStarts).toHaveLength(1));
+  expect(state.workbenchStarts[0]).toMatchObject({
+    environmentId: context.threadRef.environmentId,
+    input: {
+      threadId: context.threadRef.threadId,
+      kind: "council",
+      target: { kind: "diff" },
+      requestId: expect.any(String),
+    },
+  });
+});
 
 // The file panel reads below the thread's folder; anything else goes to the editor.
 it.each([
@@ -915,6 +998,8 @@ it("continues loading an open Git directory while a sibling directory is folded"
       Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(AsyncResult.initial()),
     );
   }
+  using patchMounts = new DisposableStack();
+  for (const path of openPaths) patchMounts.defer(context.registry.mount(state.patches.get(path)!));
   state.previews.set("main", Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
   useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
   await using screen = await render(
@@ -939,6 +1024,7 @@ it("continues loading an open Git directory while a sibling directory is folded"
       context.registry.set(state.patches.get(path)!, AsyncResult.success(loadedPatch(path)));
     }
   });
+  await vi.waitFor(() => expect(state.patchRequests.has(openPaths.at(-1)!)).toBe(true));
   await expect
     .element(screen.getByRole("button", { name: "Collapse z-open/4.ts", exact: true }))
     .toBeVisible();

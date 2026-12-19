@@ -23,7 +23,6 @@ import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
   type FileTabMode,
   type RightPanelSurface,
-  type TeamStudioTarget,
   useRightPanelStore,
 } from "../../rightPanelStore";
 import {
@@ -43,8 +42,10 @@ import {
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
-const TeamStudioPanel = lazy(() =>
-  trackRequiredChunkLoad(() => import("../team/studio/TeamStudioPanel")),
+const LivingSpecPanel = lazy(() =>
+  trackRequiredChunkLoad(() => import("../workbench/LivingSpecPanel")).then((module) => ({
+    default: module.LivingSpecPanel,
+  })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
 const DevicePanel = lazy(() =>
@@ -106,7 +107,6 @@ export function RightPanelSurfaceContent(props: {
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
-  readonly onOpenTeamStudio: (target: TeamStudioTarget) => void;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -269,19 +269,16 @@ export function RightPanelSurfaceContent(props: {
           <ThreadPullRequestsPanel threadRef={threadRef} />
         </Suspense>
       );
-    case "team":
-      return visible && props.activeSurfaceId === surface.id ? (
-        <Suspense
-          fallback={<div className="p-4 text-xs text-muted-foreground">{gt`Loading…`}</div>}
-        >
-          <TeamStudioPanel
-            key={`${threadRef.environmentId}:${surface.coordinatorThreadId}:${surface.teamId}`}
-            environmentId={threadRef.environmentId}
-            coordinatorThreadId={surface.coordinatorThreadId}
-            teamId={surface.teamId}
+    case "spec":
+      return (
+        <Suspense fallback={null}>
+          <LivingSpecPanel
+            key={scopedThreadKey(threadRef)}
+            {...threadRef}
+            onClose={() => onCloseSurface(surface)}
           />
         </Suspense>
-      ) : null;
+      );
     case "subagents":
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
     case "thread":
@@ -292,7 +289,6 @@ export function RightPanelSurfaceContent(props: {
           parentRef={threadRef}
           surface={surface}
           parentPanel={props.sideChatParentPanel}
-          onOpenTeamStudio={props.onOpenTeamStudio}
           onClose={() => onCloseSurface(surface)}
           onBackToSubagents={props.onBackToSubagents}
           onOpenInMainView={

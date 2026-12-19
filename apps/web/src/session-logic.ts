@@ -4,10 +4,7 @@ import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/mod
 import {
   type AssetResource,
   type EnvironmentId,
-  type TeamProposal,
-  type TeamRunSummary,
-  type TeamThreadAnchor,
-  type TeamThreadState,
+  type WaveSummary,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
@@ -111,32 +108,16 @@ export type TimelineAttempt = Pick<
   "id" | "runId" | "attemptOrdinal" | "rootNodeId" | "status" | "completedAt"
 >;
 
-export type TeamTimelineSummary = TeamThreadAnchor["summaryAnchors"][number] &
-  Pick<TeamRunSummary, "parentThreadId"> &
-  Partial<Pick<TeamRunSummary, "goal" | "reqVersion" | "publishOutcome" | "completedAt">>;
-
-export type TeamTimelineState = Pick<TeamThreadState, "proposals" | "archivedRuns"> & {
-  readonly anchor?: TeamThreadAnchor | null;
+type WaveEntry = {
+  readonly kind: "wave";
+  readonly id: string;
+  readonly environmentId: EnvironmentId;
+  readonly createdAt: string;
+  readonly wave: WaveSummary;
 };
 
-export type TeamTimelineEntry =
-  | {
-      readonly kind: "team-proposal";
-      readonly id: string;
-      readonly environmentId: EnvironmentId;
-      readonly createdAt: string;
-      readonly proposal: TeamProposal;
-    }
-  | {
-      readonly kind: "team-run-summary";
-      readonly id: string;
-      readonly environmentId: EnvironmentId;
-      readonly createdAt: string;
-      readonly summary: TeamTimelineSummary;
-    };
-
 export type TimelineEntry = (
-  | TeamTimelineEntry
+  | WaveEntry
   | {
       readonly id: string;
       readonly kind: "message";
@@ -198,63 +179,24 @@ export type TimelineEntry = (
   readonly historyOrdinal?: number;
 };
 
-export function interleaveTeamEntries(
+export function interleaveWaves(
   entries: readonly TimelineEntry[],
   environmentId: EnvironmentId,
-  team: TeamTimelineState | null,
+  waves: readonly WaveSummary[],
 ): readonly TimelineEntry[] {
-  if (
-    !team ||
-    (!team.proposals.length && !team.archivedRuns.length && !team.anchor?.summaryAnchors.length)
-  )
-    return entries;
-  // A snapshot contains one page of summaries. Older runs retain their original
-  // position via the index, with full details requested only for visible receipts.
-  let summaries: readonly TeamTimelineSummary[] = team.archivedRuns;
-  if (team.anchor && team.anchor.summaryAnchors.length > summaries.length) {
-    const { parentThreadId, summaryAnchors } = team.anchor;
-    const loaded = new Set(summaries.map((item) => item.teamId));
-    summaries = [
-      ...summaries,
-      ...summaryAnchors
-        .filter((item) => !loaded.has(item.teamId))
-        .map((item) => ({ ...item, parentThreadId })),
-    ];
-  }
-  const positions = new Map<string, number>();
-  for (const [index, entry] of entries.entries()) {
-    const projected =
-      entry.kind === "work"
-        ? entry.entry.projectedItem
-        : entry.kind === "event" || entry.kind === "message"
-          ? entry.projectedItem
-          : undefined;
-    positions.set(projected?.item.id ?? entry.id, index + 1);
-  }
-  const cards: TeamTimelineEntry[] = [
-    ...team.proposals.map((proposal) => ({
-      kind: "team-proposal" as const,
-      environmentId,
-      proposal,
-      id: "team-proposal:" + proposal.proposalId,
-      createdAt: proposal.createdAt,
-    })),
-    ...summaries.map((summary) => ({
-      kind: "team-run-summary" as const,
-      environmentId,
-      summary,
-      id: "team-run-summary:" + summary.teamId,
-      createdAt: summary.createdAt,
-    })),
-  ];
-  const insertions = new Map<number, TeamTimelineEntry[]>();
-  for (const card of cards.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-    const anchor = (card.kind === "team-proposal" ? card.proposal : card.summary).afterTurnItemId;
-    const index =
-      (anchor ? positions.get(anchor) : undefined) ??
-      entries.findLastIndex((item) => item.createdAt <= card.createdAt) + 1;
+  if (!waves.length) return entries;
+  const insertions = new Map<number, WaveEntry[]>();
+  for (const wave of waves.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    if (wave.kind !== "council" && wave.kind !== "probe") continue;
+    const index = entries.findLastIndex((entry) => entry.createdAt <= wave.createdAt) + 1;
     const bucket = insertions.get(index) ?? [];
-    bucket.push(card);
+    bucket.push({
+      kind: "wave",
+      id: "wave:" + wave.id,
+      wave,
+      createdAt: wave.createdAt,
+      environmentId,
+    });
     insertions.set(index, bucket);
   }
   const result: TimelineEntry[] = [...(insertions.get(0) ?? [])];

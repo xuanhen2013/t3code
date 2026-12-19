@@ -149,8 +149,6 @@ import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as WorkbenchService from "./workbench/WorkbenchService.ts";
 import * as WorkbenchStore from "./workbench/WorkbenchStore.ts";
-import * as TeamRuntime from "./team/TeamRuntime.ts";
-import * as TeamStore from "./team/TeamStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
@@ -706,7 +704,6 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provideMerge(WorkbenchStore.layer),
-  Layer.provideMerge(TeamStore.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -1037,7 +1034,6 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   McpHttpServer.layer.pipe(
-    Layer.provide(TeamRuntime.layerMcp),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
@@ -1466,20 +1462,8 @@ const layerMakeServer = Layer.unwrap(
         Effect.gen(function* () {
           const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
           const workbench = yield* WorkbenchService.WorkbenchService;
-          const team = yield* TeamRuntime.TeamRuntime;
           yield* startup.awaitCommandReady.pipe(
-            Effect.andThen(
-              Effect.all(
-                [
-                  team.recover.pipe(Effect.ignoreCause({ log: true })),
-                  workbench.recover.pipe(Effect.ignoreCause({ log: true })),
-                ],
-                {
-                  concurrency: "unbounded",
-                  discard: true,
-                },
-              ),
-            ),
+            Effect.andThen(workbench.recover.pipe(Effect.ignoreCause({ log: true }))),
             Effect.forkScoped,
           );
         }),
@@ -1497,7 +1481,7 @@ const layerMakeServer = Layer.unwrap(
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(
-        Layer.merge(TeamRuntime.layer, WorkbenchService.layer).pipe(
+        WorkbenchService.layer.pipe(
           Layer.provide(RuntimeLayer.layerEventSink),
           Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
         ),

@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { SettingsPageContainer } from "../components/settings/settingsLayout";
-import { TeamCapabilitiesSettingsPanel } from "../components/settings/TeamCapabilitiesSettingsPanel";
+import { OrchestrationSettingsPanel } from "../components/settings/OrchestrationSettingsPanel";
 
 function SettingsCapabilitiesRoute() {
   const { environment, scope } = useSettingsScope();
@@ -14,23 +14,22 @@ function SettingsCapabilitiesRoute() {
   if (
     !environment ||
     environment.connection.phase !== "connected" ||
-    environment.serverConfig?.teamProtocolVersion === undefined ||
+    environment.serverConfig?.workbenchProtocolVersion !== 1 ||
     ((scope.kind === "project" || scope.kind === "checkout") && !projects.length)
   ) {
     return (
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground">
-          {gt`Connect to an environment that supports team runs to edit capabilities.`}
+          {gt`Connect to an environment that supports Living Spec.`}
         </p>
       </SettingsPageContainer>
     );
   }
   return (
-    <TeamCapabilitiesSettingsPanel
+    <OrchestrationSettingsPanel
       key={JSON.stringify([environment.environmentId, ...projects.map((project) => project.id)])}
       environmentId={environment.environmentId}
       projectIds={projects.map((member) => member.id)}
-      workspaceRoot={projects[0]?.workspaceRoot ?? null}
     />
   );
 }

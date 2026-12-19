@@ -1,6 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Git uses POSIX globs on every platform. Effect Path has no matchesGlob.
 import * as NodePath from "node:path";
-import type { CapabilityProfile } from "@t3tools/contracts";
+import type { WorkerProfile } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -120,7 +120,7 @@ export const snapshotWorker = Effect.fn("TeamGitSnapshot.snapshotWorker")(functi
   readonly teamId: string;
   readonly nodeId: string;
   readonly attempt: number;
-  readonly writePolicy: CapabilityProfile["writePolicy"];
+  readonly writePolicy: WorkerProfile["writePolicy"];
   readonly allowedPaths: readonly string[];
   readonly allowedPathsOverride?: readonly string[] | undefined;
 }) {

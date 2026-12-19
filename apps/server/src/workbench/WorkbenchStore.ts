@@ -123,7 +123,7 @@ export function canonicalDigest(value: unknown): string {
     ),
   );
 }
-export function waveSummary({ input, ...wave }: Wave): WaveSummary {
+function waveSummary({ input, ...wave }: Wave): WaveSummary {
   return { ...wave, target: input.target, artifactIds: input.artifactIds };
 }
 const attemptSummary = ({ input: _input, ...attempt }: Attempt): AttemptSummary => attempt;
@@ -247,7 +247,7 @@ const load = Effect.fn("WorkbenchStore.load")(function* (
     ...(record && wave ? { wave, context: decodeContext(record.context) } : {}),
     attempts: rows.map((row) => decodeAttempt(row.data)),
     ...(yield* pending(sql, threadId)),
-    base: prior ? decodeBlock(prior.block) : null,
+    base: prior && prior.block !== "null" ? decodeBlock(prior.block) : null,
     opinions,
   };
   return { state, seq: stored?.seq ?? 0 };
@@ -264,9 +264,22 @@ const commit = Effect.fn("WorkbenchStore.commit")(function* (
   const spec = edit?.spec ?? state.spec;
   const threadId = spec.ownerThreadId;
   yield* sql`INSERT INTO specs VALUES (${threadId},${spec.id},${spec.projectId},${spec.title},${spec.specRevision},${seq},${at})
- ON CONFLICT(thread_id) DO UPDATE SET revision=excluded.revision,seq=excluded.seq,updated_at=excluded.updated_at`;
-  for (const { block, change: audit } of change.edits ?? []) {
+ ON CONFLICT(thread_id) DO UPDATE SET title=excluded.title,revision=excluded.revision,seq=excluded.seq,updated_at=excluded.updated_at`;
+  for (const { block, removed, change: audit } of change.edits ?? []) {
+    if (removed && audit) {
+      yield* sql`DELETE FROM spec_blocks WHERE thread_id=${threadId} AND block_id=${removed.blockId}`;
+      yield* sql`INSERT INTO spec_changes VALUES(${threadId},${removed.blockId},${removed.blockVersion + 1},${yield* encodeJson(audit)},'null')`;
+    }
     if (!block || !audit) continue;
+    if (block.blockVersion === 1) {
+      const [retired] =
+        yield* sql`SELECT 1 FROM spec_changes WHERE thread_id=${threadId} AND block_id=${block.blockId} LIMIT 1`;
+      if (retired)
+        return yield* new WorkbenchRpcError({
+          code: "revision_conflict",
+          message: "This block ID was retired.",
+        });
+    }
     const data = yield* encodeJson(block);
     yield* sql`INSERT INTO spec_blocks VALUES(${threadId},${block.blockId},${block.blockVersion},${data}) ON CONFLICT(thread_id,block_id) DO UPDATE SET version=excluded.version,data=excluded.data`;
     yield* sql`INSERT INTO spec_changes VALUES(${threadId},${block.blockId},${block.blockVersion},${yield* encodeJson(audit)},${data})`;

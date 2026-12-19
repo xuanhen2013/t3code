@@ -46,8 +46,7 @@ const decodeOpinion = Schema.decodeUnknownEffect(Opinion);
 export const refused = (message: string) => new WorkbenchRpcError({ code: "forbidden", message });
 export const invalid = (message: string) =>
   new WorkbenchRpcError({ code: "invalid_request", message });
-export const unavailable = (message: string) =>
-  new WorkbenchRpcError({ code: "unavailable", message });
+const unavailable = (message: string) => new WorkbenchRpcError({ code: "unavailable", message });
 
 export function intersectLimits(
   parent: DispatchModes,

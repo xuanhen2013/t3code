@@ -163,9 +163,6 @@ export async function reopenClosedView(
     case "linked-thread":
       panels.openLinkedThread(ref, surface);
       break;
-    case "team":
-      panels.openTeamStudio(ref, surface);
-      break;
     case "workflow-run":
       return false;
     default:

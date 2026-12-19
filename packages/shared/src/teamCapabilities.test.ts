@@ -1,5 +1,5 @@
 import {
-  CapabilityProfile,
+  WorkerProfile,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderInstanceId,
@@ -9,18 +9,12 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { clearProjectSettingsOverrides, resolveProjectSettings } from "./projectSettings.ts";
-import { applyServerSettingsPatch } from "./serverSettings.ts";
-import {
-  resolveEffectiveCapabilityProfiles,
-  STOCK_CAPABILITY_PROFILES,
-} from "./teamCapabilities.ts";
+import { resolveEffectiveCapabilityProfiles } from "./teamCapabilities.ts";
 
-const decodeProfile = Schema.decodeUnknownSync(CapabilityProfile);
+const decodeProfile = Schema.decodeUnknownSync(WorkerProfile);
 const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
 const projectId = ProjectId.make("project-a");
-const otherProjectId = ProjectId.make("project-b");
 
 const selection = (instanceId: string, model: string) => ({
   instanceId: ProviderInstanceId.make(instanceId),
@@ -65,114 +59,13 @@ function provider(
 const codex = provider("codex", "codex", [codexModel.model]);
 const claude = provider("claudeAgent", "claudeAgent", [claudeModel.model]);
 
-describe("capability profile settings", () => {
-  it("replaces a profile as a unit and retains unrelated IDs", () => {
-    const first = profile({
-      label: "Initial",
-      primary: codexModel,
-      instructions: "Old private instructions",
-      tools: { browser: true, device: true, delegate: false },
-    });
-    const replacement = profile({ label: "Replacement", primary: claudeModel });
-    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      capabilityProfiles: { coder: first, custom: profile({ label: "Keep" }) },
-    });
-    const updated = applyServerSettingsPatch(settings, {
-      capabilityProfiles: { coder: replacement },
-    });
-    expect(updated.capabilityProfiles.coder).toEqual(replacement);
-    expect(updated.capabilityProfiles.coder).not.toHaveProperty("instructions");
-    expect(updated.capabilityProfiles.coder?.tools).toEqual({
-      browser: false,
-      device: false,
-      delegate: false,
-    });
-    expect(updated.capabilityProfiles.custom?.label).toBe("Keep");
-
-    const reset = applyServerSettingsPatch(updated, { capabilityProfiles: { coder: null } });
-    expect(reset.capabilityProfiles).not.toHaveProperty("coder");
-    expect(reset.capabilityProfiles.custom?.label).toBe("Keep");
-    expect(
-      resolveEffectiveCapabilityProfiles({
-        settings: reset,
-        projectId: null,
-        providers: [codex],
-        threadModelSelection: codexModel,
-      }).coder?.profile,
-    ).toEqual(STOCK_CAPABILITY_PROFILES.coder);
-  });
-
-  it("merges sparse project IDs and resets one to inherit without losing another", () => {
-    const environment = profile({ label: "Environment", instructions: "environment only" });
-    const project = profile({ label: "Project", instructions: "project only" });
-    const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      capabilityProfiles: { coder: environment, tester: profile({ label: "Environment tester" }) },
-      projectSettingsOverrides: {
-        [projectId]: {
-          capabilityProfiles: { coder: project, tester: profile({ label: "Project tester" }) },
-        },
-      },
-    });
-    const effective = resolveProjectSettings(initial, projectId).settings.capabilityProfiles;
-    expect(effective.coder).toEqual(project);
-    expect(effective.coder?.instructions).toBe("project only");
-    expect(
-      resolveProjectSettings(initial, otherProjectId).settings.capabilityProfiles.coder,
-    ).toEqual(environment);
-    const olderClientUpdate = applyServerSettingsPatch(initial, {
-      projectSettingsOverrides: { [projectId]: { defaultAutoPull: true } },
-    });
-    expect(
-      resolveProjectSettings(olderClientUpdate, projectId).settings.capabilityProfiles.coder,
-    ).toEqual(project);
-    expect(
-      resolveProjectSettings(olderClientUpdate, projectId).settings.capabilityProfiles.tester
-        ?.label,
-    ).toBe("Project tester");
-
-    const cleared = applyServerSettingsPatch(olderClientUpdate, {
-      projectSettingsOverrides: {
-        [projectId]: clearProjectSettingsOverrides(olderClientUpdate, projectId, [
-          "capabilityProfiles",
-        ]),
-      },
-    });
-    expect(cleared.projectSettingsOverrides[projectId]).toEqual({ defaultAutoPull: true });
-    expect(resolveProjectSettings(cleared, projectId).settings.capabilityProfiles).toEqual({
-      coder: environment,
-      tester: initial.capabilityProfiles.tester,
-    });
-
-    const replaced = applyServerSettingsPatch(initial, {
-      projectSettingsOverrides: {
-        [projectId]: { capabilityProfiles: { coder: profile({ label: "Project replacement" }) } },
-      },
-    });
-    const replacedProfile = resolveProjectSettings(replaced, projectId).settings.capabilityProfiles
-      .coder;
-    expect(replacedProfile?.label).toBe("Project replacement");
-    expect(replacedProfile).not.toHaveProperty("instructions");
-
-    const reset = applyServerSettingsPatch(replaced, {
-      capabilityProfiles: { research: profile({ label: "Added later" }) },
-      projectSettingsOverrides: { [projectId]: { capabilityProfiles: { coder: null } } },
-    });
-    const inherited = resolveProjectSettings(reset, projectId).settings.capabilityProfiles;
-    expect(inherited.coder).toEqual(environment);
-    expect(inherited.tester?.label).toBe("Project tester");
-    expect(inherited.research?.label).toBe("Added later");
-  });
-});
-
 describe("effective capability resolution", () => {
   it("does not select ready models for a disabled profile", () => {
-    const settings = decodeSettings({
-      capabilityProfiles: {
+    const resolved = resolveEffectiveCapabilityProfiles({
+      profiles: {
         custom: profile({ enabled: false, primary: codexModel, fallbacks: [claudeModel] }),
       },
-    });
-    const resolved = resolveEffectiveCapabilityProfiles({
-      settings,
+      settings: DEFAULT_SERVER_SETTINGS,
       projectId: null,
       providers: [codex, claude],
       threadModelSelection: codexModel,
@@ -180,64 +73,44 @@ describe("effective capability resolution", () => {
     expect(resolved.custom?.resolvedModel).toBeNull();
     expect(resolved.custom?.health).toBe("no_runnable_model");
     expect(resolved.custom?.fallbacks).toEqual([]);
-    expect(resolved.coder?.resolvedModel).toEqual(codexModel);
   });
 
-  it("works without configuration and prefers a distinct ready reviewer", () => {
-    expect(new Set(Object.keys(STOCK_CAPABILITY_PROFILES))).toEqual(
-      new Set(["research", "architect", "coder", "tester", "reviewer"]),
-    );
-    const resolved = resolveEffectiveCapabilityProfiles({
-      settings: DEFAULT_SERVER_SETTINGS,
-      projectId: null,
-      providers: [codex, claude],
-      threadModelSelection: codexModel,
-    });
-    expect(resolved.coder?.resolvedModel).toEqual(codexModel);
-    expect(resolved.coder?.health).toBe("ready");
-    expect(resolved.reviewer?.health).toBe("ready");
-    expect(resolved.reviewer?.resolvedModel?.instanceId).not.toBe(
-      resolved.coder?.resolvedModel?.instanceId,
-    );
-
-    const one = resolveEffectiveCapabilityProfiles({
-      settings: DEFAULT_SERVER_SETTINGS,
-      projectId: null,
-      providers: [codex],
-      threadModelSelection: codexModel,
-    });
-    expect(one.reviewer?.resolvedModel).toEqual(codexModel);
-
-    const none = resolveEffectiveCapabilityProfiles({
-      settings: DEFAULT_SERVER_SETTINGS,
-      projectId: null,
-      providers: [],
-      threadModelSelection: null,
-    });
-    expect(none.coder?.resolvedModel).toBeNull();
-    expect(none.coder?.health).toBe("no_runnable_model");
-
-    const explicit = resolveEffectiveCapabilityProfiles({
-      settings: decodeSettings({
-        capabilityProfiles: { reviewer: profile({ primary: codexModel }) },
-      }),
-      projectId: null,
-      providers: [codex, claude],
-      threadModelSelection: codexModel,
-    });
-    expect(explicit.reviewer?.resolvedModel).toEqual(codexModel);
+  it("only resolves supplied profiles and uses the thread model when no primary is specified", () => {
+    const resolve = (
+      profiles: Record<string, ReturnType<typeof profile>>,
+      providers: ServerProvider[],
+    ) =>
+      resolveEffectiveCapabilityProfiles({
+        profiles,
+        settings: DEFAULT_SERVER_SETTINGS,
+        projectId: null,
+        providers,
+        threadModelSelection: codexModel,
+      });
+    expect(resolve({}, [codex, claude])).toEqual({});
+    const supplied = resolve({ reviewer: profile() }, [codex, claude]);
+    expect(Object.keys(supplied)).toEqual(["reviewer"]);
+    expect(supplied.reviewer?.resolvedModel).toEqual(codexModel);
+    expect(supplied.reviewer?.health).toBe("ready");
+    const none = resolve({ reviewer: profile() }, []);
+    expect(none.reviewer?.resolvedModel).toBeNull();
+    expect(none.reviewer?.health).toBe("no_runnable_model");
+    expect(
+      resolve({ reviewer: profile({ primary: claudeModel }) }, [codex, claude]).reviewer
+        ?.resolvedModel,
+    ).toEqual(claudeModel);
   });
 
   it("honors a project disabling an otherwise ready provider", () => {
     const settings = decodeSettings({
       providerInstances: { codex: { driver: "codex" }, claudeAgent: { driver: "claudeAgent" } },
-      capabilityProfiles: { custom: profile({ primary: codexModel, fallbacks: [claudeModel] }) },
       projectSettingsOverrides: {
         [projectId]: { providerInstances: { codex: { enabled: false } } },
       },
     });
     const resolve = (selectedProjectId: ProjectId | null) =>
       resolveEffectiveCapabilityProfiles({
+        profiles: { custom: profile({ primary: codexModel, fallbacks: [claudeModel] }) },
         settings,
         projectId: selectedProjectId,
         providers: [codex, claude],
@@ -278,11 +151,11 @@ describe("effective capability resolution", () => {
         [error.instanceId]: { driver: "codex" },
         [ready.instanceId]: { driver: "codex" },
       },
-      capabilityProfiles: {
-        custom: profile({ primary: disabled, fallbacks: [signedOut, missing, error, ready] }),
-      },
     });
     const resolved = resolveEffectiveCapabilityProfiles({
+      profiles: {
+        custom: profile({ primary: disabled, fallbacks: [signedOut, missing, error, ready] }),
+      },
       settings,
       projectId: null,
       providers,
@@ -301,11 +174,9 @@ describe("effective capability resolution", () => {
 
   it("reports no runnable model instead of silently selecting an unconfigured fallback", () => {
     const missing = selection("codex", "removed-model");
-    const settings = decodeSettings({
-      capabilityProfiles: { custom: profile({ primary: missing }) },
-    });
     const resolved = resolveEffectiveCapabilityProfiles({
-      settings,
+      profiles: { custom: profile({ primary: missing }) },
+      settings: DEFAULT_SERVER_SETTINGS,
       projectId: null,
       providers: [codex],
       threadModelSelection: codexModel,
@@ -318,16 +189,15 @@ describe("effective capability resolution", () => {
   it("forces restricted Git workers into isolation and reports enforcement by workspace", () => {
     const restricted = profile({ primary: codexModel, writePolicy: "reject-changes" });
     const paths = profile({ primary: codexModel, allowedPaths: ["src/**"] });
-    const settings = decodeSettings({
-      capabilityProfiles: {
-        readonly: restricted,
-        scoped: paths,
-        unrestricted: profile({ primary: codexModel }),
-      },
-    });
+    const profiles = {
+      readonly: restricted,
+      scoped: paths,
+      unrestricted: profile({ primary: codexModel }),
+    };
     const resolve = (isGitRepo: boolean) =>
       resolveEffectiveCapabilityProfiles({
-        settings,
+        profiles,
+        settings: DEFAULT_SERVER_SETTINGS,
         projectId: null,
         providers: [codex],
         threadModelSelection: codexModel,
@@ -348,11 +218,7 @@ describe("effective capability resolution", () => {
 
   it("reports runtime enforcement for the selected driver and advertised mode", () => {
     const model = selection("candidate", "candidate-model");
-    const settings = decodeSettings({
-      capabilityProfiles: {
-        custom: profile({ primary: model, runtimeMode: "approval-required" }),
-      },
-    });
+    const profiles = { custom: profile({ primary: model, runtimeMode: "approval-required" }) };
     const cases = [
       { driver: "codex", modes: undefined, enforcement: "provider_enforced" },
       { driver: "future", modes: undefined, enforcement: "advisory_prompt" },
@@ -368,7 +234,8 @@ describe("effective capability resolution", () => {
         modes === undefined ? {} : { supportedRuntimeModes: modes },
       );
       const resolved = resolveEffectiveCapabilityProfiles({
-        settings,
+        profiles,
+        settings: DEFAULT_SERVER_SETTINGS,
         projectId: null,
         providers: [candidate],
         threadModelSelection: model,

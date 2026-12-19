@@ -4,75 +4,64 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId, ThreadId, type TeamNodeState, type TeamSnapshot } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
 import * as TeamGateRunner from "./TeamGateRunner.ts";
-import * as TeamStore from "./TeamStore.ts";
 
 const teamId = "gate-team";
-const threadId = ThreadId.make("gate-parent");
-const node: TeamNodeState = {
-  status: "failed",
-  childThreadId: null,
-  resolvedModel: null,
-  basedOnReqVersion: 1,
-  stale: false,
-  attempt: 1,
-  reworkCount: 0,
-  startedAt: null,
-  completedAt: null,
-};
-const snapshot: TeamSnapshot = {
-  teamId,
-  parentThreadId: threadId,
-  projectId: ProjectId.make("project"),
-  status: "running",
-  reqVersion: 1,
-  revision: 1,
-  seq: 0,
-  ledger: {
-    reqVersion: 1,
-    goal: "Run gates",
-    constraints: {},
-    contracts: {},
-    facts: {},
-    stepArtifacts: {},
-    amendments: [],
-  },
-  dag: { phases: [] },
-  nodeStates: { worker: node },
-  pendingWorkerRequests: [],
-  pendingActions: [],
-  integration: null,
-  afterTurnItemId: null,
-  anchorRunId: null,
-  createdAt: "2026-11-01T00:00:00.000Z",
-  completedAt: null,
-};
-
 const baseLayer = ServerConfig.layerTest(process.cwd(), { prefix: "t3-team-gate-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
-const layerTest = TeamArtifacts.layer.pipe(
-  Layer.provideMerge(TeamStore.layer),
-  Layer.provideMerge(baseLayer),
-);
-const withStore = <A, E, R>(program: Effect.Effect<A, E, R | TeamStore.TeamStore>) =>
-  program.pipe(Effect.provide(TeamStore.layer), Effect.scoped);
-
-const createRun = Effect.gen(function* () {
-  const store = yield* TeamStore.TeamStore;
-  yield* store.createRun({ snapshot, requestId: "start" });
-});
-
+const layerTest = TeamArtifacts.layer.pipe(Layer.provideMerge(baseLayer));
 describe("TeamGateRunner", () => {
+  it("accepts only a plain argv gate script and rejects shell expressions", () => {
+    assert.deepEqual(TeamGateRunner.parseGateScript("  pnpm  run test -- --quiet  "), {
+      executable: "pnpm",
+      args: ["run", "test", "--", "--quiet"],
+      cwd: "integration",
+    });
+    for (const script of [
+      undefined,
+      "",
+      "   ",
+      "echo ok && touch marker",
+      "echo x | cat",
+      "echo $(whoami)",
+      "echo 'quoted'",
+      "echo x; touch marker",
+      "echo x\nnext",
+    ]) {
+      assert.isUndefined(TeamGateRunner.parseGateScript(script));
+    }
+  });
+
+  it("scopes an initial gate approval to the thread, checkout, revisions, node and exact command", () => {
+    const input = {
+      threadId: "thread:parent",
+      parentPath: "/repo",
+      baseHeads: ["base-a", "base-b"],
+      nodeId: "test",
+      command: { executable: "pnpm", args: ["test"], cwd: "integration" as const },
+    };
+    const digest = TeamGateRunner.initialGateDigest(input);
+    assert.equal(TeamGateRunner.initialGateDigest({ ...input }), digest);
+    const altered = [
+      { ...input, threadId: "thread:other" },
+      { ...input, parentPath: "/other" },
+      { ...input, baseHeads: ["base-a", "new-base"] },
+      { ...input, nodeId: "other" },
+      { ...input, command: { ...input.command, executable: "npm" } },
+      { ...input, command: { ...input.command, args: ["test", "--watch"] } },
+      { ...input, command: { ...input.command, cwd: "parent" as const } },
+    ];
+    for (const change of altered) assert.notEqual(TeamGateRunner.initialGateDigest(change), digest);
+  });
+
   it.live("appends output to a readable artifact while the command is still running", () =>
     Effect.gen(function* () {
-      yield* createRun;
       const { baseDir } = yield* ServerConfig.ServerConfig;
       const artifacts = yield* TeamArtifacts.TeamArtifacts;
       const cwd = NodePath.join(baseDir, "integration");
@@ -133,7 +122,6 @@ describe("TeamGateRunner", () => {
 
   it.live("requires a matching command digest and records real failing exit codes", () =>
     Effect.gen(function* () {
-      yield* createRun;
       const { baseDir } = yield* ServerConfig.ServerConfig;
       const artifacts = yield* TeamArtifacts.TeamArtifacts;
       const cwd = NodePath.join(baseDir, "integration");
@@ -181,37 +169,10 @@ describe("TeamGateRunner", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("enforces the rework cap using the count restored from the store", () =>
-    Effect.gen(function* () {
-      assert.isTrue(TeamGateRunner.canRework(0, 2));
-      assert.isTrue(TeamGateRunner.canRework(1, 2));
-      assert.isFalse(TeamGateRunner.canRework(2, 2));
-      assert.isFalse(TeamGateRunner.canRework(0, 0));
-      yield* withStore(
-        Effect.gen(function* () {
-          const store = yield* TeamStore.TeamStore;
-          yield* store.createRun({ snapshot, requestId: "start" });
-          yield* store.commit({
-            threadId,
-            teamId,
-            expectedRevision: 1,
-            requestId: "second-rework",
-            changes: { nodeStates: { worker: { ...node, attempt: 3, reworkCount: 2 } } },
-          });
-        }),
-      );
-      yield* withStore(
-        Effect.gen(function* () {
-          const store = yield* TeamStore.TeamStore;
-          const restored = yield* store.readRunDetail({ threadId, teamId });
-          assert.isNotNull(restored);
-          const restoredNode = restored?.nodeStates["worker"];
-          assert.isDefined(restoredNode);
-          assert.equal(restoredNode?.reworkCount, 2);
-          assert.isFalse(TeamGateRunner.canRework(restoredNode!.reworkCount, 2));
-          assert.isTrue(TeamGateRunner.canRework(restoredNode!.reworkCount, 3));
-        }),
-      );
-    }).pipe(Effect.provide(baseLayer)),
-  );
+  it("enforces the rework cap", () => {
+    assert.isTrue(TeamGateRunner.canRework(0, 2));
+    assert.isTrue(TeamGateRunner.canRework(1, 2));
+    assert.isFalse(TeamGateRunner.canRework(2, 2));
+    assert.isFalse(TeamGateRunner.canRework(0, 0));
+  });
 });

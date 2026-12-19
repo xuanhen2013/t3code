@@ -17,12 +17,9 @@ import {
   ScheduledTaskId,
   ThreadId,
   type OrchestrationV2Subagent,
-  type ServerConfig,
   DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_SERVER_SETTINGS,
 } from "@t3tools/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import {
   createRef,
   Profiler,
@@ -39,7 +36,6 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
-import { serverEnvironment } from "../../state/server";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
@@ -63,7 +59,6 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { teamSummary } from "../team/teamTestFixtures";
 
 const environmentQuery = vi.hoisted(() => ({
   error: "Pull request not found" as string | null,
@@ -1538,7 +1533,7 @@ describe("MessagesTimeline citations", () => {
       .not.toBeInTheDocument();
   });
 
-  it("restores the remembered row after a delayed team card is inserted above it", async () => {
+  it("restores the remembered row after a delayed message is inserted above it", async () => {
     setup();
     const props = baseProps();
     const entries = Array.from({ length: 24 }, (_, index) =>
@@ -1551,60 +1546,17 @@ describe("MessagesTimeline citations", () => {
       { rowId: rememberedRowId, offsetWithinRow, scrollOffset: 0, atEnd: false },
       false,
     );
-    const config: ServerConfig = {
-      teamProtocolVersion: 1,
-      environment: {
-        environmentId: ENVIRONMENT_ID,
-        label: "Test environment",
-        platform: { os: "linux", arch: "x64" },
-        serverVersion: "1.0.0",
-        capabilities: { repositoryIdentity: false },
-      },
-      auth: {
-        policy: "remote-reachable",
-        bootstrapMethods: ["one-time-token"],
-        sessionMethods: ["bearer-access-token"],
-        sessionCookieName: "t3_session",
-      },
-      cwd: "/workspace",
-      keybindingsConfigPath: "/workspace/keybindings.json",
-      keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
-      issues: [],
-      providers: [],
-      availableEditors: [],
-      observability: {
-        logsDirectoryPath: "/workspace/logs",
-        localTracingEnabled: false,
-        otlpTracesEnabled: false,
-        otlpMetricsEnabled: false,
-        otlpLogsEnabled: false,
-      },
-      settings: DEFAULT_SERVER_SETTINGS,
-    };
-    const registry = AtomRegistry.make();
-    using _registry = { [Symbol.dispose]: () => registry.dispose() };
-    using _config = vi
-      .spyOn(serverEnvironment, "configValueAtom")
-      .mockReturnValue(Atom.make<ServerConfig | null>(config));
-    const card: Entry = {
-      id: "team-run-summary:delayed-team",
-      kind: "team-run-summary",
-      environmentId: ENVIRONMENT_ID,
-      createdAt: CREATED_AT,
-      summary: teamSummary({ teamId: "delayed-team" }),
-    };
+    const card = message("Delayed message", {}, "delayed-message");
     const withCard = [...entries.slice(0, 10), card, ...entries.slice(10)];
     const timeline = (timelineEntries: Entry[], deferPositionRestore: boolean) => (
-      <RegistryContext value={registry}>
-        <div style={{ height: 480, width: 720 }}>
-          <MessagesTimeline
-            {...props}
-            timelineEntries={timelineEntries}
-            liveFollowEnabled={false}
-            deferPositionRestore={deferPositionRestore}
-          />
-        </div>
-      </RegistryContext>
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...props}
+          timelineEntries={timelineEntries}
+          liveFollowEnabled={false}
+          deferPositionRestore={deferPositionRestore}
+        />
+      </div>
     );
     await using screen = await renderElement(timeline(entries, true));
     const { viewport, previousIndex } = await vi.waitFor(() => {
@@ -1635,9 +1587,9 @@ describe("MessagesTimeline citations", () => {
         ),
       ).toBeLessThanOrEqual(2);
       const cardRow = screen.container.querySelector(
-        '[data-timeline-row-id="team-run-summary:delayed-team"]',
+        '[data-timeline-row-id="entry-delayed-message"]',
       );
-      expect(cardRow?.textContent).toContain("Team completed");
+      expect(cardRow?.textContent).toContain("Delayed message");
     });
   });
 
