@@ -1,209 +1,232 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isTeamTerminal } from "@t3tools/client-runtime/team";
+import { isTeamTerminal, resolveEffectiveCapabilityProfiles } from "@t3tools/client-runtime/team";
 import type { EnvironmentId, TeamRunHistory, TeamSnapshot } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react";
-import { UsersIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import {
+  ChartNoAxesGanttIcon,
+  Clock3Icon,
+  LayoutGridIcon,
+  NetworkIcon,
+  UsersIcon,
+} from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
-
-import { useClientSettings } from "../../../hooks/useSettings";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import type { TeamStudioTarget } from "../../../rightPanelStore";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { formatShortTimestamp } from "../../../timestampFormat";
 import { RenderErrorBoundary } from "../../RenderErrorBoundary";
 import { Badge } from "../../ui/badge";
-import { InlineButton } from "../../ui/button";
-import { PublishOutcome, statusLabels, TeamRunDetails } from "../TeamRunInspectorPanel";
-import { useOpenTeamWorker, useTeamThread } from "../useTeamLifecycle";
+import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
+import { TeamRunMenu } from "../TeamRunMenu";
+import { Elapsed, PublishOutcome, RunStatus, studioScrollId } from "../teamPresentation";
+import { useTeamControls, useTeamThread } from "../useTeamLifecycle";
+import { useTeamSnapshot } from "../useTeamSnapshot";
+import { TeamLedgerBus } from "./TeamLedgerBus";
+import { TeamNodeInspectorDrawer } from "./TeamNodeInspectorDrawer";
+import { TeamStageView } from "./TeamStageView";
+import { TeamTimelineView } from "./TeamTimelineView";
+import TeamTriageBanner from "./TeamTriageBanner";
+import { ledgerEntries, useStudioState, type Studio } from "./teamStudio";
 
-const TeamDagPreview = lazy(() => import("./TeamDagPreview"));
+const TeamGraphView = lazy(() => import("./TeamGraphView"));
+type Target = TeamStudioTarget & { environmentId: EnvironmentId };
 
-const runStatus = {
-  planning: msg("Planning"),
-  running: msg("Running"),
-  merging: msg("Merging"),
-  verifying: msg("Verifying"),
-  paused: msg("Paused"),
-  paused_conflict: msg("Merge conflict"),
-  paused_dirty_parent: msg("Parent checkout has changes"),
-  paused_approval: msg("Waiting for approval"),
-  completed: msg("Team completed"),
-  cancelled: msg("Team cancelled"),
-  failed: msg("Team failed"),
-};
+export default function TeamStudioPanel(props: Target) {
+  return (
+    <RunPanel
+      key={JSON.stringify([props.environmentId, props.coordinatorThreadId, props.teamId])}
+      {...props}
+    />
+  );
+}
 
-export default function TeamStudioPanel({
-  environmentId,
-  coordinatorThreadId: threadId,
-  teamId,
-}: TeamStudioTarget & { environmentId: EnvironmentId }) {
+function RunPanel({ environmentId, coordinatorThreadId: threadId, teamId }: Target) {
+  const gt = useGT();
   const ref = scopeThreadRef(environmentId, threadId);
   const { state } = useTeamThread(ref);
   const live = state?.activeRun?.teamId === teamId ? state.activeRun : null;
   const archived = state?.archivedRuns.find((item) => item.teamId === teamId);
-  const archivedRevision = archived?.revision;
-  const revision = live?.revision ?? archivedRevision;
+  const revision = live?.revision ?? archived?.revision;
   const canRead = useAtomValue(serverEnvironment.team.history.permissionAtom(environmentId));
-  const get = useStableCallback(
-    useAtomCommand(serverEnvironment.team.get, { reportFailure: false }),
-  );
+  const snapshot = useTeamSnapshot(environmentId, threadId, teamId, !live, archived?.revision);
+  const [lastLive, remember] = useState(live);
+  if (live && live !== lastLive) remember(live);
   const history = useStableCallback(
     useAtomCommand(serverEnvironment.team.history, { reportFailure: false }),
   );
-  const [snapshot, setSnapshot] = useState<TeamSnapshot | null>();
   const [loaded, setLoaded] = useState<{
     revision: number | undefined;
     records: TeamRunHistory | null;
   }>();
-  const [showGraph, setShowGraph] = useState(false);
-  const records = loaded?.records;
-  const onOpenWorker = useOpenTeamWorker(ref);
-  const needsSnapshot = !live;
-  const gt = useGT();
-  const m = useMessages();
-  const timestampFormat = useClientSettings((s) => s.timestampFormat);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a terminal run leaves the live projection, so reload that exact run on handoff
-  useEffect(() => {
-    if (!canRead || !needsSnapshot) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void get({ environmentId, input: { threadId, teamId } }, { signal }).then((result) => {
-      if (signal.aborted) return;
-      const run = result._tag === "Success" ? result.value.activeRun : null;
-      setSnapshot(
-        run?.teamId === teamId &&
-          run.parentThreadId === threadId &&
-          (archivedRevision === undefined || run.revision >= archivedRevision)
-          ? run
-          : null,
-      );
-    });
-    return () => controller.abort();
-  }, [canRead, needsSnapshot, environmentId, threadId, teamId, get, archivedRevision]);
-
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh immutable history on revisions, never on streamed gate output
   useEffect(() => {
     if (!canRead) return;
     const controller = new AbortController();
     const { signal } = controller;
     void history({ environmentId, input: { threadId, teamId } }, { signal }).then((result) => {
-      if (!signal.aborted)
-        setLoaded({ revision, records: result._tag === "Success" ? result.value : null });
+      if (signal.aborted) return;
+      const records = result._tag === "Success" ? result.value : null;
+      setLoaded({
+        revision,
+        records: records?.parentThreadId === threadId && records.teamId === teamId ? records : null,
+      });
     });
     return () => controller.abort();
   }, [canRead, environmentId, threadId, teamId, history, revision]);
-
-  const run = live ?? snapshot;
+  const terminal =
+    archived && lastLive
+      ? { ...lastLive, ...archived, pendingActions: [], pendingWorkerRequests: [] }
+      : null;
+  const run =
+    live ?? (snapshot && snapshot.revision >= (revision ?? 0) ? snapshot : (terminal ?? lastLive));
   if (!canRead || !run)
     return (
       <div className="p-4 text-xs text-muted-foreground">
-        {canRead && run === undefined ? gt`Loading…` : gt`Team details unavailable`}
+        {canRead && snapshot === undefined ? gt`Loading…` : gt`Team details unavailable`}
       </div>
     );
+  return (
+    <StudioBody
+      environmentId={environmentId}
+      run={run}
+      readOnly={isTeamTerminal(run.status) || (!live && !!lastLive)}
+      records={loaded?.records}
+      busy={!loaded || revision !== loaded.revision}
+      snapshotFailed={!!lastLive && !live && snapshot === null}
+    />
+  );
+}
+
+function StudioBody({
+  run,
+  environmentId,
+  records,
+  readOnly,
+  busy,
+  snapshotFailed,
+}: {
+  run: TeamSnapshot;
+  environmentId: EnvironmentId;
+  records: TeamRunHistory | null | undefined;
+  readOnly: boolean;
+  busy: boolean;
+  snapshotFailed: boolean;
+}) {
+  const gt = useGT();
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const ui = useStudioState(environmentId, run);
+  const clearHover = useStableCallback(ui.clearHover);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leaving a tab can unmount hovered elements without firing pointerleave
+  useEffect(() => () => clearHover(), [clearHover]);
+  const controls = useTeamControls(scopeThreadRef(environmentId, run.parentThreadId), run);
+  if (!controls) return null;
+  const providers = config?.providers ?? [];
+  const profiles = config
+    ? resolveEffectiveCapabilityProfiles({
+        providers,
+        settings: config.settings,
+        projectId: run.projectId,
+        threadModelSelection: null,
+      })
+    : {};
+  const labels = Object.fromEntries(
+    Object.entries(profiles).map(([id, value]) => [id, value.profile.label]),
+  );
   const nodes = run.dag.phases.flatMap((phase) => phase.nodes);
-  // Node ids are restricted to letters, numbers, underscores and dashes by the dispatcher.
-  const topology = nodes
-    .map((node) =>
-      [
-        node.id,
-        ...node.dependsOn,
-        ...(node.kind === "agent" ? (node.sourceDependsOn ?? []) : []),
-      ].join(","),
-    )
-    .join("|");
+  const memory = ledgerEntries(run, nodes);
+  const studio: Studio = {
+    controls: readOnly ? { ...controls, canOperate: false } : controls,
+    ui,
+    nodes,
+    memory,
+    labels,
+    providers,
+    records,
+  };
+  const outcome = run.publishOutcome ?? run.integration?.publishOutcome;
+
+  const lenses = [
+    ["stage", LayoutGridIcon, gt`Stage`],
+    ["graph", NetworkIcon, gt`Graph`],
+    ["timeline", ChartNoAxesGanttIcon, gt`Timeline`],
+  ] as const;
   return (
     <section
       aria-label={gt`Team Studio`}
-      aria-busy={!loaded || revision !== loaded.revision}
-      className="h-full min-w-0 space-y-4 overflow-y-auto p-4 text-xs"
+      aria-busy={busy}
+      className="@container flex h-full min-w-0 flex-col overflow-hidden bg-background text-xs"
     >
-      <header className="flex flex-wrap items-center gap-2">
-        <UsersIcon className="size-4" />
-        <h3 className="me-auto text-sm font-semibold">{gt`Team Studio`}</h3>
-        <Badge variant="secondary">{m(runStatus[run.status])}</Badge>
-        {run.publishOutcome && (isTeamTerminal(run.status) || run.publishOutcome !== "none") ? (
-          <PublishOutcome outcome={run.publishOutcome} />
-        ) : null}
-      </header>
-      {nodes.length > 0 ? (
-        <div className="space-y-2">
-          <InlineButton aria-expanded={showGraph} onClick={() => setShowGraph(!showGraph)}>
-            {gt`Dependency graph`}
-          </InlineButton>
-          {showGraph ? (
-            <RenderErrorBoundary fallback={gt`Team details unavailable`} resetKeys={[topology]}>
-              <Suspense fallback={gt`Loading…`}>
-                <TeamDagPreview key={topology} nodes={nodes} />
-              </Suspense>
-            </RenderErrorBoundary>
+      <header className="shrink-0 space-y-2.5 border-b bg-card/50 px-3 py-3 @[720px]:px-5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <UsersIcon className="size-4 text-info-foreground" />
+          <h3 className="me-auto font-semibold">{gt`Team Studio`}</h3>
+          <RunStatus status={run.status} />
+          <Badge variant="outline">V{run.reqVersion}</Badge>
+          {outcome && (readOnly || outcome !== "none") ? (
+            <PublishOutcome outcome={outcome} />
           ) : null}
+          <span className="inline-flex items-center gap-1 text-muted-foreground">
+            <Clock3Icon className="size-3" />
+            {(!readOnly || run.completedAt) && (
+              <Elapsed start={run.createdAt} end={run.completedAt} />
+            )}
+          </span>
+          {!readOnly && <TeamRunMenu {...controls} />}
         </div>
-      ) : null}
-      <TeamRunDetails
-        inStudio
-        run={run}
-        environmentId={environmentId}
-        onOpenWorker={onOpenWorker}
-      />
-      {records ? (
-        <>
-          <div className="space-y-2 border-t pt-3">
-            <h4 className="font-medium">
-              {gt`Attempts`} · {records.attempts.length}
-            </h4>
-            {records.attempts.map((attempt) => {
-              const child = attempt.childThreadId;
-              return (
-                <div
-                  key={attempt.attemptSeq}
-                  className="flex flex-wrap items-center gap-2 tabular-nums"
-                >
-                  {child ? (
-                    <InlineButton onClick={() => onOpenWorker(child)}>
-                      {attempt.nodeId}
-                    </InlineButton>
-                  ) : (
-                    <span>{attempt.nodeId}</span>
-                  )}
-                  <span className="text-muted-foreground">
-                    #{attempt.attempt} · V{attempt.reqVersion}
-                  </span>
-                  <span>{m(statusLabels[attempt.status])}</span>
-                  {attempt.diffStats ? (
-                    <span className="ms-auto font-mono">
-                      +{attempt.diffStats.additions} −{attempt.diffStats.deletions}
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-          <div className="space-y-2 border-t pt-3">
-            <h4 className="font-medium">
-              {gt`Timeline`} · {records.events.length}
-            </h4>
-            <ol className="space-y-2">
-              {records.events.map((event) => (
-                <li key={event.seq} className="flex gap-2">
-                  <time dateTime={event.at} className="shrink-0 tabular-nums text-muted-foreground">
-                    {formatShortTimestamp(event.at, timestampFormat)}
-                  </time>
-                  <span className="min-w-0 wrap-anywhere">
-                    V{event.reqVersion} · {event.nodeId ? event.nodeId + " · " : ""}
-                    {event.summary}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </>
-      ) : records === null ? (
-        gt`Team history unavailable`
-      ) : (
-        gt`Loading…`
+        <SharedTooltipTrigger
+          label={run.ledger.goal}
+          render={<p className="line-clamp-2 text-sm leading-snug font-medium wrap-anywhere" />}
+        >
+          {run.ledger.goal}
+        </SharedTooltipTrigger>
+        <div className="grid grid-cols-3 gap-0.5 rounded-lg border bg-muted/50 p-0.5">
+          {lenses.map(([key, Icon, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={ui.activeLens === key}
+              className="flex min-h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-1 text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs"
+              onClick={() => ui.switchLens(key)}
+            >
+              <Icon className="size-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+      </header>
+      <div
+        id={studioScrollId(environmentId, run)}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3 @[720px]:px-5"
+      >
+        {snapshotFailed && (
+          <p className="text-warning-foreground">{gt`Team details unavailable`}</p>
+        )}
+        {!readOnly && <TeamTriageBanner {...controls} />}
+        <TeamLedgerBus studio={studio} />
+        {ui.activeLens === "timeline" ? (
+          <TeamTimelineView studio={studio} />
+        ) : !nodes.length ? (
+          <p className="text-muted-foreground">{readOnly ? gt`No tasks` : gt`Planning`}</p>
+        ) : ui.activeLens === "graph" ? (
+          <RenderErrorBoundary
+            fallback={<TeamStageView studio={studio} layered />}
+            resetKeys={[run.teamId]}
+          >
+            <Suspense fallback={gt`Loading…`}>
+              <TeamGraphView studio={studio} />
+            </Suspense>
+          </RenderErrorBoundary>
+        ) : (
+          <TeamStageView studio={studio} />
+        )}
+      </div>
+      {ui.selectedNodeId && (
+        <TeamNodeInspectorDrawer
+          key={ui.selectedNodeId + ":" + ui.selectedAttempt}
+          studio={studio}
+          nodeId={ui.selectedNodeId}
+        />
       )}
     </section>
   );

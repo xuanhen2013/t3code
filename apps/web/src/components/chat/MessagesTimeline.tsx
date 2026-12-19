@@ -1,5 +1,3 @@
-import { TeamProposalCard } from "../team/TeamProposalCard";
-import { TeamRunSummaryCard } from "../team/TeamRunSummaryCard";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -56,7 +54,9 @@ const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
+  lazy,
   memo,
+  Suspense,
   use,
   useContext,
   useLayoutEffect,
@@ -2151,6 +2151,13 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+const TeamProposalCard = lazy(() =>
+  import("../team/TeamProposalCard").then((module) => ({ default: module.TeamProposalCard })),
+);
+const TeamRunSummaryCard = lazy(() =>
+  import("../team/TeamRunSummaryCard").then((module) => ({ default: module.TeamRunSummaryCard })),
+);
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
@@ -2234,18 +2241,22 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "team-proposal" ? (
-        <TeamProposalCard
-          key={JSON.stringify([row.environmentId, row.id])}
-          environmentId={row.environmentId}
-          proposal={row.proposal}
-        />
+        <Suspense fallback={null}>
+          <TeamProposalCard
+            key={JSON.stringify([row.environmentId, row.id])}
+            environmentId={row.environmentId}
+            proposal={row.proposal}
+          />
+        </Suspense>
       ) : null}
       {row.kind === "team-run-summary" ? (
-        <TeamRunSummaryCard
-          key={JSON.stringify([row.environmentId, row.id])}
-          environmentId={row.environmentId}
-          summary={row.summary}
-        />
+        <Suspense fallback={null}>
+          <TeamRunSummaryCard
+            key={JSON.stringify([row.environmentId, row.id])}
+            environmentId={row.environmentId}
+            summary={row.summary}
+          />
+        </Suspense>
       ) : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}

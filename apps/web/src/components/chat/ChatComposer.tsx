@@ -492,6 +492,8 @@ export interface ChatComposerHandle {
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
 }
 
+const TeamMessageIntent = lazy(() => import("../team/TeamMessageIntent"));
+
 export interface ChatComposerProps {
   teamAvailable?: boolean;
   teamIntent?:
@@ -5309,28 +5311,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
             {props.teamIntent ? (
-              <div
-                className="flex flex-wrap items-center gap-0.5 px-3 pb-1"
-                role="group"
-                aria-label={gt`Team message intent`}
-              >
-                {(["auto", "question", "update"] as const).map((intent) => (
-                  <Button
-                    key={intent}
-                    type="button"
-                    size="xs"
-                    variant={intent === props.teamIntent?.value ? "secondary" : "ghost"}
-                    aria-pressed={intent === props.teamIntent?.value}
-                    onClick={() => props.teamIntent?.onChange(intent)}
-                  >
-                    {intent === "auto"
-                      ? gt`Auto`
-                      : intent === "question"
-                        ? gt`Question`
-                        : gt`Update`}
-                  </Button>
-                ))}
-              </div>
+              <Suspense fallback={null}>
+                <TeamMessageIntent {...props.teamIntent} />
+              </Suspense>
             ) : null}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}

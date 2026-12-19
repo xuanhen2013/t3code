@@ -17,6 +17,21 @@
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
     "branchNamingMode": { "value": "static", "locked": true },
+    "capabilityProfiles": {
+      "value": {
+        "coder": {
+          "label": "Managed coder",
+          "enabled": true,
+          "primary": { "instanceId": "codex", "model": "gpt-6-luna" },
+          "fallbacks": [],
+          "workspace": "isolated",
+          "writePolicy": "reject-changes",
+          "allowedPaths": ["src/**"],
+          "tools": { "browser": false, "device": false, "delegate": false }
+        }
+      },
+      "locked": true
+    },
     "cloudSpeechCredentials": {
       "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
       "locked": true

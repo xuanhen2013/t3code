@@ -25,16 +25,18 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useMessages } from "gt-react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { environmentSummaries } from "../../state/presentation";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession } from "../../state/session";
 import { ThreadNow } from "../chat/ThreadNow";
 import { teamAttentionNowItem, teamNowItem } from "./TeamNowBar";
 import { TeamProposalCard } from "./TeamProposalCard";
-import type { TeamControls } from "./TeamRunInspectorPanel";
+import type { TeamControls } from "./teamControls";
 import TeamStudioPanel from "./studio/TeamStudioPanel";
 import { TeamRunSummaryCard } from "./TeamRunSummaryCard";
 import { nonTeamTasks, resolveTeamAttention, useTeamLifecycle } from "./useTeamLifecycle";
@@ -60,9 +62,12 @@ function fixture(
   name: string,
   scopes: readonly AuthEnvironmentScope[] = fullScopes,
   pendingIndex = false,
+  activeRun?: TeamSnapshot,
 ) {
   const environmentId = EnvironmentId.make(`team-ui-${name}`);
   const registry = AtomRegistry.make();
+  const teamAtom = serverEnvironment.team.threadAtom(scopeThreadRef(environmentId, parentThreadId));
+  let currentRun = activeRun;
   const auth = {
     policy: "remote-reachable",
     bootstrapMethods: ["one-time-token"],
@@ -105,8 +110,33 @@ function fixture(
       Atom.initialValue(environmentSummaries.connectedEnvironmentIdsAtom, [environmentId]),
       Atom.initialValue(
         serverEnvironment.team.indexAtom(environmentId),
-        pendingIndex ? undefined : new Map(),
+        pendingIndex
+          ? undefined
+          : new Map(
+              currentRun
+                ? [
+                    [
+                      parentThreadId,
+                      {
+                        parentThreadId,
+                        activeTeamId: currentRun.teamId,
+                        hasPendingProposal: false,
+                        proposalAnchors: [],
+                        summaryAnchors: [],
+                      },
+                    ],
+                  ]
+                : [],
+            ),
       ),
+      ...(currentRun
+        ? [
+            Atom.initialValue(
+              teamAtom,
+              AsyncResult.success({ activeRun: currentRun, proposals: [], archivedRuns: [] }),
+            ),
+          ]
+        : []),
     ]);
     return children;
   }
@@ -115,7 +145,19 @@ function fixture(
       <Seeded>{children}</Seeded>
     </RegistryContext.Provider>
   );
-  return { environmentId, registry, wrap, [Symbol.dispose]: () => registry.dispose() };
+  return {
+    environmentId,
+    registry,
+    wrap,
+    updateRun(run: TeamSnapshot) {
+      currentRun = run;
+      registry
+        .getNodes()
+        .get(teamAtom)
+        ?.setInitialValue(AsyncResult.success({ activeRun: run, proposals: [], archivedRuns: [] }));
+    },
+    [Symbol.dispose]: () => registry.dispose(),
+  };
 }
 
 function controls(
@@ -194,9 +236,11 @@ function awaitingRun() {
 }
 
 describe("team now and inspector", () => {
-  it("stays empty while idle and reveals the active run only on Inspect", async () => {
+  it("stays empty while idle and opens Studio from the active team pill", async () => {
     using test = fixture("idle");
     const value = controls(test.environmentId, teamRun());
+    const ref = scopeThreadRef(test.environmentId, parentThreadId);
+    useRightPanelStore.getState().open(ref, "diff");
     await using screen = await render(
       test.wrap(<IdleThreadNow environmentId={test.environmentId} />),
     );
@@ -204,15 +248,24 @@ describe("team now and inspector", () => {
     await screen.rerender(test.wrap(<TeamNow value={value} />));
     expect(screen.container.querySelectorAll("[data-thread-now-line]")).toHaveLength(1);
     await expect.element(screen.getByText("Deliver the feature")).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Inspect" }).click();
-    await expect.element(screen.getByText("Deliver the feature")).toBeVisible();
-    await expect.element(screen.getByText("Planning", { exact: true })).toBeVisible();
-    await screen.getByRole("button", { name: "Hide" }).click();
+    await screen.getByRole("button", { name: "Open Studio" }).click();
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    expect(panel.activeSurfaceId).toBe("team:team-1");
+    expect(panel.surfaces).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "diff", kind: "diff" }),
+        expect.objectContaining({
+          id: "team:team-1",
+          kind: "team",
+          coordinatorThreadId: parentThreadId,
+          teamId: "team-1",
+        }),
+      ]),
+    );
     await expect.element(screen.getByText("Deliver the feature")).not.toBeInTheDocument();
   });
 
-  it("pages the expanded gate log and appends new output", async () => {
-    using test = fixture("gate-paging");
+  it("pages the visible Stage gate log and appends new output", async () => {
     const first = "Initial gate output\n";
     let output = first + "x".repeat(65_536 - first.length) + "\nSecond page output\n";
     const initialBytes = output.length;
@@ -233,8 +286,12 @@ describe("team now and inspector", () => {
       },
       nodeStates: { verify: node() },
     });
-    const value = controls(test.environmentId, run);
-    await using screen = await render(test.wrap(<TeamNow value={value} attention={false} />));
+    using test = fixture("gate-paging", fullScopes, false, run);
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: run.teamId, parentThreadId, attempts: [], events: [] }),
+      );
     using read = vi
       .spyOn(serverEnvironment.team.readArtifact, "run")
       .mockImplementation((_registry, { input }) => {
@@ -251,71 +308,80 @@ describe("team now and inspector", () => {
           eof: next === output.length,
         });
       });
-    expect(read).not.toHaveBeenCalled();
-    await screen.getByRole("button", { name: "Inspect" }).click();
+    const studio = () =>
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={run.teamId}
+        />,
+      );
+    await using screen = await render(studio());
     await vi.waitFor(() => expect(screen.container.textContent).toContain("Second page output"));
     expect(screen.container.textContent).toContain("Initial gate output");
     const offsets = () => read.mock.calls.map(([, { input }]) => input.byteOffset);
     expect(offsets()).toEqual([0, 65_536]);
 
     output += "More live output\n";
-    await screen.rerender(
-      test.wrap(
-        <TeamNow
-          value={{ ...value, run: { ...run, nodeStates: { verify: node() } } }}
-          attention={false}
-        />,
-      ),
-    );
+    test.updateRun({ ...run, nodeStates: { verify: node() } });
     await vi.waitFor(() => expect(screen.container.textContent).toContain("More live output"));
     expect(screen.container.textContent).toContain("Initial gate output");
     expect(screen.container.textContent).toContain("Second page output");
     expect(offsets()).toEqual([0, 65_536, initialBytes]);
 
-    await screen.getByRole("button", { name: "Hide" }).click();
+    await screen.getByRole("button", { name: "Graph", exact: true }).click();
     output += "Output while hidden\n";
-    await screen.rerender(
-      test.wrap(
-        <TeamNow
-          value={{ ...value, run: { ...run, nodeStates: { verify: node() } } }}
-          attention={false}
-        />,
-      ),
-    );
+    test.updateRun({ ...run, nodeStates: { verify: node() } });
     expect(offsets()).toEqual([0, 65_536, initialBytes]);
-    await screen.getByRole("button", { name: "Inspect" }).click();
+    await screen.getByRole("button", { name: "Stage", exact: true }).click();
     await vi.waitFor(() => expect(screen.container.textContent).toContain("Output while hidden"));
     expect(offsets()).toEqual([0, 65_536, initialBytes, 0, 65_536]);
+    expect(history).toHaveBeenCalled();
   });
 
   it("does not request gate output without terminal read permission", async () => {
-    using test = fixture("gate-no-read", [AuthOrchestrationReadScope, AuthTerminalOperateScope]);
-    const value = controls(
-      test.environmentId,
-      teamRun({
-        dag: {
-          phases: [
-            {
-              id: "verification",
-              title: "Verification",
-              nodes: [{ id: "verify", title: "Run checks", kind: "gate", dependsOn: [] }],
-            },
-          ],
-        },
-        nodeStates: {
-          verify: teamNode({
-            status: "running",
-            gate: { artifactId: "gate-log", outputBytes: 42, tailPreview: "" },
-          }),
-        },
-      }),
+    const run = teamRun({
+      dag: {
+        phases: [
+          {
+            id: "verification",
+            title: "Verification",
+            nodes: [{ id: "verify", title: "Run checks", kind: "gate", dependsOn: [] }],
+          },
+        ],
+      },
+      nodeStates: {
+        verify: teamNode({
+          status: "running",
+          gate: { artifactId: "gate-log", outputBytes: 42, tailPreview: "" },
+        }),
+      },
+    });
+    using test = fixture(
+      "gate-no-read",
+      [AuthOrchestrationReadScope, AuthTerminalOperateScope],
+      false,
+      run,
     );
-    await using screen = await render(test.wrap(<TeamNow value={value} attention={false} />));
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: run.teamId, parentThreadId, attempts: [], events: [] }),
+      );
     using read = vi.spyOn(serverEnvironment.team.readArtifact, "run");
-    await screen.getByRole("button", { name: "Inspect" }).click();
-    await expect.element(screen.getByText("Run checks")).toBeVisible();
+    await using screen = await render(
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={run.teamId}
+        />,
+      ),
+    );
+    await expect.element(screen.getByText("Run checks").first()).toBeVisible();
     await expect.element(screen.getByText("Terminal permission required")).toBeVisible();
     expect(read).not.toHaveBeenCalled();
+    expect(history).toHaveBeenCalled();
   });
 
   it("pauses, resumes and stops a run only when operation is allowed", async () => {
@@ -344,12 +410,15 @@ describe("team now and inspector", () => {
       }),
     );
     await using screen = await render(test.wrap(<TeamNow value={value} attention={false} />));
-    expect(screen.container.textContent).toContain("Phase 2/2 · V1 · 1 active");
-    await screen.getByRole("button", { name: "Pause" }).click();
-    await screen.getByRole("button", { name: "Stop" }).click();
+    await expect.element(screen.getByText("Phase 2/2 · V1 · 1 active")).toBeVisible();
+    await screen.getByRole("button", { name: "Team controls" }).click();
+    await page.getByRole("menuitem", { name: "Pause" }).click();
+    await screen.getByRole("button", { name: "Team controls" }).click();
+    await page.getByRole("menuitem", { name: "Stop entire team" }).click();
     const paused = { ...value, run: { ...value.run, status: "paused" as const } };
     await screen.rerender(test.wrap(<TeamNow value={paused} attention={false} />));
-    await screen.getByRole("button", { name: "Resume" }).click();
+    await screen.getByRole("button", { name: "Team controls" }).click();
+    await page.getByRole("menuitem", { name: "Resume" }).click();
     expect(value.onCommand.mock.calls.map(([command]) => command)).toEqual([
       { type: "pause" },
       { type: "cancel" },
@@ -358,12 +427,18 @@ describe("team now and inspector", () => {
     await screen.rerender(
       test.wrap(<TeamNow value={{ ...paused, canOperate: false }} attention={false} />),
     );
-    await expect.element(screen.getByRole("button", { name: "Resume" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Stop" })).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Inspect" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Team controls" }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Open Studio" })).toBeVisible();
   });
 
   it("counts exhausted rework separately and retries the correct nodes", async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    await page.viewport(1280, 800);
     using test = fixture("exhausted");
     const value = controls(
       test.environmentId,
@@ -412,8 +487,8 @@ describe("team now and inspector", () => {
     await using screen = await render(test.wrap(<TeamNow value={value} team={false} />));
     await expect.element(screen.getByText("+1 more awaiting action")).toBeVisible();
     await screen.getByRole("button", { name: "Review" }).click();
-    expect(screen.container.textContent).toContain("Rework limit reached · Build worker");
-    expect(screen.container.textContent).toContain("Rework limit reached · Verify gate");
+    await expect.element(screen.getByText("Build worker")).toBeVisible();
+    await expect.element(screen.getByText("Verify gate")).toBeVisible();
     expect(screen.container.textContent).not.toContain("Still retrying");
     await screen.getByRole("button", { name: "Retry" }).first().click();
     await screen.getByRole("button", { name: "Retry" }).nth(1).click();
@@ -424,6 +499,11 @@ describe("team now and inspector", () => {
   });
 
   it("counts all attention and preserves the command, cwd and digest while denying missing grants", async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    await page.viewport(1280, 800);
     using test = fixture("denied", [AuthOrchestrationOperateScope]);
     const value = controls(test.environmentId, awaitingRun());
     await using screen = await render(test.wrap(<TeamNow value={value} team={false} />));
@@ -433,14 +513,19 @@ describe("team now and inspector", () => {
       .element(screen.getByText("gate-digest-abcdef", { exact: false }))
       .not.toBeInTheDocument();
     await screen.getByRole("button", { name: "Review" }).click();
-    const command = screen.container.querySelector("pre");
-    expect(command?.textContent).toBe(
-      '["pnpm","run","check with spaces","--filter=apps/web"]\nWorking directory · integration',
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('[role="region"][aria-label="Output"]')).not.toBeNull(),
     );
-    expect(command && getComputedStyle(command).whiteSpace).toBe("pre");
-    expect(command && getComputedStyle(command).overflowX).toBe("auto");
-    await expect.element(screen.getByText("gate_command · gate-digest-abcdef")).toBeVisible();
-    await expect.element(screen.getByText("publish_checkout · publish-digest-123")).toBeVisible();
+    expect(screen.container.textContent).toContain("pnpm");
+    expect(screen.container.textContent).toContain("'check with spaces'");
+    expect(screen.container.textContent).toContain("--filter=apps/web");
+    expect(screen.container.textContent).not.toContain('["pnpm"');
+    await expect.element(screen.getByText(/Integration worktree/)).toBeVisible();
+    const approvalScope = screen.getByRole("button", { name: "One-time approval" }).first();
+    await userEvent.hover(approvalScope);
+    await expect.element(page.getByText("gate-digest-abcdef")).toBeVisible();
+    await expect.element(page.getByText("publish-digest-123")).not.toBeInTheDocument();
+    await userEvent.unhover(approvalScope);
     await expect.element(screen.getByText("Terminal permission required")).toBeVisible();
     await expect
       .element(screen.getByText("Source control write permission required"))
@@ -453,7 +538,7 @@ describe("team now and inspector", () => {
       actionId: "gate-approval",
       kind: "gate_command",
     });
-    await screen.getByRole("button", { name: "Open worker" }).click();
+    await screen.getByRole("button", { name: "Open worker thread" }).click();
     expect(value.onOpenWorker).toHaveBeenCalledExactlyOnceWith(workerThreadId);
   });
 
@@ -481,85 +566,204 @@ describe("team now and inspector", () => {
     ]);
   });
 
-  it("inspects the DAG, retries failed work and reads the versioned ledger", async () => {
-    using test = fixture("dag");
-    const value = controls(
-      test.environmentId,
-      teamRun({
-        status: "paused",
-        reqVersion: 2,
-        dag: {
-          phases: [
-            {
-              id: "phase-1",
-              title: "Build and verify",
-              nodes: [
-                {
-                  id: "build",
-                  title: "Build worker",
-                  kind: "agent",
-                  task: "Implement",
-                  capability: "coder",
-                  isolation: "worktree",
-                  dependsOn: [],
-                },
-                { id: "verify", title: "Verify gate", kind: "gate", dependsOn: ["build"] },
-              ],
-            },
-          ],
-        },
-        nodeStates: {
-          build: teamNode({
-            status: "failed",
-            childThreadId: workerThreadId,
-            stale: true,
-            attempt: 2,
-            resolvedModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-code" },
-          }),
-          verify: teamNode({ status: "blocked" }),
-        },
-        ledger: {
-          reqVersion: 2,
-          goal: "Deliver the feature",
-          constraints: { scope: "web only" },
-          contracts: { api: "stable" },
-          facts: { discovery: "existing code" },
-          stepArtifacts: { build: ["patch.diff", "notes.md"] },
-          amendments: [{ reqVersion: 2, summary: "Add coverage", updatedAt: createdAt }],
-        },
-      }),
+  it("approves the displayed Studio gate against the current run revision", async () => {
+    const run = teamRun({
+      teamId: "studio-approval-run",
+      revision: 17,
+      status: "paused_approval",
+      pendingActions: [gate],
+    });
+    const nextGate = {
+      ...gate,
+      actionId: "next-gate-approval",
+      digest: "next-gate-digest",
+      args: ["run", "updated check"],
+    };
+    const nextRun = { ...run, revision: 21, seq: run.seq + 1, pendingActions: [nextGate] };
+    using test = fixture("studio-approval", fullScopes, false, run);
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: run.teamId, parentThreadId, attempts: [], events: [] }),
+      );
+    using send = vi
+      .spyOn(serverEnvironment.team.command, "run")
+      .mockReturnValue(Effect.succeed({ revision: 22, seq: 6, status: "paused_approval" }));
+    await using screen = await render(
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={run.teamId}
+        />,
+      ),
     );
-    await using screen = await render(test.wrap(<TeamNow value={value} attention={false} />));
-    await screen.getByRole("button", { name: "Inspect" }).click();
-    await expect.element(screen.getByRole("heading", { name: "Build and verify" })).toBeVisible();
-    await expect.element(screen.getByText("Depends on · build")).toBeVisible();
-    await expect.element(screen.getByText("Stale (V1)")).toBeVisible();
-    await expect.element(screen.getByText("Attempt 2")).toBeVisible();
-    await expect
-      .element(screen.getByText("coder · Isolated worktree · codex / gpt-code"))
-      .toBeVisible();
-    await screen.getByRole("button", { name: "Build worker" }).click();
-    await screen.getByRole("button", { name: "Retry" }).first().click();
-    await screen.getByRole("button", { name: "Retry" }).nth(1).click();
-    expect(value.onOpenWorker).toHaveBeenCalledExactlyOnceWith(workerThreadId);
-    expect(value.onCommand.mock.calls.map(([command]) => command)).toEqual([
+    const triage = screen.getByRole("region", { name: "Needs attention" });
+    const displayedCommand = () =>
+      triage.element().querySelector('[role="region"][aria-label="Output"]')?.parentElement
+        ?.textContent;
+    await vi.waitFor(() =>
+      expect(displayedCommand()).toContain("pnpm run 'check with spaces' --filter=apps/web"),
+    );
+    await userEvent.hover(triage.getByRole("button", { name: "One-time approval" }));
+    await expect.element(page.getByText(gate.digest, { exact: true })).toBeVisible();
+    await userEvent.unhover(triage.getByRole("button", { name: "One-time approval" }));
+    await triage.getByRole("button", { name: "Approve" }).click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.[1]).toEqual({
+      environmentId: test.environmentId,
+      input: {
+        threadId: run.parentThreadId,
+        teamId: run.teamId,
+        expectedRevision: run.revision,
+        requestId: expect.any(String),
+        command: {
+          type: "approveAction",
+          actionId: gate.actionId,
+          kind: gate.kind,
+          digest: gate.digest,
+        },
+      },
+    });
+
+    test.updateRun(nextRun);
+    await vi.waitFor(() => expect(displayedCommand()).toContain("pnpm run 'updated check'"));
+    await userEvent.hover(triage.getByRole("button", { name: "One-time approval" }));
+    await expect.element(page.getByText(nextGate.digest, { exact: true })).toBeVisible();
+    await userEvent.unhover(triage.getByRole("button", { name: "One-time approval" }));
+    await triage.getByRole("button", { name: "Approve" }).click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls[1]?.[1]).toEqual({
+      environmentId: test.environmentId,
+      input: {
+        threadId: nextRun.parentThreadId,
+        teamId: nextRun.teamId,
+        expectedRevision: nextRun.revision,
+        requestId: expect.any(String),
+        command: {
+          type: "approveAction",
+          actionId: nextGate.actionId,
+          kind: nextGate.kind,
+          digest: nextGate.digest,
+        },
+      },
+    });
+    expect(history).toHaveBeenCalled();
+  });
+
+  it("inspects failed work, retries exhausted nodes and reads versioned shared memory in Studio", async () => {
+    const run = teamRun({
+      status: "paused",
+      reqVersion: 2,
+      dag: {
+        phases: [
+          {
+            id: "phase-1",
+            title: "Build and verify",
+            nodes: [
+              {
+                id: "build",
+                title: "Build worker",
+                kind: "agent",
+                task: "Implement",
+                capability: "coder",
+                isolation: "worktree",
+                dependsOn: [],
+              },
+              {
+                id: "verify",
+                title: "Verify gate",
+                kind: "gate",
+                dependsOn: ["build"],
+                onFailure: { rework: ["build"], maxReworks: 1 },
+              },
+            ],
+          },
+        ],
+      },
+      nodeStates: {
+        build: teamNode({
+          status: "failed",
+          childThreadId: workerThreadId,
+          stale: true,
+          attempt: 2,
+          reworkCount: 2,
+          resolvedModel: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-code" },
+          output: { status: "failed", basedOnReqVersion: 1, summary: "Build needs attention" },
+        }),
+        verify: teamNode({ status: "blocked", reworkCount: 1 }),
+      },
+      ledger: {
+        reqVersion: 2,
+        goal: "Deliver the feature",
+        constraints: { scope: "web only" },
+        contracts: { api: "stable" },
+        facts: { discovery: "existing code" },
+        stepArtifacts: { build: ["patch.diff", "notes.md"] },
+        amendments: [{ reqVersion: 2, summary: "Add coverage", updatedAt: createdAt }],
+      },
+    });
+    using test = fixture("dag", fullScopes, false, run);
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: run.teamId, parentThreadId, attempts: [], events: [] }),
+      );
+    using send = vi
+      .spyOn(serverEnvironment.team.command, "run")
+      .mockReturnValue(
+        Effect.succeed({ revision: run.revision + 1, seq: run.seq + 1, status: "paused" }),
+      );
+    await using screen = await render(
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={run.teamId}
+        />,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector('[data-team-node="build"]')).not.toBeNull(),
+    );
+    await page.elementLocator(screen.container.querySelector('[data-team-node="build"]')!).click();
+    await expect.element(screen.getByText("Build needs attention")).toBeVisible();
+    await expect.element(screen.getByText(/Stale/).first()).toBeVisible();
+    await expect.element(screen.getByText(/Attempt 2/).first()).toBeVisible();
+    await screen.getByRole("button", { name: "Open worker thread" }).click();
+    expect(
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        scopeThreadRef(test.environmentId, parentThreadId),
+      ).surfaces,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: `thread:${workerThreadId}`, kind: "thread" }),
+      ]),
+    );
+    const triage = screen.getByRole("region", { name: "Needs attention" });
+    await triage.getByRole("button", { name: "Retry" }).first().click();
+    await triage.getByRole("button", { name: "Retry" }).nth(1).click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls.map(([, request]) => request.input.command)).toEqual([
       { type: "retry", target: "node", nodeId: "build" },
       { type: "retry", target: "gate", nodeId: "verify" },
     ]);
-    await screen.getByRole("button", { name: "Ledger · V2" }).click();
+    await screen.getByRole("button", { name: "Shared memory" }).click();
+    const memory = page.elementLocator(
+      screen.container.querySelector('button[aria-label="Shared memory"]')!.parentElement!,
+    );
     for (const text of [
-      "V2 · Add coverage",
+      "Add coverage",
       "web only",
       "stable",
       "existing code",
       "patch.diff",
       "notes.md",
     ]) {
-      await expect.element(screen.getByText(text, { exact: false })).toBeVisible();
+      await expect.element(memory.getByText(text, { exact: false })).toBeVisible();
     }
-    await expect
-      .element(screen.getByRole("heading", { name: "Build and verify" }))
-      .not.toBeInTheDocument();
+    expect(history).toHaveBeenCalled();
   });
 
   it.each([
@@ -614,6 +818,124 @@ describe("team now and inspector", () => {
 });
 
 describe("team timeline cards", () => {
+  it.each([
+    {
+      outcome: "published",
+      label: "Published",
+      status: "completed",
+      statusLabel: "Team completed",
+    },
+    {
+      outcome: "partial",
+      label: "Partially published",
+      status: "completed",
+      statusLabel: "Team completed",
+    },
+    {
+      outcome: "patch_kept",
+      label: "Patch kept",
+      status: "completed",
+      statusLabel: "Team completed",
+    },
+    {
+      outcome: "conflict",
+      label: "Merge conflict",
+      status: "completed",
+      statusLabel: "Team completed",
+    },
+    {
+      outcome: "none",
+      label: "Nothing published",
+      status: "cancelled",
+      statusLabel: "Team cancelled",
+    },
+  ] as const)(
+    "shows $outcome separately from the run status on the mission receipt",
+    async ({ outcome, label, status, statusLabel }) => {
+      using test = fixture(`receipt-${outcome}`);
+      const summary = teamSummary({ status, publishOutcome: outcome });
+      using get = vi.spyOn(serverEnvironment.team.get, "run").mockReturnValue(
+        Effect.succeed({
+          activeRun: teamRun({ status, publishOutcome: outcome }),
+          proposals: [],
+          archivedRuns: [],
+        }),
+      );
+      await using screen = await render(
+        test.wrap(<TeamRunSummaryCard environmentId={test.environmentId} summary={summary} />),
+      );
+      const statusBadge = screen.getByText(statusLabel, { exact: true });
+      const outcomeBadge = screen.getByText(label, { exact: true });
+      await expect.element(statusBadge).toBeVisible();
+      await expect.element(outcomeBadge).toBeVisible();
+      expect(statusBadge.element().getAttribute("data-slot")).toBe("badge");
+      expect(outcomeBadge.element().getAttribute("data-slot")).toBe("badge");
+      expect(outcomeBadge.element()).not.toBe(statusBadge.element());
+      await vi.waitFor(() => expect(get).toHaveBeenCalled());
+    },
+  );
+
+  it("continues an open Studio into the archived terminal snapshot", async () => {
+    const live = teamRun({ revision: 3 });
+    const summary = teamSummary({ revision: 4, status: "completed", publishOutcome: "patch_kept" });
+    const terminal = teamRun({
+      revision: 4,
+      status: "completed",
+      completedAt: summary.completedAt,
+      publishOutcome: "patch_kept",
+      ledger: { ...live.ledger, goal: "Final result from the archived snapshot" },
+    });
+    using test = fixture("terminal-transition", fullScopes, false, live);
+    const result = Promise.withResolvers<{
+      activeRun: TeamSnapshot;
+      proposals: [];
+      archivedRuns: [];
+    }>();
+    using get = vi
+      .spyOn(serverEnvironment.team.get, "run")
+      .mockReturnValue(Effect.promise(() => result.promise));
+    using history = vi
+      .spyOn(serverEnvironment.team.history, "run")
+      .mockReturnValue(
+        Effect.succeed({ teamId: live.teamId, parentThreadId, attempts: [], events: [] }),
+      );
+    await using screen = await render(
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={live.teamId}
+        />,
+      ),
+    );
+    await expect.element(screen.getByText("Deliver the feature")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Team controls" })).toBeVisible();
+
+    test.registry
+      .getNodes()
+      .get(serverEnvironment.team.threadAtom(scopeThreadRef(test.environmentId, parentThreadId)))!
+      .setInitialValue(
+        AsyncResult.success({ activeRun: null, proposals: [], archivedRuns: [summary] }),
+      );
+    await expect.element(screen.getByText("Patch kept")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Team controls" }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Deliver the feature")).toBeVisible();
+    expect(get).toHaveBeenCalledWith(expect.anything(), {
+      environmentId: test.environmentId,
+      input: { threadId: parentThreadId, teamId: live.teamId },
+    });
+
+    result.resolve({ activeRun: terminal, proposals: [], archivedRuns: [] });
+    await expect.element(screen.getByText("Final result from the archived snapshot")).toBeVisible();
+    await expect.element(screen.getByText("Patch kept")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Team controls" }))
+      .not.toBeInTheDocument();
+    expect(history).toHaveBeenCalled();
+  });
+
   it.each([
     {
       decision: "accept" as const,
@@ -696,47 +1018,60 @@ describe("team timeline cards", () => {
       ),
     );
     await expect.element(screen.getByText("Patch kept")).toBeVisible();
+    await screen.getByRole("button", { name: "Timeline", exact: true }).click();
     await expect.element(screen.getByText(/Include mobile/)).toBeVisible();
     expect(get.mock.calls[0]?.[1]).toEqual(target);
     expect(history.mock.calls[0]?.[1]).toEqual(target);
   });
 
-  it("fetches an archive only when opened and reuses it on later expansion", async () => {
+  it("replays the specified archived run in Studio with its publication outcome", async () => {
     using test = fixture("archive");
-    const summary = teamSummary();
-    const snapshot = teamRun({ status: "completed" });
-    let resolve:
-      | ((value: { activeRun: TeamSnapshot; proposals: []; archivedRuns: [] }) => void)
-      | undefined;
-    const result = new Promise<{ activeRun: TeamSnapshot; proposals: []; archivedRuns: [] }>(
-      (done) => {
-        resolve = done;
-      },
+    const summary = teamSummary({ teamId: "archive-run", publishOutcome: "patch_kept" });
+    const ref = scopeThreadRef(test.environmentId, parentThreadId);
+    useRightPanelStore.getState().open(ref, "diff");
+    using get = vi.spyOn(serverEnvironment.team.get, "run").mockReturnValue(
+      Effect.succeed({
+        activeRun: teamRun({
+          teamId: summary.teamId,
+          status: "completed",
+          dag: {
+            phases: [
+              {
+                id: "verification",
+                title: "Verification",
+                nodes: [{ id: "verify", title: "Verify", kind: "gate", dependsOn: [] }],
+              },
+            ],
+          },
+        }),
+        proposals: [],
+        archivedRuns: [],
+      }),
     );
     await using screen = await render(
       test.wrap(<TeamRunSummaryCard environmentId={test.environmentId} summary={summary} />),
     );
-    using get = vi
-      .spyOn(serverEnvironment.team.get, "run")
-      .mockReturnValue(Effect.promise(() => result));
-    const card = screen.getByRole("button", { name: /Team completed/ });
-    expect(get).not.toHaveBeenCalled();
-    await card.click();
-    await expect.element(screen.getByText("Loading…")).toBeVisible();
+    await expect.element(screen.getByText("Patch kept")).toBeVisible();
+    await expect.element(screen.getByText(/Nodes\s+1/)).toBeVisible();
     expect(get).toHaveBeenCalledOnce();
-    expect(get.mock.calls[0]?.[1]).toEqual({
+    expect(get.mock.calls[0]?.[1]).toMatchObject({
       environmentId: test.environmentId,
       input: { threadId: parentThreadId, teamId: summary.teamId },
     });
-    await card.click();
-    await card.click();
-    expect(get).toHaveBeenCalledOnce();
-    resolve?.({ activeRun: snapshot, proposals: [], archivedRuns: [] });
-    await expect.element(screen.getByText("Planning", { exact: true })).toBeVisible();
-    await card.click();
-    await card.click();
-    await expect.element(screen.getByText("Planning", { exact: true })).toBeVisible();
-    expect(get).toHaveBeenCalledOnce();
+    await screen.getByRole("button", { name: "Replay in Studio" }).click();
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    expect(panel.activeSurfaceId).toBe("team:archive-run");
+    expect(panel.surfaces).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "diff", kind: "diff" }),
+        expect.objectContaining({
+          id: "team:archive-run",
+          kind: "team",
+          coordinatorThreadId: parentThreadId,
+          teamId: summary.teamId,
+        }),
+      ]),
+    );
   });
 });
 

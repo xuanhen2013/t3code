@@ -18,7 +18,7 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -161,7 +161,7 @@ function interceptWrites() {
 
 async function choose(label: string, option: string) {
   await page.getByRole("combobox", { name: label, exact: true }).click();
-  await page.getByRole("option", { name: option, exact: true }).click();
+  await page.getByRole("option", { name: option, exact: false }).click();
 }
 
 function policyLine(label: string) {
@@ -169,6 +169,87 @@ function policyLine(label: string) {
 }
 
 describe("team capability settings", () => {
+  it("persists a fallback order changed with the drag handle", async () => {
+    const test = fixture("drag-fallbacks", {
+      settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        capabilityProfiles: { coder: profile({ fallbacks: [codex, other] }) },
+      }),
+    });
+    using writes = interceptWrites();
+    await using screen = await render(test.ui);
+    await screen.getByRole("button", { name: /^Coder/ }).click();
+    const fallbacks = screen.getByRole("combobox", { name: "Fallback model" });
+    await expect.element(fallbacks.first().getByText("gpt-code", { exact: true })).toBeVisible();
+    await expect.element(fallbacks.nth(1).getByText("other-model", { exact: true })).toBeVisible();
+
+    const first = screen.getByRole("button", { name: "Reorder fallback 1" });
+    const second = screen.getByRole("button", { name: "Reorder fallback 2" });
+    await expect.element(first).toBeVisible();
+    await expect.element(second).toBeVisible();
+    await userEvent.hover(first);
+    await commands.pointerDown();
+    try {
+      await userEvent.hover(second);
+      await userEvent.hover(second, { position: { x: 5, y: 5 } });
+    } finally {
+      await commands.pointerUp();
+    }
+    await expect.element(fallbacks.first().getByText("other-model", { exact: true })).toBeVisible();
+    await expect.element(fallbacks.nth(1).getByText("gpt-code", { exact: true })).toBeVisible();
+    const save = screen.getByRole("button", { name: "Save", exact: true });
+    await userEvent.hover(save);
+    await save.click();
+    await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+    expect(test.settings().capabilityProfiles.coder?.fallbacks).toEqual([other, codex]);
+  });
+
+  it("persists a fallback order changed with the keyboard", async () => {
+    const test = fixture("keyboard-fallbacks", {
+      settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        capabilityProfiles: { coder: profile({ fallbacks: [codex, other] }) },
+      }),
+    });
+    using writes = interceptWrites();
+    await using screen = await render(test.ui);
+    await screen.getByRole("button", { name: /^Coder/ }).click();
+    const handle = screen.getByRole("button", { name: "Reorder fallback 1" });
+    const instructions = document.getElementById(
+      handle.element().getAttribute("aria-describedby")!,
+    );
+    expect(instructions?.textContent).toContain("Space");
+    expect(instructions?.textContent).toContain("arrow keys");
+    expect(instructions?.textContent).toContain("Escape");
+    handle.element().focus();
+    await expect.element(handle).toHaveFocus();
+    await userEvent.keyboard(" ");
+    await expect.element(handle).toHaveAttribute("aria-pressed", "true");
+    await vi.waitFor(() => {
+      const announcement = page.getByRole("status").element().textContent;
+      expect(announcement).toContain(codex.model);
+      expect(announcement).not.toContain('["');
+    });
+    await userEvent.keyboard("{ArrowDown}");
+    await vi.waitFor(() => {
+      const announcement = page.getByRole("status").element().textContent;
+      expect(announcement).toContain(other.model);
+      expect(announcement).toContain("2");
+      expect(announcement).not.toContain('["');
+    });
+    await userEvent.keyboard(" ");
+    await vi.waitFor(() => {
+      const announcement = page.getByRole("status").element().textContent;
+      expect(announcement).toContain(codex.model);
+      expect(announcement).toContain("2");
+      expect(announcement).not.toContain('["');
+    });
+    const fallbacks = screen.getByRole("combobox", { name: "Fallback model" });
+    await expect.element(fallbacks.first().getByText("other-model", { exact: true })).toBeVisible();
+    await expect.element(fallbacks.nth(1).getByText("gpt-code", { exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(writes).toHaveBeenCalledOnce();
+    expect(test.settings().capabilityProfiles.coder?.fallbacks).toEqual([other, codex]);
+  });
+
   it("can reset an unavailable primary model to Auto and save it", async () => {
     const test = fixture("unlisted", {
       settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
@@ -179,9 +260,11 @@ describe("team capability settings", () => {
     await using screen = await render(test.ui);
     await screen.getByRole("button", { name: /^Coder/ }).click();
     const primary = screen.getByRole("combobox", { name: "Primary model" });
-    await expect.element(primary).toHaveTextContent("codex / retired");
+    await expect.element(primary.getByText("retired", { exact: true })).toBeVisible();
     await primary.click();
-    await expect.element(page.getByRole("option", { name: "codex / retired" })).toBeDisabled();
+    await expect
+      .element(page.getByRole("option", { name: "retired", exact: false }))
+      .toBeDisabled();
     await page.getByRole("option", { name: "Auto", exact: true }).click();
     await expect.element(primary).toHaveTextContent("Auto");
     await screen.getByRole("button", { name: "Save", exact: true }).click();
@@ -196,51 +279,111 @@ describe("team capability settings", () => {
     using writes = interceptWrites();
     await using screen = await render(test.ui);
     await screen.getByRole("button", { name: /^Coder/ }).click();
+    const effective = screen.getByRole("region", { name: "Effective settings" });
     await expect
       .element(screen.getByRole("combobox", { name: "Primary model" }))
       .toHaveTextContent("Auto");
-    await expect.element(screen.getByText("codex / gpt-code", { exact: true })).toBeVisible();
+    await expect.element(effective.getByText("gpt-code", { exact: true })).toBeVisible();
+    await expect.element(effective.getByText("Ready", { exact: true }).first()).toBeVisible();
     expect(policyLine("Runtime mode")).toContain("Provider enforced");
 
-    await choose("Primary model", "signedout / signed-model");
-    await expect.element(screen.getByText("Signed out", { exact: true })).toBeVisible();
+    await choose("Primary model", "signed-model");
+    await expect.element(effective.getByText("Signed out", { exact: true }).first()).toBeVisible();
     await expect
       .element(screen.getByRole("link", { name: "Open provider settings" }))
       .toBeVisible();
-    await choose("Add fallback", "other / other-model");
-    await expect.element(screen.getByText("Using fallback", { exact: true })).toBeVisible();
+    await choose("Add fallback", "other-model");
+    await expect.element(effective.getByText("Using fallback", { exact: true })).toBeVisible();
     expect(policyLine("Runtime mode")).toContain("Advisory only");
 
-    await choose("Add fallback", "codex / gpt-code");
+    await choose("Add fallback", "gpt-code");
     await screen.getByRole("button", { name: "Move up" }).nth(1).click();
     const fallbacks = screen.getByRole("combobox", { name: "Fallback model" });
-    await expect.element(fallbacks.first()).toHaveTextContent("codex / gpt-code");
+    await expect.element(fallbacks.first().getByText("gpt-code", { exact: true })).toBeVisible();
     expect(policyLine("Runtime mode")).toContain("Provider enforced");
     await screen.getByRole("button", { name: "Remove fallback" }).first().click();
-    await expect.element(fallbacks.first()).toHaveTextContent("other / other-model");
+    await expect.element(fallbacks.first().getByText("other-model", { exact: true })).toBeVisible();
     expect(policyLine("Runtime mode")).toContain("Advisory only");
 
-    await choose("Primary model", "disabled / disabled-model");
-    await expect.element(screen.getByText("Provider disabled", { exact: true })).toBeVisible();
+    await choose("Primary model", "disabled-model");
+    await expect
+      .element(effective.getByText("Provider disabled", { exact: true }).first())
+      .toBeVisible();
     await choose("Primary model", "Auto");
     await expect
       .element(screen.getByRole("link", { name: "Open provider settings" }))
       .not.toBeInTheDocument();
     expect(policyLine("Runtime mode")).toContain("Provider enforced");
 
-    await screen.getByRole("checkbox", { name: "Isolated worktree" }).click();
-    await expect.element(screen.getByText("codex · Shared workspace")).toBeVisible();
+    const workspace = screen.getByRole("group", { name: "Workspace" });
+    const isolated = workspace.getByRole("button", { name: "Isolated worktree" });
+    const shared = workspace.getByRole("button", { name: "Shared workspace" });
+    await expect.element(isolated).toHaveAttribute("aria-pressed", "true");
+    await shared.click();
+    await expect.element(shared).toHaveAttribute("aria-pressed", "true");
+    await expect.element(isolated).toHaveAttribute("aria-pressed", "false");
+    await expect.element(effective.getByText("Shared workspace", { exact: true })).toBeVisible();
     expect(policyLine("Allowed paths")).toContain("Advisory only");
-    await screen.getByRole("checkbox", { name: "Reject changes" }).click();
-    await expect.element(screen.getByText("codex · Isolated worktree")).toBeVisible();
+    await isolated.click();
+    await expect.element(isolated).toHaveAttribute("aria-pressed", "true");
+    await expect.element(effective.getByText("Isolated worktree", { exact: true })).toBeVisible();
+    expect(policyLine("Allowed paths")).toContain("Post-run audit");
+    await shared.click();
+    const writePolicy = screen.getByRole("group", { name: "Write policy" });
+    const readOnly = writePolicy.getByRole("button", { name: "Read-only" });
+    const allowEdits = writePolicy.getByRole("button", { name: "Allow edits" });
+    await expect.element(allowEdits).toHaveAttribute("aria-pressed", "true");
+    await readOnly.click();
+    await expect.element(readOnly).toHaveAttribute("aria-pressed", "true");
+    await expect.element(allowEdits).toHaveAttribute("aria-pressed", "false");
+    await expect.element(effective.getByText("Isolated worktree", { exact: true })).toBeVisible();
     expect(policyLine("Allowed paths")).toContain("Post-run audit");
     await userEvent.fill(
       screen.getByRole("textbox", { name: "Allowed paths, one per line" }),
       "src/**",
     );
-    await screen.getByRole("checkbox", { name: "Reject changes" }).click();
-    await expect.element(screen.getByText("codex · Isolated worktree")).toBeVisible();
+    await allowEdits.click();
+    await expect.element(allowEdits).toHaveAttribute("aria-pressed", "true");
+    await expect.element(effective.getByText("Isolated worktree", { exact: true })).toBeVisible();
     expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("persists changes to individual tool permissions", async () => {
+    const test = fixture("tools", {
+      settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+        capabilityProfiles: { coder: profile() },
+      }),
+    });
+    using writes = interceptWrites();
+    await using screen = await render(test.ui);
+    await screen.getByRole("button", { name: /^Coder/ }).click();
+    for (const name of ["Browser", "Device", "Delegate"]) {
+      const tool = screen.getByRole("button", { name, exact: true });
+      await expect.element(tool).toHaveAttribute("aria-pressed", "false");
+      await tool.click();
+      await expect.element(tool).toHaveAttribute("aria-pressed", "true");
+    }
+    await screen.getByRole("button", { name: "Delegate", exact: true }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
+      .toHaveAttribute("aria-pressed", "false");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(writes).toHaveBeenCalledOnce();
+    expect(test.settings().capabilityProfiles.coder?.tools).toEqual({
+      browser: true,
+      device: true,
+      delegate: false,
+    });
+    await screen.getByRole("button", { name: /^Coder/ }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Browser", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(screen.getByRole("button", { name: "Device", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(screen.getByRole("button", { name: "Delegate", exact: true }))
+      .toHaveAttribute("aria-pressed", "false");
   });
 
   it("validates IDs and creates, edits, and deletes a custom capability", async () => {
@@ -301,6 +444,7 @@ describe("team capability settings", () => {
   it("resets project overrides to the environment profile without erasing sibling settings", async () => {
     const environment = profile({ label: "Environment coder" });
     const project = profile({ label: "Project coder" });
+    const otherProject = profile({ label: "Other project coder" });
     const sibling = profile({ label: "Project tester" });
     const test = fixture("project", {
       settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
@@ -310,7 +454,7 @@ describe("team capability settings", () => {
             defaultAutoPull: true,
             capabilityProfiles: { coder: project, tester: sibling },
           },
-          [projectB]: { defaultAutoPull: false, capabilityProfiles: { coder: project } },
+          [projectB]: { defaultAutoPull: false, capabilityProfiles: { coder: otherProject } },
         },
       }),
       projectIds: [projectA, projectB],
@@ -318,8 +462,39 @@ describe("team capability settings", () => {
     using writes = interceptWrites();
     await using screen = await render(test.ui);
     await expect.element(screen.getByRole("button", { name: /^Project coder/ })).toBeVisible();
-    await screen.getByRole("button", { name: "Reset to environment default" }).first().click();
+    const rowFor = (name: RegExp) =>
+      page.elementLocator(screen.getByRole("button", { name }).element().closest("div.border-b")!);
+    let coderRow = rowFor(/^Project coder/);
+    await expect.element(coderRow.getByText("Varies by project", { exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: /^Project coder/ }).click();
+    await expect
+      .element(
+        screen.getByText(
+          "Projects use different profiles. Saving applies this profile to all selected projects.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+    await userEvent.fill(
+      screen.getByRole("textbox", { name: "Label", exact: true }),
+      "Unified coder",
+    );
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(screen.getByRole("button", { name: /^Unified coder/ })).toBeVisible();
+    coderRow = rowFor(/^Unified coder/);
+    await expect
+      .element(coderRow.getByText("Varies by project", { exact: true }))
+      .not.toBeInTheDocument();
+    expect(
+      test.settings().projectSettingsOverrides[projectA]?.capabilityProfiles?.coder?.label,
+    ).toBe("Unified coder");
+    expect(
+      test.settings().projectSettingsOverrides[projectB]?.capabilityProfiles?.coder?.label,
+    ).toBe("Unified coder");
+    await coderRow.getByRole("button", { name: "Reset to environment default" }).click();
     await expect.element(screen.getByRole("button", { name: /^Environment coder/ })).toBeVisible();
+    coderRow = rowFor(/^Environment coder/);
+    await expect.element(coderRow.getByText("Inherited", { exact: true })).toBeVisible();
     expect(test.settings().projectSettingsOverrides[projectA]).toMatchObject({
       defaultAutoPull: true,
       capabilityProfiles: { tester: sibling },
@@ -328,7 +503,7 @@ describe("team capability settings", () => {
       test.settings().projectSettingsOverrides[projectA]?.capabilityProfiles,
     ).not.toHaveProperty("coder");
     expect(test.settings().projectSettingsOverrides[projectB]?.defaultAutoPull).toBe(false);
-    expect(writes).toHaveBeenCalledOnce();
+    expect(writes).toHaveBeenCalledTimes(2);
     expect(
       test.settings().projectSettingsOverrides[projectB]?.capabilityProfiles?.coder,
     ).toBeUndefined();
@@ -352,6 +527,15 @@ describe("team capability settings", () => {
     await expect.element(screen.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await expect
       .element(screen.getByRole("textbox", { name: "Label", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(screen.getByRole("button", { name: "Browser", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(screen.getByRole("button", { name: "Isolated worktree", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(screen.getByRole("button", { name: "Read-only", exact: true }))
       .toBeDisabled();
     expect(writes).not.toHaveBeenCalled();
   });

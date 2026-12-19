@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, TeamSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ChevronRightIcon, UsersIcon } from "lucide-react";
-import { useState } from "react";
+import { Clock3Icon, WorkflowIcon } from "lucide-react";
 import type { TeamTimelineSummary } from "../../session-logic";
 import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { PublishOutcome, TeamRunDetails } from "./TeamRunInspectorPanel";
-import { useOpenTeamWorker } from "./useTeamLifecycle";
+import { Elapsed, OpenStudio, PublishOutcome, RunStatus } from "./teamPresentation";
+import { useTeamSnapshot, useTeamVisibility } from "./useTeamSnapshot";
 
 export function TeamRunSummaryCard({
   environmentId,
@@ -22,63 +19,49 @@ export function TeamRunSummaryCard({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.teamProtocolVersion !== undefined,
   );
-  const get = useAtomCommand(serverEnvironment.team.get);
-  const onOpenWorker = useOpenTeamWorker(scopeThreadRef(environmentId, summary.parentThreadId));
-  const [expanded, setExpanded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null);
+  const { visible, observe } = useTeamVisibility();
+  const snapshot = useTeamSnapshot(
+    environmentId,
+    summary.parentThreadId,
+    summary.teamId,
+    enabled && visible,
+  );
   if (!enabled) return null;
   const version = summary.reqVersion ?? snapshot?.reqVersion;
-  const outcome = summary.publishOutcome ?? snapshot?.publishOutcome;
-  const toggle = async () => {
-    setExpanded(!expanded);
-    if (expanded || snapshot || loading) return;
-    setLoading(true);
-    const result = await get({
-      environmentId,
-      input: { threadId: summary.parentThreadId, teamId: summary.teamId },
-    });
-    if (result._tag === "Success") setSnapshot(result.value.activeRun ?? null);
-    setLoading(false);
-  };
+  const outcome =
+    summary.publishOutcome ?? snapshot?.publishOutcome ?? snapshot?.integration?.publishOutcome;
+  const completed = summary.completedAt ?? snapshot?.completedAt;
+  const nodes = snapshot?.dag.phases.flatMap((phase) => phase.nodes);
   return (
-    <section className="rounded-xl border text-sm">
-      <button
-        type="button"
-        className="flex w-full cursor-pointer items-center gap-2 p-3 text-start"
-        aria-expanded={expanded}
-        onClick={() => void toggle()}
-      >
-        <UsersIcon className="size-4 shrink-0" />
-        <span className="shrink-0 font-medium">
-          {summary.status === "completed"
-            ? gt`Team completed`
-            : summary.status === "cancelled"
-              ? gt`Team cancelled`
-              : gt`Team failed`}
-          {version !== undefined ? ` · V${version}` : null}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">
-          {summary.goal ?? snapshot?.ledger.goal}
-        </span>
-        {outcome ? <PublishOutcome outcome={outcome} /> : null}
-        <ChevronRightIcon className={expanded ? "size-4 rotate-90" : "size-4"} />
-      </button>
-      {expanded ? (
-        <div className="border-t p-3">
-          {snapshot ? (
-            <TeamRunDetails
-              run={snapshot}
-              environmentId={environmentId}
-              onOpenWorker={onOpenWorker}
-            />
-          ) : loading ? (
-            gt`Loading…`
-          ) : (
-            gt`Team details unavailable`
-          )}
+    <section
+      ref={observe}
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-card px-3.5 py-3 text-xs shadow-xs"
+    >
+      <div className="min-w-0 flex-1 basis-52 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <RunStatus status={summary.status} />
+          {outcome && <PublishOutcome outcome={outcome} />}
+          {version !== undefined && <span className="text-muted-foreground">V{version}</span>}
         </div>
-      ) : null}
+        <p className="line-clamp-2 text-sm font-medium wrap-anywhere">
+          {summary.goal ?? snapshot?.ledger.goal}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 tabular-nums text-muted-foreground">
+        {completed && (
+          <>
+            <Clock3Icon className="size-3.5" />
+            <Elapsed start={summary.createdAt} end={completed} />
+          </>
+        )}
+        {nodes && (
+          <>
+            <WorkflowIcon className="size-3.5" />
+            {gt`Nodes`} {nodes.length}
+          </>
+        )}
+      </div>
+      <OpenStudio environmentId={environmentId} run={summary} replay />
     </section>
   );
 }

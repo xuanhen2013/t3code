@@ -113,7 +113,7 @@ export type TimelineAttempt = Pick<
 
 export type TeamTimelineSummary = TeamThreadAnchor["summaryAnchors"][number] &
   Pick<TeamRunSummary, "parentThreadId"> &
-  Partial<Pick<TeamRunSummary, "goal" | "reqVersion" | "publishOutcome">>;
+  Partial<Pick<TeamRunSummary, "goal" | "reqVersion" | "publishOutcome" | "completedAt">>;
 
 export type TeamTimelineState = Pick<TeamThreadState, "proposals" | "archivedRuns"> & {
   readonly anchor?: TeamThreadAnchor | null;
@@ -209,7 +209,7 @@ export function interleaveTeamEntries(
   )
     return entries;
   // A snapshot contains one page of summaries. Older runs retain their original
-  // position via the index, with full details requested only on expansion.
+  // position via the index, with full details requested only for visible receipts.
   let summaries: readonly TeamTimelineSummary[] = team.archivedRuns;
   if (team.anchor && team.anchor.summaryAnchors.length > summaries.length) {
     const { parentThreadId, summaryAnchors } = team.anchor;

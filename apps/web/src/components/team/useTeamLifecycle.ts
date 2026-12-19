@@ -131,35 +131,10 @@ export function useTeamLifecycle(activeThreadRef: ScopedThreadRef | null) {
   const anchor = useAtomValue(
     serverEnvironment.team.anchorAtom(thread.state ? activeThreadRef : null),
   );
-  const onOpenWorker = useOpenTeamWorker(activeThreadRef);
-  const m = useMessages();
-  const send = useAtomCommand(serverEnvironment.team.command, { reportFailure: false });
-  const canOperate = useAtomValue(
-    serverEnvironment.team.command.permissionAtom(activeThreadRef?.environmentId ?? null),
-  );
   const [intent, setIntent] = useState<{ key: string; value: TeamIntent } | null>(null);
   const intentKey = run ? JSON.stringify([activeThreadRef?.environmentId, run.teamId]) : "";
-  const controls =
-    run && activeThreadRef
-      ? {
-          run,
-          environmentId: activeThreadRef.environmentId,
-          canOperate,
-          onOpenWorker,
-          onCommand: (command: TeamCommand) => {
-            void send({
-              environmentId: activeThreadRef.environmentId,
-              input: {
-                threadId: run.parentThreadId,
-                teamId: run.teamId,
-                expectedRevision: run.revision,
-                requestId: newMessageId(),
-                command,
-              },
-            }).then((result) => reportTeamFailure(result, m));
-          },
-        }
-      : null;
+  const m = useMessages();
+  const controls = useTeamControls(activeThreadRef, run);
   return {
     loading: thread.loading,
     detailLoading: thread.detailLoading,
@@ -176,4 +151,33 @@ export function useTeamLifecycle(activeThreadRef: ScopedThreadRef | null) {
     now: controls ? teamNowItem(controls, m) : null,
     attention: controls ? teamAttentionNowItem(controls, m) : null,
   };
+}
+
+export function useTeamControls(activeThreadRef: ScopedThreadRef | null, run: TeamSnapshot | null) {
+  const onOpenWorker = useOpenTeamWorker(activeThreadRef);
+  const m = useMessages();
+  const send = useAtomCommand(serverEnvironment.team.command, { reportFailure: false });
+  const canOperate = useAtomValue(
+    serverEnvironment.team.command.permissionAtom(activeThreadRef?.environmentId ?? null),
+  );
+  return run && activeThreadRef
+    ? {
+        run,
+        environmentId: activeThreadRef.environmentId,
+        canOperate,
+        onOpenWorker,
+        onCommand: (command: TeamCommand) => {
+          void send({
+            environmentId: activeThreadRef.environmentId,
+            input: {
+              threadId: run.parentThreadId,
+              teamId: run.teamId,
+              expectedRevision: run.revision,
+              requestId: newMessageId(),
+              command,
+            },
+          }).then((result) => reportTeamFailure(result, m));
+        },
+      }
+    : null;
 }
