@@ -22,6 +22,7 @@ import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityAppendsSystemPrompt,
+  restrictAntigravityMcp,
   antigravityPermissionDisposition,
   antigravityPermissionMode,
   antigravityRuntimeModeForSessionMode,
@@ -174,8 +175,9 @@ export function makeAntigravityAcpAdapterFlavor(
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
+      const workbenchReadOnly = input.runtimePolicy.workbenchReadOnly === true;
       const profileMcpLogFile =
-        profileDirectory === undefined
+        workbenchReadOnly || profileDirectory === undefined
           ? undefined
           : options.path.join(
               profileDirectory,
@@ -189,7 +191,8 @@ export function makeAntigravityAcpAdapterFlavor(
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
-            ...input,
+            ...(workbenchReadOnly ? restrictAntigravityMcp(input, true) : input),
+            workbenchReadOnly,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
@@ -438,7 +441,8 @@ export function makeAntigravityAcpAdapterFlavor(
         mapError: (cause) => cause,
       });
     }),
-    sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
+    sessionModeForPolicy: (policy) =>
+      policy.workbenchReadOnly ? "default" : antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
     clientFileSystem: {
       readTextFile: (request, cwd, extraRoots) =>

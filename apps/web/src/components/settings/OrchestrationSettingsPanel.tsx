@@ -17,7 +17,8 @@ import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { ModelChoice, readyModels } from "../workbench/ModelChoice";
+import { ModelChoice } from "../workbench/ModelChoice";
+import { readyModels, isReadOnlyModel } from "../workbench/modelPool";
 import { SettingsPageContainer, SettingsSection, SettingsRow } from "./settingsLayout";
 
 type Overrides = NonNullable<
@@ -77,7 +78,7 @@ export function OrchestrationSettingsPanel({
   const preferences = resolveProjectSettings(settings, projectIds[0] ?? null).settings
     .workbenchPreferences;
   const pools = (projectIds.length ? projectIds : [null]).map((id) => readyModels(config, id));
-  const pool = (pools[0] ?? []).filter(({ selection }) =>
+  const executionPool = (pools[0] ?? []).filter(({ selection }) =>
     pools.every((rows) =>
       rows.some(
         (p) =>
@@ -85,6 +86,7 @@ export function OrchestrationSettingsPanel({
       ),
     ),
   );
+  const pool = executionPool.filter(isReadOnlyModel);
   const publishers = [
     ...new Set(pool.flatMap((p) => (p.identity.publisher ? [p.identity.publisher] : []))),
   ];
@@ -126,7 +128,7 @@ export function OrchestrationSettingsPanel({
             control={
               <div className="w-48 max-w-[45vw]">
                 <ModelChoice
-                  pool={pool}
+                  pool={slot === "execute" ? executionPool : pool}
                   label={slots[slot]}
                   disabled={disabled}
                   value={preferences.models[slot]}
@@ -212,7 +214,7 @@ export function OrchestrationSettingsPanel({
                 : ""}{" "}
             </strong>
           )}
-          {gt`Probes and reviews are read-only. Models work independently within each round. Publishing requires your approval.`}
+          {gt`Council and Probe only use providers that enforce read-only access (Codex, Claude and Antigravity). Builds run in isolated worktrees. Models work independently within each round. Publishing requires your approval.`}
         </p>
       </div>
     </SettingsPageContainer>

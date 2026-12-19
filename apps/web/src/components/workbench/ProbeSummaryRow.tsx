@@ -1,10 +1,10 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useWorkbench } from "./useWorkbench";
+import { WaveControls, currentParticipants } from "./WaveControls";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ScanSearchIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
-import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Pin } from "./EvidencePins";
 import type { WaveRowProps } from "./WaveRow";
@@ -13,8 +13,10 @@ export function ProbeSummaryRow({ environmentId, wave }: WaveRowProps) {
   const gt = useGT();
   const m = useMessages();
   const thread = { environmentId, threadId: wave.parentThreadId };
-  const snapshot = useAtomValue(serverEnvironment.workbench.threadAtom(thread));
+  const editor = useWorkbench(thread);
+  const { snapshot, error } = editor;
   const attempts = snapshot?.attempts.filter((a) => a.waveId === wave.id) ?? [];
+  const rows = currentParticipants(wave, attempts);
   const ids = new Set(attempts.map((a) => a.id));
   const pins =
     snapshot?.spec?.blocks.flatMap((b) =>
@@ -49,6 +51,7 @@ export function ProbeSummaryRow({ environmentId, wave }: WaveRowProps) {
             <Pin key={b.blockId} item={b.content} thread={thread} />
           ))}
         </div>
+        <WaveControls wave={wave} rows={rows} attemptCount={attempts.length} editor={editor} />
         <Button
           variant="ghost-muted"
           size="icon-xs"
@@ -59,9 +62,14 @@ export function ProbeSummaryRow({ environmentId, wave }: WaveRowProps) {
           <ChevronDownIcon className={cn(open && "rotate-180")} />
         </Button>
       </div>
+      {error && (
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+      )}
       {open && (
         <p className="overflow-x-auto whitespace-nowrap ps-5">
-          {attempts.find((a) => a.error)?.error ??
+          {rows.find((a) => a.error)?.error ??
             (pins.map((b) => b.content.claim).join(" · ") || wave.intent)}
         </p>
       )}

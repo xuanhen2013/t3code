@@ -64,10 +64,6 @@ export function reduceCouncil(round: readonly CouncilParticipant[]): CouncilSumm
     options.length === 1 &&
     !objections.size &&
     questions.size === 0;
-  if (missing.length)
-    blindSpots.add("Missing responses: " + missing.map((p) => p.slotId).join(", "));
-  if (unanimous && !blindSpots.size)
-    blindSpots.add("No dissenting view was recorded. Shared assumptions may be untested.");
   return {
     unanimous,
     participants,

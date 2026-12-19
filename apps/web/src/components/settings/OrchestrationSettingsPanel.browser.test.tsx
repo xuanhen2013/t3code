@@ -32,6 +32,8 @@ const projectA = ProjectId.make("orchestration-project-a");
 const projectB = ProjectId.make("orchestration-project-b");
 const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
+const gemini = { instanceId: ProviderInstanceId.make("antigravity_ios"), model: "gemini-4-carbon" };
+const buildOnly = { instanceId: ProviderInstanceId.make("pi"), model: "build-model" };
 const provider = (selection: typeof codex, driver: string): ServerProvider => ({
   instanceId: selection.instanceId,
   driver: ProviderDriverKind.make(driver),
@@ -75,7 +77,12 @@ function fixture(
     keybindingsConfigPath: "/workspace/keybindings.json",
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     issues: [],
-    providers: [provider(codex, "codex"), provider(claude, "claudeAgent")],
+    providers: [
+      provider(codex, "codex"),
+      provider(claude, "claudeAgent"),
+      provider(gemini, "antigravity"),
+      provider(buildOnly, "pi"),
+    ],
     availableEditors: [],
     observability: {
       logsDirectoryPath: "/workspace/logs",
@@ -154,6 +161,33 @@ async function choose(label: string, option: string) {
 }
 
 describe("orchestration settings", () => {
+  it("offers all enabled models for execution and only read-only models for Council and Probe", async () => {
+    const test = fixture("model-pools");
+    await using screen = await render(test.ui);
+    using _writes = interceptWrites();
+    await expect.element(screen.getByText("google", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("openai", { exact: true })).toBeVisible();
+    await choose("Execute", buildOnly.model);
+    await vi.waitFor(() =>
+      expect(test.settings().workbenchPreferences.models.execute).toEqual(buildOnly),
+    );
+    for (const [slot, label] of [
+      ["challenge", "Challenge and audit"],
+      ["explore", "Explore"],
+    ] as const) {
+      await page.getByRole("combobox", { name: label, exact: true }).click();
+      await expect.element(page.getByRole("option", { name: /gpt-5.4/ })).toBeVisible();
+      await expect.element(page.getByRole("option", { name: /claude-sonnet/ })).toBeVisible();
+      await expect
+        .element(page.getByRole("option", { name: /build-model/ }))
+        .not.toBeInTheDocument();
+      await page.getByRole("option", { name: /gemini-4-carbon/ }).click();
+      await vi.waitFor(() =>
+        expect(test.settings().workbenchPreferences.models[slot]).toEqual(gemini),
+      );
+    }
+  });
+
   it("saves all three model slots, diversity, and working conventions on the environment", async () => {
     const test = fixture("environment");
     await using screen = await render(test.ui);

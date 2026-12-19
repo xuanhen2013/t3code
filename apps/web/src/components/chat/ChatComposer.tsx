@@ -5289,12 +5289,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               </div>
             ) : null}
-            {props.workbenchAvailable && waveDraft && (
+            {/* A persisted choice must remain removable if the server loses support. */}
+            {waveDraft && !isEditingQueuedMessage && (
               <Suspense fallback={null}>
                 <WaveChip
                   environmentId={environmentId}
                   projectId={activeProjectId}
                   wave={waveDraft}
+                  disabled={!props.workbenchAvailable}
                   onChange={(next) => setWaveDraft(composerDraftTarget, next)}
                 />
               </Suspense>

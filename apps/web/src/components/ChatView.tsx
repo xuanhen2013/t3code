@@ -1377,9 +1377,6 @@ export default function ChatView(props: ChatViewProps) {
         .getState()
         .presentSpec(activeThreadRef, specId, view.innerWidth > 980 && !prefersPlanSidebarSheet);
   }, [specId, activeThreadRef, view, prefersPlanSidebarSheet, workbench?.threadId]);
-  const openSpec = useStableCallback(() => {
-    if (activeThreadRef) useRightPanelStore.getState().open(activeThreadRef, "spec");
-  });
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
@@ -2221,7 +2218,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.lineage.workbenchWorker === true || activeThread?.lineage.teamWorker === true;
   const workbenchEnabled =
     workbenchAvailable &&
-    isServerThread &&
+    (isServerThread || (isLocalDraftThread && activeProject !== null)) &&
     !embedded &&
     !workerManaged &&
     activeThread?.lineage.relationshipToParent !== "subagent" &&
@@ -3661,7 +3658,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend } = useComposerSend({
+  const { onSend, captureDetachedSend, openSpec } = useComposerSend({
     workbenchEnabled,
     workerManaged,
     environmentId,

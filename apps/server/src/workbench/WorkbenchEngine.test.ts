@@ -14,9 +14,9 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import { control, finishAttempt, resolveAction, startWave } from "./WorkbenchEngine.ts";
+import { control, finishAttempt, patchSpec, resolveAction, startWave } from "./WorkbenchEngine.ts";
 import * as WorkbenchStore from "./WorkbenchStore.ts";
-import { intersectLimits } from "./WorkbenchWorkers.ts";
+import { intersectLimits, makeSourceValidator } from "./WorkbenchWorkers.ts";
 
 const decodeResolveInput = Schema.decodeEffect(WorkbenchResolveActionInput);
 const environmentId = EnvironmentId.make("environment:workbench");
@@ -214,6 +214,111 @@ describe("Workbench engine transitions", () => {
       ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "keeps a frozen spec across rounds and resolves a re-challenge after a lock change",
+    () =>
+      withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkbenchStore.WorkbenchStore;
+          yield* store.transact(resource, (state) =>
+            patchSpec(
+              environmentId,
+              state,
+              {
+                blockId: "decision",
+                expectedBlockVersion: 0,
+                value: {
+                  kind: "decision",
+                  content: { conclusion: "Original", rationale: "Initial" },
+                },
+              },
+              true,
+            ),
+          );
+          const started = yield* store.transact(resource, (state) =>
+            startWave(
+              state,
+              {
+                threadId,
+                requestId: "recheck",
+                kind: "council",
+                intent: "Revisit",
+                target: { kind: "block", blockId: "decision" },
+              },
+              prepared(2),
+            ),
+          );
+          const waveId = started!.wave!.id;
+          const key = { ...resource, waveId };
+          const finish = Effect.fnUntraced(function* () {
+            for (const job of yield* store.effects(waveId)) {
+              if (job.kind === "dispatch")
+                yield* store.transact(key, (state) =>
+                  finishAttempt(environmentId, state, job, {
+                    kind: "opinion",
+                    value: opinion("Updated"),
+                  }),
+                );
+            }
+          });
+          yield* finish();
+          yield* store.transact(resource, (state) =>
+            patchSpec(
+              environmentId,
+              state,
+              {
+                blockId: "decision",
+                expectedBlockVersion: 1,
+                lockedByHuman: false,
+              },
+              true,
+            ),
+          );
+          yield* store.transact(key, (state) => {
+            const next = control(
+              state,
+              {
+                waveId,
+                threadId,
+                requestId: "next",
+                command: "next_round",
+                expectedRevision: state.wave!.revision,
+              },
+              { runtimeMode: "approval-required", interactionMode: "default" },
+            );
+            const packet: unknown = JSON.parse(next.context!.packet);
+            expect(packet).toMatchObject({
+              spec: expect.stringContaining("🔒 decision [decision] Original"),
+            });
+            expect(next.context!.packet).not.toContain("Reason for");
+            expect(next.context!.packet).not.toContain("result-");
+            return next;
+          });
+          yield* finish();
+          const action = (yield* store.get(threadId)).actions[0]!;
+          yield* store.transact(key, (state) =>
+            resolveAction(environmentId, state, {
+              threadId,
+              requestId: "accept",
+              ...action,
+              decision: "accept",
+              option: "Updated",
+            }),
+          );
+          const decided = yield* store.get(threadId);
+          expect(decided.actions).toEqual([]);
+          expect(decided.spec?.blocks).toMatchObject([
+            {
+              blockId: "decision",
+              blockVersion: 3,
+              lockedByHuman: true,
+              content: { conclusion: "Updated", sourceWaveId: waveId },
+            },
+          ]);
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("records a custom Council decision without attributing it to an opinion", () =>
     withStore(
       Effect.gen(function* () {
@@ -285,6 +390,7 @@ describe("Workbench engine transitions", () => {
     withStore(
       Effect.gen(function* () {
         const store = yield* WorkbenchStore.WorkbenchStore;
+        const validateSources = yield* makeSourceValidator;
         const target = {
           kind: "diff" as const,
           baseSha: "a".repeat(40),
@@ -294,8 +400,15 @@ describe("Workbench engine transitions", () => {
         const started = yield* store.transact(resource, (state) =>
           startWave(
             state,
-            { threadId, requestId: "audit", kind: "council", intent: "Audit this diff", target },
-            prepared(4),
+            {
+              threadId,
+              requestId: "audit",
+              kind: "council",
+              intent: "Audit this diff",
+              target,
+              overrides: { instructions: "Check bounds" },
+            },
+            { ...prepared(4), habits: "Prefer small changes" },
             { body, target },
           ),
         );
@@ -325,7 +438,13 @@ describe("Workbench engine transitions", () => {
               },
               index === 3
                 ? undefined
-                : { kind: "opinion", value: opinion(index === 2 ? "Reject" : "Approve") },
+                : {
+                    kind: "opinion",
+                    value: {
+                      ...opinion(index === 2 ? "Reject" : "Approve"),
+                      openQuestions: index === 2 ? [`Check result-${attempts[0]!.id}`] : [],
+                    },
+                  },
               index === 3 ? "No response" : undefined,
             ),
           );
@@ -361,15 +480,60 @@ describe("Workbench engine transitions", () => {
           const packet: unknown = JSON.parse(next.context!.packet);
           expect(packet).toMatchObject({
             intent: "Audit this diff",
+            diff: body,
+            artifactId,
+            instructions: "Check bounds",
+            habits: "Prefer small changes",
+            blindSpots: [],
+            openQuestions: ["Check …"],
             previous: [
-              { option: "Approve", reasons: ["Reason for Approve"], responses: 2 },
-              { option: "Reject", reasons: ["Reason for Reject"], responses: 1 },
+              { option: "Approve", responses: 2 },
+              { option: "Reject", responses: 1 },
             ],
           });
-          expect(JSON.stringify(packet)).not.toContain(`result-${attempts[0]?.id}`);
-          expect(JSON.stringify(packet)).not.toContain(body);
+          expect(next.context!.packet).not.toContain("result-");
+          expect(next.context!.packet).not.toContain("slot-");
+          expect(next.context!.packet).not.toContain("Reason for");
           return next;
         });
+        const job = (yield* store.effects(waveId)).find((job) => job.kind === "dispatch");
+        if (!job) throw new Error("Missing second round job");
+        const work = yield* store.work(job);
+        if (!work) throw new Error("Missing second round");
+        expect(work.attempt.round).toBe(2);
+        const cite = (id: string) =>
+          validateSources(
+            threadId,
+            work.context.cwd,
+            [{ kind: "artifact", artifactId: id }],
+            work.attempt.input,
+          );
+        yield* cite(artifactId);
+        expect(yield* cite(`result-${attempts[0]?.id}`).pipe(Effect.flip)).toMatchObject({
+          code: "invalid_request",
+        });
+        for (const next of yield* store.effects(waveId)) {
+          if (next.kind === "dispatch")
+            yield* store.transact({ ...resource, waveId }, (state) =>
+              finishAttempt(environmentId, state, next, {
+                kind: "opinion",
+                value: opinion("Approve"),
+              }),
+            );
+        }
+        const action = (yield* store.get(threadId)).actions[0]!;
+        yield* store.transact({ ...resource, waveId }, (state) =>
+          resolveAction(environmentId, state, {
+            ...action,
+            threadId,
+            requestId: "dismiss",
+            decision: "reject",
+          }),
+        );
+        const dismissed = yield* store.get(threadId);
+        expect(dismissed.actions).toEqual([]);
+        expect(dismissed.waves[0]).toMatchObject({ status: "cancelled", waitReasons: [] });
+        expect(dismissed.spec?.blocks).toEqual([]);
       }),
     ).pipe(Effect.provide(layerTest)),
   );

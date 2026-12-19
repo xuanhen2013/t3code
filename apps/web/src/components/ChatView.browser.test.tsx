@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
   WorkbenchRpcError,
   ThreadId,
   WS_METHODS,
@@ -784,71 +785,213 @@ it("keeps editor focus and the active Diff when a Spec arrives", async () => {
   await expect.element(editor).toHaveFocus();
 });
 
-it("arms /council, applies a challenge-model override, and starts the wave", async () => {
-  const thread = threadWithHistory("council-composer", 1);
-  using _environment = installFakeEnvironment([thread], {
-    workbenchProtocolVersion: 1,
-    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
-    acceptCommands: true,
-  });
-  const subscriptions: WorkbenchSubscribeInput[] = [];
-  using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
-  const starts: WorkbenchStartWaveInput[] = [];
-  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
-    starts.push(input);
-    return Effect.succeed({ seq: 1, specRevision: 1 });
-  });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
-  const editor = page.getByTestId("composer-editor");
-  await userEvent.click(editor);
-  await insertText("/");
-  for (const [command, icon] of [
-    ["council", "landmark"],
-    ["probe", "scan-search"],
-    ["spec", "clipboard-list"],
-  ] as const) {
-    const option = page.getByRole("option", { name: new RegExp(`/${command}`) });
-    await expect.element(option).toBeVisible();
-    expect(option.element().querySelector(`svg.lucide-${icon}`)).not.toBeNull();
-  }
-  await page.getByRole("option", { name: /\/council/ }).click();
-  const choice = page.getByRole("combobox", { name: "Challenge model" });
-  await expect.element(choice).toBeVisible();
-  await expect.element(editor).toHaveTextContent("");
-  await choice.click();
-  await page.getByRole("option", { name: /claude-opus-4-6/ }).click();
-  await userEvent.click(editor);
-  await insertText("Review this design");
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(starts).toHaveLength(1));
-  expect(starts[0]).toMatchObject({
-    threadId: thread.id,
-    requestId: expect.any(String),
-    kind: "council",
-    intent: "Review this design",
-    overrides: {
-      participants: [
-        { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.4" },
-        { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
+it.each(["council", "probe", "spec"] as const)(
+  "promotes a project draft to an idle thread for /%s without sending a provider message",
+  async (command) => {
+    using _environment = installFakeEnvironment([], {
+      workbenchProtocolVersion: 1,
+      providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+      acceptCommands: true,
+    });
+    const draftId = DraftId.make("draft-workbench-" + command);
+    const threadId = ThreadId.make("thread-workbench-" + command);
+    const ref = scopeThreadRef(ENVIRONMENT_ID, threadId);
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
+    const starts: WorkbenchStartWaveInput[] = [];
+    using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+      expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(ref);
+      starts.push(input);
+      return Effect.succeed({ seq: 1, specRevision: 1 });
+    });
+    using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
+    await userEvent.click(editor);
+    if (command === "probe") {
+      await insertText("/probe Inspect this project");
+      await userEvent.keyboard("{Enter}");
+    } else {
+      await insertText("/" + command);
+      await page.getByRole("option", { name: new RegExp("/" + command) }).click();
+      if (command === "council") {
+        await expect.element(page.getByRole("combobox", { name: "Challenge model" })).toBeVisible();
+        await userEvent.click(editor);
+        await insertText("Inspect this project");
+        await userEvent.keyboard("{Enter}");
+      }
+    }
+    await vi.waitFor(() =>
+      expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(ref),
+    );
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${threadId}`),
+    );
+    const creates = dispatchedCommands().filter((c) => c.type === "thread.create");
+    expect(creates).toMatchObject([{ threadId, projectId: PROJECT_ID }]);
+    expect(creates[0]).not.toHaveProperty("initialMessage");
+    if (command === "spec") {
+      await expect
+        .element(page.getByRole("button", { name: "Living Spec", exact: true }).first())
+        .toBeVisible();
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen,
+      ).toBe(true);
+      expect(starts).toEqual([]);
+    } else {
+      await vi.waitFor(() =>
+        expect(starts).toMatchObject([{ threadId, kind: command, intent: "Inspect this project" }]),
+      );
+      await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toBe(""));
+      await expect
+        .element(page.getByRole("combobox", { name: "Challenge model" }))
+        .not.toBeInTheDocument();
+    }
+    expect(dispatchedCommands().filter((c) => c.type === "message.dispatch")).toEqual([]);
+    expect(launch.calls).toEqual([]);
+  },
+);
+
+it.each(["council", "probe", "spec", "saved choice"])(
+  "intercepts %s when the server lacks workbench support",
+  async (command) => {
+    const thread = threadWithHistory("unavailable-" + command.replaceAll(" ", "-"), 1);
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    const saved = command === "saved choice";
+    if (saved)
+      useComposerDraftStore
+        .getState()
+        .setWaveDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id), { kind: "council" });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    const text = (saved ? "" : "/" + command + " ") + "Inspect this project";
+    await insertText(text);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText(/This command needs a project/).first()).toBeVisible();
+    if (saved) {
+      const choice = page.getByRole("combobox", { name: "Challenge model" });
+      await expect.element(choice).toBeDisabled();
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await expect.element(choice).not.toBeInTheDocument();
+    }
+    await expect.element(editor).toHaveTextContent(text);
+    expect(dispatchedCommands().filter((c) => c.type === "message.dispatch")).toEqual([]);
+  },
+);
+
+it.each(["codex", "pi"])(
+  "pairs a manual /council challenge with a read-only lead on %s threads",
+  async (driver) => {
+    const buildOnly = { instanceId: ProviderInstanceId.make("pi"), model: "build-model" };
+    const thread = threadWithHistory(
+      "council-composer-" + driver,
+      1,
+      driver === "pi" ? buildOnly : undefined,
+    );
+    const challenge = { instanceId: "antigravity_ios", model: "gemini-4-carbon" };
+    using _environment = installFakeEnvironment([thread], {
+      workbenchProtocolVersion: 1,
+      settings: {
+        providerInstances: {
+          pi: { driver: "pi", enabled: true },
+          antigravity_ios: { driver: "antigravity", enabled: true },
+        },
+      },
+      providers: [
+        CODEX_PROVIDER,
+        ...[buildOnly, challenge].map(({ instanceId, model }) => ({
+          ...CODEX_PROVIDER,
+          instanceId,
+          driver: instanceId === "pi" ? "pi" : "antigravity",
+          models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+        })),
       ],
-    },
-  });
-  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
-  await expect.element(choice).not.toBeInTheDocument();
-});
+      acceptCommands: true,
+    });
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
+    const starts: WorkbenchStartWaveInput[] = [];
+    using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+      starts.push(input);
+      return Effect.succeed({ seq: 1, specRevision: 1 });
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await insertText("/");
+    for (const [command, icon] of [
+      ["council", "landmark"],
+      ["probe", "scan-search"],
+      ["spec", "clipboard-list"],
+    ] as const) {
+      const option = page.getByRole("option", { name: new RegExp(`/${command}`) });
+      await expect.element(option).toBeVisible();
+      expect(option.element().querySelector(`svg.lucide-${icon}`)).not.toBeNull();
+    }
+    await page.getByRole("option", { name: /\/council/ }).click();
+    const choice = page.getByRole("combobox", { name: "Challenge model" });
+    await expect.element(choice).toBeVisible();
+    await expect.element(editor).toHaveTextContent("");
+    await choice.click();
+    await expect.element(page.getByRole("option", { name: /gemini-4-carbon/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /build-model/ })).not.toBeInTheDocument();
+    await page.getByRole("option", { name: /gemini-4-carbon/ }).click();
+    await userEvent.click(editor);
+    await insertText("Review this design");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).toMatchObject({
+      threadId: thread.id,
+      requestId: expect.any(String),
+      kind: "council",
+      intent: "Review this design",
+      overrides: {
+        participants: [{ instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.4" }, challenge],
+      },
+    });
+    expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual(
+      [],
+    );
+    await expect.element(choice).not.toBeInTheDocument();
+  },
+);
 
 it("keeps a Council draft and its model override when starting the wave fails", async () => {
   const thread = threadWithHistory("council-retry", 1);

@@ -20,13 +20,13 @@ const participant = (
 });
 
 describe("Council reducer", () => {
-  it("recognizes complete unanimous agreement while preserving a shared-assumption warning", () => {
+  it("recognizes complete unanimous agreement without inventing risks", () => {
     const summary = reduceCouncil([participant("b", " USE CACHE "), participant("a", "use cache")]);
     expect(summary.unanimous).toBe(true);
     expect(summary.participants.map(({ slotId }) => slotId)).toEqual(["a", "b"]);
     expect(summary.options).toMatchObject([{ opinionRefs: ["opinion-a", "opinion-b"] }]);
     expect(summary.minorityRefs).toEqual([]);
-    expect(summary.blindSpots).not.toEqual([]);
+    expect(summary.blindSpots).toEqual([]);
   });
 
   it("retains minority opinions, risks and missing participants instead of declaring consensus", () => {
@@ -67,9 +67,7 @@ describe("Council reducer", () => {
       undefined,
       undefined,
     ]);
-    expect(summary.blindSpots).toEqual(
-      expect.arrayContaining(["Stale data", "Missing responses: d"]),
-    );
+    expect(summary.blindSpots).toEqual(["Stale data"]);
     expect(summary.participants).toContainEqual({
       slotId: "d",
       attemptId: "attempt-d",

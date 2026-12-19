@@ -254,7 +254,7 @@ export const Wave = Schema.Struct({
   updatedAt: IsoDateTime,
   completedAt: Schema.optionalKey(IsoDateTime),
   summary: Schema.optionalKey(CouncilSummary),
-  diversityNotice: Schema.optionalKey(Text),
+  diversityUnverified: Schema.optionalKey(Schema.Boolean),
 });
 export type Wave = typeof Wave.Type;
 export const Attempt = Schema.Struct({
@@ -271,7 +271,7 @@ export const Attempt = Schema.Struct({
   status: Schema.Literals([...states, "stale"]),
   resultRef: Schema.optionalKey(Id),
   candidateId: Schema.optionalKey(Id),
-  readOnly: Schema.Literals(["codex_sandbox", "claude_tools", "no_tools"]),
+  readOnly: Schema.Literals(["codex_sandbox", "claude_tools", "acp_readonly", "no_tools"]),
   error: Schema.optionalKey(Text),
   startedAt: Schema.optionalKey(IsoDateTime),
   completedAt: Schema.optionalKey(IsoDateTime),

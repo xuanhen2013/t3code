@@ -24,6 +24,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  isolatedAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -395,6 +396,35 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       Effect.provideService(HostProcess.IsExecutable, true),
       Effect.provideService(HostProcess.ExecutablePath, "/packaged/t3"),
     ),
+  );
+
+  it.effect("starts read-only workers without the instance's MCP config or plugins", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const profile = yield* prepareAntigravityProfile({
+        profileDirectory: path.join(root, "profile"),
+        userHome: root,
+      });
+      yield* fs.makeDirectory(path.join(profile.geminiHome, "config", "plugins"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(path.join(profile.geminiHome, "config", "mcp_config.json"), "{}");
+      const isolated = yield* isolatedAntigravityProfile(profile);
+      const spawn = buildAntigravityAcpSpawnInput({
+        installation: { executablePath: "agy" },
+        profile: isolated,
+        cwd: root,
+        workbenchReadOnly: true,
+      });
+      expect(spawn.args).toContain("--include-default-customizations=false");
+      expect(spawn.env?.GEMINI_HOME).toBe(isolated.geminiHome);
+      expect(yield* fs.exists(path.join(isolated.geminiHome, "config"))).toBe(false);
+      expect(yield* fs.realPath(isolated.acpDirectory)).toBe(
+        yield* fs.realPath(profile.acpDirectory),
+      );
+    }),
   );
 
   it.effect("preflights the no-browser helper and creates private directories only", () =>

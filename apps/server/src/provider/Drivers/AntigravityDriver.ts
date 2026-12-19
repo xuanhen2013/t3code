@@ -73,6 +73,7 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  isolatedAntigravityProfile,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -626,6 +627,7 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      workbenchReadOnly = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -676,11 +678,28 @@ export const AntigravityDriver: ProviderDriver<
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      );
+      const activeProfile = workbenchReadOnly
+        ? yield* isolatedAntigravityProfile(profile).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: "Could not isolate the Antigravity read-only profile.",
+                  cause,
+                }),
+            ),
+          )
+        : profile;
+      const profileMcpNames = workbenchReadOnly
+        ? []
+        : yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
       const logFile =
         profileMcpLogFile === undefined
           ? undefined
@@ -695,7 +714,8 @@ export const AntigravityDriver: ProviderDriver<
         profileMcpNames,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
-          profile,
+          profile: activeProfile,
+          workbenchReadOnly,
           cwd,
           baseEnv,
           auth,
@@ -771,6 +791,7 @@ export const AntigravityDriver: ProviderDriver<
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
+        runtimeInput.workbenchReadOnly,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
       const runtime = yield* makeAntigravityAcpRuntime({

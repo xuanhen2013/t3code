@@ -725,6 +725,63 @@ describe("AntigravityAdapter compaction", () => {
 });
 
 describe("AntigravityAdapter profile MCP wait", () => {
+  it.effect("starts a workbench session without waiting for external profile servers", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped();
+      const starts: AntigravityAdapterRuntimeInput[] = [];
+      const responses: EffectAcpSchema.RequestPermissionResponse[] = [];
+      const { thread } = yield* openAgyHarness({
+        profileDirectory,
+        runtimeMode: "approval-required",
+        runtimePolicy: {
+          workbenchReadOnly: true,
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        },
+        runtime: (_, input) => {
+          starts.push(input);
+          return {
+            onPrompt: Effect.fn("workbench.onPrompt")(function* (_payload, _options, ctrl) {
+              for (const [toolCallId, title, kind] of [
+                ["spec", "Run mcp_t3-code_t3_spec_read", "execute"],
+                ["shell", "Run command", "execute"],
+                ["permanent", "Read file", "read"],
+              ] as const) {
+                responses.push(
+                  yield* ctrl.requestPermission({
+                    sessionId: SESSION_ID,
+                    toolCall: { toolCallId, title, kind },
+                    options: [
+                      { optionId: "always", name: "Always", kind: "allow_always" },
+                      ...(toolCallId === "permanent"
+                        ? []
+                        : [{ optionId: "once", name: "Allow", kind: "allow_once" as const }]),
+                      { optionId: "deny", name: "Deny", kind: "reject_once" },
+                    ],
+                  }),
+                );
+              }
+              return END_TURN;
+            }),
+          };
+        },
+      });
+      yield* thread.turn("Inspect");
+      assert.deepEqual(responses, [
+        { outcome: { outcome: "selected", optionId: "once" } },
+        { outcome: { outcome: "selected", optionId: "deny" } },
+        { outcome: { outcome: "cancelled" } },
+      ]);
+      assert.isNotEmpty(starts);
+      for (const start of starts) {
+        assert.isTrue(start.workbenchReadOnly);
+        assert.isUndefined(start.profileMcpLogFile);
+        assert.deepEqual(start.eagerMcpServers, ["t3-code"]);
+      }
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.live.each(["ready", "stopped"] as const)(
     "keeps another process's cache from releasing a prompt that is $0",
     (outcome) =>
@@ -807,6 +864,11 @@ describe("AntigravityAdapter profile MCP wait", () => {
           profileDirectory,
         });
         const runtime = yield* flavor.makeRuntime({
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: profileDirectory,
+          },
           cwd: profileDirectory,
           mcpServers: [],
         } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
@@ -909,6 +971,11 @@ describe("AntigravityAdapter profile MCP wait", () => {
         profileDirectory,
       });
       const runtime = yield* flavor.makeRuntime({
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: profileDirectory,
+        },
         cwd: profileDirectory,
         mcpServers: [],
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
@@ -977,6 +1044,11 @@ describe("AntigravityAdapter profile MCP wait", () => {
         profileDirectory,
       });
       const runtime = yield* flavor.makeRuntime({
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: profileDirectory,
+        },
         cwd: profileDirectory,
         mcpServers: [],
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);
@@ -1043,6 +1115,11 @@ describe("AntigravityAdapter profile MCP wait", () => {
         profileDirectory,
       });
       const runtime = yield* flavor.makeRuntime({
+        runtimePolicy: {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: profileDirectory,
+        },
         cwd: profileDirectory,
         mcpServers: [],
       } as unknown as Parameters<typeof flavor.makeRuntime>[0]);

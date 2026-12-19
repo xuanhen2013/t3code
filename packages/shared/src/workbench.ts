@@ -72,6 +72,23 @@ export function selectChallenge<T extends { identity: ModelIdentity }>(
     ? { ...candidate, identity: { ...candidate.identity, confidence: "unknown" as const } }
     : candidate;
 }
+export function workbenchReadOnlyPolicy(
+  driver: string,
+  modes?: ServerProvider["supportedRuntimeModes"],
+) {
+  if (modes?.length && !modes.includes("approval-required")) return undefined;
+  switch (driver) {
+    case "codex":
+      return "codex_sandbox";
+    case "claudeAgent":
+      return "claude_tools";
+    case "antigravity":
+      return "acp_readonly";
+    default:
+      return undefined;
+  }
+}
+
 export function workbenchModelPool(
   settings: ServerSettings,
   projectId: ProjectId | null,
@@ -111,6 +128,30 @@ export function workbenchModelPool(
         return { selection, identity: modelIdentity(selection, driver), provider };
       });
   });
+}
+
+type WorkbenchModel = ReturnType<typeof workbenchModelPool>[number];
+
+export function councilLead(
+  pool: readonly WorkbenchModel[],
+  current: ModelSelection,
+  challenge: ModelSelection | null,
+  execute: ModelSelection | null = null,
+) {
+  const find = (model: ModelSelection | null) =>
+    pool.find(
+      ({ selection }) =>
+        selection.instanceId === model?.instanceId && selection.model === model.model,
+    );
+  // The project build model and the current thread can both use a provider with no
+  // read-only policy. Prefer an eligible lead and keep a manual challenge paired.
+  if (execute && find(execute)) return execute;
+  const preferred = find(current);
+  const challenger = find(challenge);
+  if (preferred && preferred !== challenger) return current;
+  return challenger
+    ? selectChallenge(challenger.identity, pool, false)?.selection
+    : pool[0]?.selection;
 }
 
 export function clipSpecText(text: string, limit = 3072): string {

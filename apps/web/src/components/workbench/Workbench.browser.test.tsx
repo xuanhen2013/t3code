@@ -78,6 +78,19 @@ const proposalAction: PendingAction = {
 };
 
 describe("Living Spec", () => {
+  it.each([
+    ["Living Spec", "活规格"],
+    ["Release checklist", "Release checklist"],
+  ])("localizes only the default title in Chinese for %s", async (title, label) => {
+    const base = workbenchSnapshot(threadId);
+    using test = fixture("title", { ...base, spec: { ...base.spec!, title } });
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+      { locale: "zh" },
+    );
+    await expect.element(screen.getByRole("button", { name: label, exact: true })).toBeVisible();
+  });
+
   it("saves a versioned inline edit and explicitly locks a block", async () => {
     const snapshot = workbenchSnapshot(threadId);
     using test = fixture("edit", snapshot);
@@ -290,6 +303,85 @@ const councilAction: PendingAction = {
 };
 
 describe("Council and Probe", () => {
+  it.each(["council", "probe"] as const)(
+    "cancels a running %s and retries only failed slots within budget",
+    async (kind) => {
+      const wave = workbenchWave(threadId, { kind, revision: 3 });
+      const failed = workbenchWave(threadId, { kind, status: "failed", revision: 4 });
+      const current = [{ ...attempts[0]!, status: "stale" as const }, attempts[1]!];
+      using test = fixture("controls-" + kind, workbenchSnapshot(threadId, { attempts: current }));
+      const Row = kind === "council" ? CouncilCard : ProbeSummaryRow;
+      await using screen = await render(
+        test.wrap(<Row environmentId={test.environmentId} wave={wave} />),
+      );
+      using control = vi
+        .spyOn(api.control, "run")
+        .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 1 }));
+      await screen.getByRole("button", { name: "Cancel" }).click();
+      await vi.waitFor(() => expect(control).toHaveBeenCalledOnce());
+      expect(control.mock.calls[0]?.[1].input).toMatchObject({
+        threadId,
+        waveId: wave.id,
+        expectedRevision: 3,
+        command: "cancel",
+      });
+      await screen.rerender(test.wrap(<Row environmentId={test.environmentId} wave={failed} />));
+      await screen.getByRole("button", { name: "Retry" }).click();
+      await vi.waitFor(() => expect(control).toHaveBeenCalledTimes(2));
+      expect(control.mock.calls[1]?.[1].input).toMatchObject({
+        threadId,
+        waveId: wave.id,
+        expectedRevision: 4,
+        command: "retry",
+      });
+      const exhausted = { ...failed, budget: { ...failed.budget, maxAttempts: current.length } };
+      await screen.rerender(test.wrap(<Row environmentId={test.environmentId} wave={exhausted} />));
+      await expect.element(screen.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("dismisses a partial diff audit with its bound decision and reports each warning once", async () => {
+    const wave = workbenchWave(threadId, {
+      target: { kind: "diff" },
+      status: "waiting",
+      waitReasons: ["user_decision"],
+      diversityUnverified: true,
+      summary: {
+        ...summary,
+        options: [summary.options[0]!],
+        participants: [
+          summary.participants[0]!,
+          { slotId: "challenge", attemptId: "attempt-b", status: "missing" },
+        ],
+      },
+    });
+    using test = fixture(
+      "dismiss",
+      workbenchSnapshot(threadId, {
+        waves: [wave],
+        actions: [councilAction],
+        attempts: [attempts[0]!, { ...attempts[1]!, status: "failed" }],
+      }),
+    );
+    await using screen = await render(
+      test.wrap(<CouncilCard environmentId={test.environmentId} wave={wave} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    await expect.element(screen.getByText(/Missing responses/)).toBeVisible();
+    await expect.element(screen.getByText(/Could not verify that the models/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    await screen.getByRole("button", { name: /Dismiss without updating Spec/ }).click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    expect(resolve.mock.calls[0]?.[1].input).toEqual({
+      threadId,
+      requestId: expect.any(String),
+      ...councilAction,
+      decision: "reject",
+    });
+  });
+
   it("locks the chosen Council option using its pending action digest", async () => {
     const wave = workbenchWave(threadId, {
       status: "waiting",

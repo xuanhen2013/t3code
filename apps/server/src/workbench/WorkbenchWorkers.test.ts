@@ -58,18 +58,30 @@ it.live("reads the actual Git worktree or fixed commit range for a diff audit", 
     );
     yield* Effect.sync(() => fixtureGit(repo, "init", "-q", "-b", "main"));
     yield* fs.writeFileString(path.join(repo, "code.txt"), "base\n");
+    const unborn = yield* WorkbenchWorkers.readDiff(repo, { kind: "diff" });
+    expect(unborn.target).toEqual({ kind: "diff" });
+    expect(unborn.body).toContain("+base\n");
     yield* Effect.sync(() => fixtureGit(repo, "add", "code.txt"));
     yield* Effect.sync(() => fixtureGit(repo, "commit", "-qm", "base"));
     const baseSha = yield* Effect.sync(() => fixtureGit(repo, "rev-parse", "HEAD"));
     yield* fs.writeFileString(path.join(repo, "code.txt"), "committed\n");
     yield* Effect.sync(() => fixtureGit(repo, "commit", "-qam", "change"));
     const headSha = yield* Effect.sync(() => fixtureGit(repo, "rev-parse", "HEAD"));
+    yield* fs.writeFileString(path.join(repo, ".git", "info", "exclude"), "ignored.txt\n");
+    yield* fs.writeFileString(path.join(repo, "ignored.txt"), "not for review\n");
+    yield* fs.writeFileString(path.join(repo, "--new file.txt"), "new contents\n");
+    const added = yield* WorkbenchWorkers.readDiff(repo, { kind: "diff" });
+    expect(added.body).toContain("new file mode");
+    expect(added.body).toContain("+++ b/--new file.txt");
+    expect(added.body).toContain("+new contents\n");
+    expect(added.body).not.toContain("not for review");
     yield* fs.writeFileString(path.join(repo, "code.txt"), "working tree\n");
 
     const working = yield* WorkbenchWorkers.readDiff(repo, { kind: "diff" });
     expect(working.target.baseSha).toBe(headSha);
     expect(working.body).toContain("-committed");
     expect(working.body).toContain("+working tree");
+    expect(working.body).toContain("+new contents\n");
     const clientTarget = { kind: "diff" as const, baseSha, headSha, body: "FORGED CLIENT DIFF" };
     const fixed = yield* WorkbenchWorkers.readDiff(repo, clientTarget);
     expect(fixed.target).toMatchObject({ baseSha, headSha });
@@ -77,6 +89,16 @@ it.live("reads the actual Git worktree or fixed commit range for a diff audit", 
     expect(fixed.body).toContain("+committed");
     expect(fixed.body).not.toContain("working tree");
     expect(fixed.body).not.toContain("FORGED CLIENT DIFF");
+    expect(fixed.body).not.toContain("new contents");
+    yield* fs.writeFile(path.join(repo, "binary"), new Uint8Array(160 * 1024));
+    const binary = yield* WorkbenchWorkers.readDiff(repo, { kind: "diff" });
+    expect(binary.body).toContain("Binary files");
+    expect(binary.body).not.toContain("\0");
+    for (const name of ["one.txt", "two.txt"])
+      yield* fs.writeFileString(path.join(repo, name), "界".repeat(22_000));
+    expect(
+      yield* WorkbenchWorkers.readDiff(repo, { kind: "diff" }).pipe(Effect.flip),
+    ).toMatchObject({ code: "invalid_request", message: expect.stringContaining("128 KiB") });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -107,9 +129,24 @@ it.effect("refuses a worker's own mode selection and retains managed and dispatc
       slashCommands: [],
       skills: [],
     });
+    const google = decodeProvider({
+      ...provider,
+      driver: "antigravity",
+      instanceId: "antigravity_ios",
+      models: [{ slug: "gemini-4-carbon", name: "Gemini", isCustom: false, capabilities: null }],
+    });
     const workers = yield* WorkbenchWorkers.make.pipe(
       Effect.provideService(ServerSettings.ServerSettingsService, {
-        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          workbenchPreferences: {
+            ...DEFAULT_SERVER_SETTINGS.workbenchPreferences,
+            models: {
+              ...DEFAULT_SERVER_SETTINGS.workbenchPreferences.models,
+              execute: { instanceId: ProviderInstanceId.make("pi"), model: "build-only" },
+            },
+          },
+        }),
         managedPolicy: {
           organization: "Example Corp",
           lockedSettings: [],
@@ -117,10 +154,10 @@ it.effect("refuses a worker's own mode selection and retains managed and dispatc
         },
       } as unknown as ServerSettings.ServerSettingsService["Service"]),
       Effect.provideService(ProviderRegistry.ProviderRegistry, {
-        getProviders: Effect.succeed([provider]),
+        getProviders: Effect.succeed([provider, google]),
       } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
       Effect.provideService(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
-        list: () => Effect.succeed([instanceId]),
+        list: () => Effect.succeed([instanceId, google.instanceId]),
       } as unknown as ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]),
       Effect.provideService(
         ThreadManagement.ThreadManagementService,
@@ -162,6 +199,26 @@ it.effect("refuses a worker's own mode selection and retains managed and dispatc
       interactionMode: "plan",
     });
     expect(safe.participants[0]).toMatchObject({ model, readOnly: "codex_sandbox" });
+    const council = yield* workers
+      .prepare(
+        parent,
+        {
+          ...input,
+          kind: "council",
+          overrides: { requireDiversity: true },
+        },
+        true,
+      )
+      .pipe(Effect.provideService(DispatchModeLimit, limit));
+    expect(council.participants).toMatchObject([
+      { model, modelIdentity: { publisher: "openai" }, readOnly: "codex_sandbox" },
+      {
+        model: { instanceId: "antigravity_ios", model: "gemini-4-carbon" },
+        modelIdentity: { publisher: "google" },
+        readOnly: "acp_readonly",
+      },
+    ]);
+    expect(council.diversityUnverified).toBeUndefined();
   }),
 );
 

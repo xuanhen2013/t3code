@@ -1,7 +1,7 @@
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import { Opinion, type AttemptSummary, type ScopedThreadRef } from "@t3tools/contracts";
+import { Opinion, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Pin } from "./EvidencePins";
 import { useGT, useMessages } from "gt-react";
@@ -21,6 +21,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useWorkbench } from "./useWorkbench";
+import { WaveControls, currentParticipants } from "./WaveControls";
 import type { WaveRowProps } from "./WaveRow";
 
 const decodeOpinion = Schema.decodeUnknownOption(Schema.fromJsonString(Opinion));
@@ -147,25 +148,22 @@ function Opinions({
   );
 }
 
-function participants(attempts: readonly AttemptSummary[]) {
-  const latest = new Map<string, AttemptSummary>();
-  for (const attempt of attempts) {
-    if ((latest.get(attempt.slotId)?.generation ?? 0) < attempt.generation)
-      latest.set(attempt.slotId, attempt);
-  }
-  return [...latest.values()];
-}
-
 export function CouncilCard({ environmentId, wave }: WaveRowProps) {
   const gt = useGT();
   const thread = { environmentId, threadId: wave.parentThreadId };
-  const { snapshot, canEdit, canResolve, canControl, error, pending, change } =
-    useWorkbench(thread);
+  const editor = useWorkbench(thread);
+  const { snapshot, canEdit, canResolve, canControl, error, pending, change } = editor;
   const [expanded, setExpanded] = useState(false);
   const [custom, setCustom] = useState<string | null>(null);
   const { summary } = wave;
   const attempts = snapshot?.attempts.filter((a) => a.waveId === wave.id) ?? [];
-  const rows = participants(attempts.filter((a) => a.round === wave.round));
+  const rows = currentParticipants(wave, attempts);
+  const controls = (
+    <WaveControls wave={wave} rows={rows} attemptCount={attempts.length} editor={editor} />
+  );
+  const diversity = wave.diversityUnverified && (
+    <p className="text-muted-foreground">{gt`Could not verify that the models come from different publishers or families.`}</p>
+  );
   const model = (ref: string) => {
     const participant = summary?.participants.find((p) => p.opinionRef === ref);
     return (
@@ -216,6 +214,7 @@ export function CouncilCard({ environmentId, wave }: WaveRowProps) {
             {rows.length}
           </span>
           {badges}
+          {controls}
         </div>
         <SharedTooltipTrigger
           label={wave.intent}
@@ -223,7 +222,12 @@ export function CouncilCard({ environmentId, wave }: WaveRowProps) {
         >
           {wave.intent}
         </SharedTooltipTrigger>
-        {wave.diversityNotice && <p>{wave.diversityNotice}</p>}
+        {diversity}
+        {error && (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        )}
         {rows.map(
           (a) =>
             a.error && (
@@ -309,6 +313,7 @@ export function CouncilCard({ environmentId, wave }: WaveRowProps) {
             <span className="shrink-0 text-muted-foreground">
               {status[wave.status]} · {complete}/{summary.participants.length}
             </span>
+            {controls}
           </header>
           {missing.length > 0 && (
             <p className="text-warning-foreground">
@@ -318,7 +323,10 @@ export function CouncilCard({ environmentId, wave }: WaveRowProps) {
                 .join(", ")}
             </p>
           )}
-          {wave.diversityNotice && <p className="text-muted-foreground">{wave.diversityNotice}</p>}
+          {diversity}
+          {unanimous && !warnings.length && (
+            <p className="text-warning-foreground">{gt`All participants agreed. Check for assumptions they may have missed.`}</p>
+          )}
           {warnings.map((warning) => (
             <div
               key={warning}
@@ -441,6 +449,16 @@ export function CouncilCard({ environmentId, wave }: WaveRowProps) {
                     {gt`Another round`}
                   </Button>
                 )}
+              {canResolve && (
+                <Button
+                  variant="ghost-muted"
+                  size="xs"
+                  disabled={pending}
+                  onClick={() => void change({ resolve: { ...action, decision: "reject" } })}
+                >
+                  {gt`Dismiss without updating Spec`}
+                </Button>
+              )}
             </div>
           )}
           <Opinions thread={thread} refs={refs} model={model} />

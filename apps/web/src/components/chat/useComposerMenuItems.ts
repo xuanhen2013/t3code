@@ -378,8 +378,7 @@ export function useComposerMenuItems({
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           item.command.name !== "fork" &&
-          (!workbenchAvailable ||
-            !workbenchCommands.some((entry) => entry.command === item.command.name)) &&
+          !workbenchCommands.some((entry) => entry.command === item.command.name.toLowerCase()) &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(

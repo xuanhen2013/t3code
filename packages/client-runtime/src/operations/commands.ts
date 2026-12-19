@@ -100,6 +100,7 @@ export interface DeleteProjectInput extends CommandMetadata {
 
 export interface CreateThreadInput extends CommandMetadata {
   readonly threadId: ThreadId;
+  readonly group?: ThreadGroup;
   readonly projectId: ProjectId;
   readonly title: string;
   readonly modelSelection: ModelSelection;
@@ -578,6 +579,7 @@ export const createThread = Effect.fn("EnvironmentCommands.createThread")(functi
 ) {
   return yield* dispatch({
     type: "thread.create",
+    ...(input.group === undefined ? {} : { group: input.group }),
     commandId: yield* allocateCommandId(input),
     createdBy: "user",
     creationSource: input.creationSource ?? "web",

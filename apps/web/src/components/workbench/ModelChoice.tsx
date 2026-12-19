@@ -1,35 +1,8 @@
-import {
-  isManagedDriverAllowed,
-  type ManagedPolicySummary,
-  type ModelSelection,
-  type ProjectId,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
-import { workbenchModelPool } from "@t3tools/shared/workbench";
+import type { ModelSelection } from "@t3tools/contracts";
+import type { Pool } from "./modelPool";
 import { useGT } from "gt-react";
 import { Select, SelectTrigger, SelectItem, SelectPopup } from "../ui/select";
 
-export function readyModels(
-  config: {
-    settings: ServerSettings;
-    providers: readonly ServerProvider[];
-    managedPolicy?: ManagedPolicySummary | undefined;
-  },
-  projectId: ProjectId | null,
-) {
-  return workbenchModelPool(
-    config.settings,
-    projectId,
-    config.providers.filter(
-      (p) =>
-        (p.driver === "codex" || p.driver === "claudeAgent") &&
-        isManagedDriverAllowed(config.managedPolicy, p.driver) &&
-        (!p.supportedRuntimeModes?.length || p.supportedRuntimeModes.includes("approval-required")),
-    ),
-  );
-}
-type Pool = ReturnType<typeof readyModels>;
 export function ModelChoice({
   pool,
   value,

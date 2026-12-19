@@ -8,6 +8,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { workbenchReadOnlyPolicy } from "@t3tools/shared/workbench";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -184,7 +185,8 @@ export const layerFromProjectStore: Layer.Layer<
           ));
         if (input.thread.lineage.workbenchWorker) {
           if (
-            (instance?.driverKind !== "codex" && instance?.driverKind !== "claudeAgent") ||
+            !instance ||
+            !workbenchReadOnlyPolicy(instance.driverKind, supportedRuntimeModes) ||
             input.thread.providerInstanceId !== input.modelSelection.instanceId ||
             input.thread.runtimeMode !== "approval-required"
           )

@@ -79,7 +79,7 @@ export function DiffAuditButton({
       {error && (
         <SharedTooltipTrigger
           label={error}
-          render={<span role="alert" className="max-w-36 truncate text-xs text-destructive" />}
+          render={<span role="alert" className="max-w-48 text-xs wrap-anywhere text-destructive" />}
         >
           {error}
         </SharedTooltipTrigger>

@@ -16,6 +16,7 @@ import {
   type WorkbenchStartWaveInput,
 } from "@t3tools/contracts";
 import { applySpecPatch, specExcerpt } from "@t3tools/shared/workbench";
+import * as Schema from "effect/Schema";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -27,6 +28,20 @@ import * as WorkbenchStore from "./WorkbenchStore.ts";
 import type { State, Transition, WorkbenchEffect } from "./WorkbenchStore.ts";
 import * as Workers from "./WorkbenchWorkers.ts";
 import { invalid, refused } from "./WorkbenchWorkers.ts";
+
+// Decode only the immutable portion. Each round replaces the prior anonymous summary.
+const frozenPacket = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      intent: Schema.String,
+      instructions: Schema.optionalKey(Schema.String),
+      habits: Schema.optionalKey(Schema.String),
+      spec: Schema.optionalKey(Schema.String),
+      diff: Schema.optionalKey(Schema.String),
+      artifactId: Schema.optionalKey(Schema.String),
+    }),
+  ),
+);
 
 const currentAttempts = (wave: Wave, attempts: readonly Attempt[]) => {
   const latest = new Map<string, Attempt>();
@@ -126,7 +141,7 @@ export function startWave(
     budget,
     waitReasons: [],
     publishOutcome: "none",
-    ...(prepared.diversityNotice ? { diversityNotice: prepared.diversityNotice } : {}),
+    ...(prepared.diversityUnverified ? { diversityUnverified: true } : {}),
   };
   const packet = JSON.stringify({
     intent,
@@ -259,7 +274,7 @@ export function resolveAction(
     state.spec,
     {
       blockId: existing?.blockId ?? "decision-" + wave.id,
-      expectedBlockVersion: existing ? wave.input.blockVersions[existing.blockId]! : 0,
+      expectedBlockVersion: existing?.blockVersion ?? 0,
       value: {
         kind: "decision",
         content: {
@@ -428,18 +443,25 @@ export function control(
       a.generation + 1,
     ),
   );
-  const packet = another
-    ? JSON.stringify({
-        intent: wave.intent,
-        previous: summary!.options.map((g) => ({
-          option: g.option,
-          reasons: g.reasons,
-          responses: g.opinionRefs.length,
-        })),
-        blindSpots: summary!.blindSpots,
-        openQuestions: summary!.openQuestions,
-      })
-    : context.packet;
+  let packet = context.packet;
+  if (another && summary) {
+    // Even a short excerpt of a rationale may be the entire critique. Share aggregate
+    // choices, risks and questions only, and strip peer references echoed in those fields.
+    const anonymous = (text: string) =>
+      state.attempts.reduce(
+        (value, attempt) => (attempt.resultRef ? value.replaceAll(attempt.resultRef, "…") : value),
+        text,
+      );
+    packet = JSON.stringify({
+      ...frozenPacket(context.packet),
+      previous: summary.options.map((group) => ({
+        option: anonymous(group.option),
+        responses: group.opinionRefs.length,
+      })),
+      blindSpots: summary.blindSpots.map(anonymous),
+      openQuestions: summary.openQuestions.map(anonymous),
+    });
+  }
   return { ...dismiss, wave: restarted, attempts, context: { ...narrowed, packet } };
 }
 

@@ -25,6 +25,7 @@ export const gitResult = Effect.fn("TeamGitSnapshot.gitResult")(function* (
   cwd: string,
   args: readonly string[],
   env?: NodeJS.ProcessEnv,
+  maxOutputBytes = 16 * 1024 * 1024,
 ) {
   const processRunner = yield* ProcessRunner.make();
   const result = yield* processRunner.run({
@@ -45,7 +46,7 @@ export const gitResult = Effect.fn("TeamGitSnapshot.gitResult")(function* (
     cwd,
     env: { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...env },
     timeout: "2 minutes",
-    maxOutputBytes: 16 * 1024 * 1024,
+    maxOutputBytes,
   });
   if (result.stdoutInvalidUtf8 || result.stdoutTruncated || result.code === null)
     return yield* new TeamGitError({ operation: "invalid Git response" });

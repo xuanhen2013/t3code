@@ -19,7 +19,13 @@ import {
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { diversityRank, selectChallenge, workbenchModelPool } from "@t3tools/shared/workbench";
+import {
+  councilLead,
+  diversityRank,
+  selectChallenge,
+  workbenchModelPool,
+  workbenchReadOnlyPolicy,
+} from "@t3tools/shared/workbench";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -37,8 +43,9 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { git, gitResult } from "../team/TeamGitSnapshot.ts";
+import { filesOf, git, gitResult } from "../team/TeamGitSnapshot.ts";
 import { ProbeOutput, validateSource } from "./ProbeReducer.ts";
+import { workbenchReadOnlyTools } from "./WorkbenchToolPolicy.ts";
 import * as WorkbenchStore from "./WorkbenchStore.ts";
 
 const decodeProbeOutput = Schema.decodeUnknownEffect(ProbeOutput);
@@ -68,30 +75,61 @@ export const readDiff = Effect.fn("WorkbenchWorkers.readDiff")(function* (
   target: Extract<WaveTarget, { kind: "diff" }>,
 ) {
   if (target.headSha && !target.baseSha) return yield* invalid("A head SHA needs a base SHA.");
-  const baseSha = yield* git(cwd, [
+  const base = yield* gitResult(cwd, [
     "rev-parse",
     "--verify",
+    "--quiet",
     "--end-of-options",
     (target.baseSha ?? "HEAD") + "^{commit}",
   ]);
+  if (base.code !== 0 && (target.baseSha || base.code !== 1))
+    return yield* invalid("Unable to resolve the requested Git revision.");
+  const baseSha = base.code === 0 ? base.stdout.trim() : undefined;
+  // A new repository can already have staged and untracked files. Compute the empty
+  // tree in its object format without writing objects or inventing a base commit.
+  const baseTree = baseSha ?? (yield* git(cwd, ["hash-object", "-t", "tree", "/dev/null"]));
   const headSha = target.headSha
     ? yield* git(cwd, ["rev-parse", "--verify", "--end-of-options", target.headSha + "^{commit}"])
     : undefined;
-  const range = headSha ? [baseSha, headSha] : [baseSha];
-  // Keep the final line terminator in the stored patch.
-  const { code, stdout: body } = yield* gitResult(cwd, [
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-    ...range,
-    "--",
-  ]);
-  if (code !== 0) return yield* unavailable("Unable to read the requested Git diff.");
-  if (!body) return yield* invalid("There is no tracked diff to review.");
-  if (new TextEncoder().encode(body).length > 128 * 1024)
-    return yield* invalid("The diff exceeds 128 KiB. Select a smaller range.");
-  return { body, target: { kind: target.kind, baseSha, ...(headSha ? { headSha } : {}) } };
+  const options = ["--no-ext-diff", "--no-textconv", "--no-color"];
+  const encoder = new TextEncoder();
+  const patches: string[] = [];
+  let remaining = 128 * 1024;
+  const append = Effect.fn("WorkbenchWorkers.appendDiff")(function* (
+    args: string[],
+    added: boolean,
+  ) {
+    const { code, stdout } = yield* gitResult(cwd, args, undefined, remaining).pipe(
+      Effect.catchTags({
+        ProcessOutputLimitError: () =>
+          Effect.fail(invalid("The diff exceeds 128 KiB. Select a smaller range.")),
+      }),
+    );
+    if (code !== 0 && !(added && code === 1))
+      return yield* unavailable("Unable to read the requested Git diff.");
+    if (stdout.includes("\0")) return yield* invalid("The diff contains binary data.");
+    remaining -= encoder.encode(stdout).length;
+    patches.push(stdout);
+  });
+  yield* append(["diff", ...options, baseTree, ...(headSha ? [headSha] : []), "--"], false);
+  if (!target.baseSha && !target.headSha) {
+    const paths = filesOf(yield* git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]));
+    for (const file of paths) {
+      if (file.split("/").some((part) => !part || part === "." || part === ".."))
+        return yield* invalid("Unable to audit this untracked path.");
+      // A bare '-' reads stdin even after '--'. Keep all pathnames relative and literal.
+      yield* append(
+        ["diff", "--no-index", ...options, "--", "/dev/null", file === "-" ? "./-" : file],
+        true,
+      );
+    }
+  }
+  const body = patches.join("");
+  if (!body) return yield* invalid("There is no diff to review.");
+  return {
+    body,
+    target: { kind: target.kind, ...(baseSha ? { baseSha } : {}), ...(headSha ? { headSha } : {}) },
+  };
 });
 
 const document = (schema: typeof Opinion | typeof ProbeOutput) => {
@@ -105,6 +143,37 @@ export interface Participant {
   readonly readOnly: Attempt["readOnly"];
 }
 
+export const makeSourceValidator = Effect.gen(function* () {
+  const store = yield* WorkbenchStore.WorkbenchStore;
+  const validateSources = Effect.fn("WorkbenchWorkers.validateSources")(function* (
+    threadId: ThreadId,
+    cwd: string,
+    sources: readonly EvidenceSource[],
+    input?: Wave["input"],
+  ) {
+    for (const source of sources) {
+      yield* Effect.try({ try: () => validateSource(source), catch: WorkbenchStore.failure });
+      if (source.kind === "artifact") {
+        // A guessed sibling result must not even be usable as a citation.
+        const supplied =
+          !input ||
+          input.artifactIds.includes(source.artifactId) ||
+          input.sourceRefs.some(
+            (ref) => ref.kind === "artifact" && ref.artifactId === source.artifactId,
+          );
+        if (!supplied || !(yield* store.artifact(threadId, source.artifactId)))
+          return yield* invalid("Unknown artifact reference.");
+      }
+      if (source.kind === "git") {
+        const body = yield* git(cwd, ["cat-file", "blob", source.sha + ":" + source.path]);
+        if (!body || source.line > body.split("\n").length)
+          return yield* invalid("Git source line is missing.");
+      }
+    }
+  });
+  return validateSources;
+});
+
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const registry = yield* ProviderRegistry.ProviderRegistry;
@@ -112,7 +181,7 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const projects = yield* ProjectService.ProjectService;
-  const store = yield* WorkbenchStore.WorkbenchStore;
+  const validateSources = yield* makeSourceValidator;
   const parent = Effect.fn("WorkbenchWorkers.parent")(function* (threadId: ThreadId) {
     const { thread } = yield* threads.getThreadRecords(threadId, []);
     if (
@@ -142,10 +211,8 @@ export const make = Effect.gen(function* () {
     const available = yield* adapters.list();
     const providers = withWorkspaceModels(yield* registry.getProviders, cwd).filter(
       (provider) =>
-        (provider.driver === "codex" || provider.driver === "claudeAgent") &&
+        workbenchReadOnlyPolicy(provider.driver, provider.supportedRuntimeModes) &&
         isManagedDriverAllowed(settings.managedPolicy, provider.driver) &&
-        (!provider.supportedRuntimeModes?.length ||
-          provider.supportedRuntimeModes.includes("approval-required")) &&
         !providerConstraints(provider, available.includes(provider.instanceId)).length,
     );
     const pool = workbenchModelPool(current, thread.projectId, providers);
@@ -229,7 +296,7 @@ export const make = Effect.gen(function* () {
       participants.push({
         model: selected.modelSelection,
         modelIdentity: identity,
-        readOnly: provider.driver === "codex" ? "codex_sandbox" : "claude_tools",
+        readOnly: workbenchReadOnlyPolicy(provider.driver, provider.supportedRuntimeModes)!,
       });
     }
     return participants;
@@ -248,15 +315,15 @@ export const make = Effect.gen(function* () {
     const { overrides, kind } = input;
     const requireDiversity =
       preferences.diversity === "require" || overrides?.requireDiversity === true;
-    const visible = pool.find(
-      (p) =>
-        p.selection.instanceId === thread.modelSelection.instanceId &&
-        p.selection.model === thread.modelSelection.model,
+    const execute = councilLead(
+      pool,
+      thread.modelSelection,
+      preferences.models.challenge,
+      preferences.models.execute,
     );
-    const execute =
-      preferences.models.execute ?? (visible ? thread.modelSelection : pool[0]?.selection);
     const identity = pool.find(
-      (p) => p.selection.instanceId === execute?.instanceId && p.selection.model === execute.model,
+      ({ selection }) =>
+        selection.instanceId === execute?.instanceId && selection.model === execute.model,
     )?.identity;
     const challenge =
       preferences.models.challenge ??
@@ -287,7 +354,7 @@ export const make = Effect.gen(function* () {
       return yield* unavailable("Council needs a different verified publisher or model family.");
     const grant = {
       ...(yield* dispatchLimit(thread)),
-      tools: ["tool_search", "t3_spec_read", "t3_submit_output"],
+      tools: workbenchReadOnlyTools,
     };
     const context = { grant, cwd, human, skills, packet: "" };
     return {
@@ -298,36 +365,8 @@ export const make = Effect.gen(function* () {
           ? { ...p, modelIdentity: { ...p.modelIdentity, confidence: "unknown" as const } }
           : p,
       ),
-      ...(kind === "council" && rank < 2
-        ? { diversityNotice: "Publisher or family diversity could not be established." }
-        : {}),
+      ...(kind === "council" && rank < 2 ? { diversityUnverified: true } : {}),
     };
-  });
-  const validateSources = Effect.fn("WorkbenchWorkers.validateSources")(function* (
-    threadId: ThreadId,
-    cwd: string,
-    sources: readonly EvidenceSource[],
-    input?: Wave["input"],
-  ) {
-    for (const source of sources) {
-      yield* Effect.try({ try: () => validateSource(source), catch: WorkbenchStore.failure });
-      if (source.kind === "artifact") {
-        // A guessed sibling result must not even be usable as a citation.
-        const supplied =
-          !input ||
-          input.artifactIds.includes(source.artifactId) ||
-          input.sourceRefs.some(
-            (ref) => ref.kind === "artifact" && ref.artifactId === source.artifactId,
-          );
-        if (!supplied || !(yield* store.artifact(threadId, source.artifactId)))
-          return yield* invalid("Unknown artifact reference.");
-      }
-      if (source.kind === "git") {
-        const body = yield* git(cwd, ["cat-file", "blob", source.sha + ":" + source.path]);
-        if (!body || source.line > body.split("\n").length)
-          return yield* invalid("Git source line is missing.");
-      }
-    }
   });
   const launch = Effect.fn("WorkbenchWorkers.launch")(function* (
     wave: Wave,

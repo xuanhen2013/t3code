@@ -425,6 +425,7 @@ export function LivingSpecPanel({
   const { snapshot, canEdit, pending } = editor;
   const spec = snapshot?.spec;
   const title = spec?.title ?? "Living Spec";
+  const displayTitle = title === "Living Spec" ? gt`Living Spec` : title;
   const blocks = spec?.blocks ?? [];
   const [rename, setRename] = useState<Draft | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -453,19 +454,19 @@ export function LivingSpecPanel({
           />
         ) : (
           <SharedTooltipTrigger
-            label={title}
+            label={displayTitle}
             render={
               <button
                 type="button"
                 className="min-w-0 flex-1 cursor-text truncate text-start font-semibold"
                 disabled={!canEdit}
                 onClick={() =>
-                  setRename({ kind: "title", text: title, task: "", originalTitle: title })
+                  setRename({ kind: "title", text: displayTitle, task: "", originalTitle: title })
                 }
               />
             }
           >
-            {spec?.title ?? gt`Living Spec`}
+            {displayTitle}
           </SharedTooltipTrigger>
         )}
         <Badge variant="outline" size="sm">

@@ -88,7 +88,9 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
         ? "claudeAgent"
         : instanceId === providerInstanceId
           ? "codex"
-          : "grok",
+          : instanceId === antigravityInstanceId
+            ? "antigravity"
+            : "grok",
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -206,6 +208,17 @@ it.effect(
         approvalPolicy: "never",
       });
       assert.deepEqual(codex.sandboxPolicy, { type: "readOnly" });
+      const gemini = { instanceId: antigravityInstanceId, model: "gemini-test" };
+      const acp = yield* policy.resolve({
+        thread: { ...worker, providerInstanceId: gemini.instanceId, modelSelection: gemini },
+        modelSelection: gemini,
+      });
+      assert.include(acp, {
+        runtimeMode: "approval-required",
+        workbenchReadOnly: true,
+        approvalPolicy: "never",
+      });
+      assert.deepEqual(acp.sandboxPolicy, { type: "readOnly" });
       const claudeSelection = { instanceId: claudeInstanceId, model: "claude-sonnet" };
       const claude = yield* policy.resolve({
         thread: {

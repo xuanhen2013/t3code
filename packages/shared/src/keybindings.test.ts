@@ -37,10 +37,10 @@ it("keeps the spec and settlement shortcuts distinct on Mac and Windows", () => 
     ["Win32", false, true],
   ] as const) {
     for (const [altKey, expected] of [
-      [false, "rightPanel.toggleSpec"],
-      [true, "thread.settle"],
+      [false, "thread.settle"],
+      [true, "rightPanel.toggleSpec"],
     ] as const) {
-      const event = { key: "S", code: "KeyS", metaKey, ctrlKey, shiftKey: true, altKey };
+      const event = { key: "S", code: "KeyS", metaKey, ctrlKey, shiftKey: !altKey, altKey };
       const rules = DEFAULT_RESOLVED_KEYBINDINGS.filter((rule) =>
         matchesKeybindingShortcut(event, rule.shortcut, platform),
       );

@@ -464,22 +464,38 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
-        if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
+        if (
+          shellSubscriber === null ||
+          (command.type !== "thread.create" &&
+            (command.type !== "thread.fork" || !command.sideChat))
+        )
           return Effect.succeed({ sequence: sequence + 1 });
-        const fork: FakeThread = {
-          id: command.targetThreadId,
-          title: command.title ?? "Side chat",
-          sideChatOf: command.sourceThreadId,
-          runs: [],
-          items: [],
-        };
-        threads = [...threads, fork];
+        const created: FakeThread =
+          command.type === "thread.create"
+            ? {
+                id: command.threadId,
+                title: command.title,
+                modelSelection: command.modelSelection,
+                runs: [],
+                items: [],
+              }
+            : {
+                id: command.targetThreadId,
+                title: command.title ?? "Side chat",
+                sideChatOf: command.sourceThreadId,
+                runs: [],
+                items: [],
+              };
+        threads = [...threads, created];
         sequence += 1;
         return Queue.offer(shellSubscriber, {
           kind: "thread.updated",
           sequence,
           location: "active",
-          thread: shellOf(fork),
+          thread:
+            command.type === "thread.create"
+              ? { ...shellOf(created), latestUserMessageAt: null }
+              : shellOf(created),
         }).pipe(Effect.as({ sequence }));
       }
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
