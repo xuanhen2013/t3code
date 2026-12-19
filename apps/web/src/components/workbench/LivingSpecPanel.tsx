@@ -18,11 +18,14 @@ import {
   PlusIcon,
   ScaleIcon,
   TargetIcon,
+  TrophyIcon,
   Trash2Icon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { newMessageId } from "../../lib/utils";
@@ -317,11 +320,13 @@ function InlineEditor({
 
 function EditableSection({
   onBuild,
+  onArena,
   kind,
   editor,
   blocks,
 }: {
   onBuild?: () => void;
+  onArena?: (intent: string, blockId: string) => void;
   kind: "slice" | "goal";
   editor: Editor;
   blocks: readonly SpecBlock[];
@@ -398,6 +403,16 @@ function EditableSection({
               >
                 {label(block)}
               </SharedTooltipTrigger>
+              {editor.canStart && block.kind === "slice" && onArena && (
+                <Button
+                  variant="ghost-muted"
+                  size="xs"
+                  onClick={() => onArena(block.content.task, block.blockId)}
+                >
+                  <TrophyIcon />
+                  {gt`Arena`}
+                </Button>
+              )}
               <BlockActions
                 editor={editor}
                 block={block}
@@ -432,6 +447,7 @@ export function LivingSpecPanel({
 }: ScopedThreadRef & { onClose: () => void }) {
   const gt = useGT();
   const view = useOwnerWindow();
+  const narrow = useMediaQuery("max-sm");
   const thread = { environmentId, threadId };
   const editor = useWorkbench(thread);
   const { snapshot, canEdit, pending } = editor;
@@ -450,7 +466,13 @@ export function LivingSpecPanel({
     if (result.ok && result.value.markdown) copyToClipboard(result.value.markdown);
   };
   const slices = specSlices(blocks);
-  const builds = snapshot?.waves.filter((w) => w.build) ?? [];
+  const builds =
+    snapshot?.waves.filter(
+      (w) =>
+        w.build ||
+        (w.arena &&
+          !snapshot.actions.some((a) => a.waveId === w.id && a.kind === "request_capability")),
+    ) ?? [];
   const councils = snapshot?.waves.filter((w) => w.kind === "council") ?? [];
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-sm">
@@ -576,6 +598,12 @@ export function LivingSpecPanel({
             editor={editor}
             blocks={blocks}
             kind="slice"
+            onArena={(intent, blockId) => {
+              useComposerDraftStore
+                .getState()
+                .setWaveDraft(thread, { kind: "arena", arena: { intent, blockId } });
+              if (narrow) onClose();
+            }}
             onBuild={() =>
               armBuild(thread, { fromSpec: true, slices, intent: displayTitle, execute: null })
             }

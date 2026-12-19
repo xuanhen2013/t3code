@@ -207,6 +207,7 @@ describe("workbench RPC grants", () => {
         for (const [kind, requiredPermission] of [
           ["execute_gate", AuthTerminalOperateScope],
           ["publish_checkout", AuthSourceControlWriteScope],
+          ["choose_candidate", AuthSourceControlWriteScope],
         ] as const) {
           expect(
             yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({ ...resolve, kind }).pipe(
@@ -258,6 +259,10 @@ describe("workbench RPC grants", () => {
           ...resolve,
           kind: "publish_checkout",
         });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...resolve,
+          kind: "choose_candidate",
+        });
         expect(handled).toEqual([
           "resolve",
           "start",
@@ -266,7 +271,48 @@ describe("workbench RPC grants", () => {
           "artifact",
           "resolve",
           "resolve",
+          "resolve",
         ]);
+
+        handled.length = 0;
+        const arenaStart = { ...start, kind: "arena" as const };
+        const capability = { ...resolve, kind: "request_capability" as const };
+        expect(
+          yield* operator[WORKBENCH_WS_METHODS.workbenchStartWave]({
+            ...arenaStart,
+            overrides: { includeDirty: true },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthFilesystemReadScope });
+        expect(
+          yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+            ...capability,
+            arena: { includeDirty: true },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthFilesystemReadScope });
+        expect(handled).toEqual([]);
+
+        yield* operator[WORKBENCH_WS_METHODS.workbenchStartWave]({
+          ...arenaStart,
+          overrides: { includeDirty: false },
+        });
+        yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...capability,
+          arena: { includeDirty: false },
+        });
+        yield* operator[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...capability,
+          arena: { includeDirty: true },
+          decision: "reject",
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchStartWave]({
+          ...arenaStart,
+          overrides: { includeDirty: true },
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchResolveAction]({
+          ...capability,
+          arena: { includeDirty: true },
+        });
+        expect(handled).toEqual(["start", "resolve", "resolve", "start", "resolve"]);
       }).pipe(Effect.scoped),
   );
 });

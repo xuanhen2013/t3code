@@ -2657,6 +2657,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (item.command === "council" ||
           item.command === "probe" ||
           item.command === "build" ||
+          item.command === "arena" ||
           item.command === "spec") &&
         props.workbenchAvailable
       ) {
@@ -2666,6 +2667,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           })
         ) {
           if (item.command === "spec") props.onOpenSpec?.();
+          else if (item.command === "arena")
+            setWaveDraft(composerDraftTarget, { kind: "arena", arena: { intent: "" } });
           else setWaveDraft(composerDraftTarget, { kind: item.command });
           setComposerHighlightedItemId(null);
         }
@@ -5294,6 +5297,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
             {/* A persisted choice must remain removable if the server loses support. */}
             {waveDraft &&
+              waveDraft.kind !== "arena" &&
               (!waveDraft.launch || !props.workbenchAvailable) &&
               !isEditingQueuedMessage && (
                 <Suspense fallback={null}>

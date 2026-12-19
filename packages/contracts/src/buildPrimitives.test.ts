@@ -92,10 +92,13 @@ describe("workbench build wire contract", () => {
       AuthOrchestrationOperateScope,
       AuthTerminalOperateScope,
     ]);
-    expect(approval("publish_checkout", "accept")).toEqual([
-      AuthOrchestrationOperateScope,
-      AuthSourceControlWriteScope,
-    ]);
+    for (const kind of ["publish_checkout", "choose_candidate"]) {
+      expect(approval(kind, "accept")).toEqual([
+        AuthOrchestrationOperateScope,
+        AuthSourceControlWriteScope,
+      ]);
+      expect(approval(kind, "reject")).toEqual([AuthOrchestrationOperateScope]);
+    }
     expect(approval("execute_gate", "reject")).toEqual([AuthOrchestrationOperateScope]);
   });
 

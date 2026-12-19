@@ -109,7 +109,7 @@ function orderSlices(all: readonly BuildSlice[], blockId?: string) {
   else for (const s of all) visit(s.id);
   return ordered;
 }
-function freeze(spec: Spec, slices: readonly BuildSlice[]): FrozenInput {
+export function freeze(spec: Spec, slices: readonly BuildSlice[]): FrozenInput {
   const blocks = spec.blocks.filter(
     (b) =>
       b.kind === "decision" ||
@@ -171,8 +171,8 @@ const next = (state: State): BuildWave => {
     updatedAt: state.at,
   };
 };
-function job(
-  wave: BuildWave,
+export function job(
+  wave: Wave,
   stage: Stage,
   attempts: readonly Attempt[],
   location: Location,
@@ -280,7 +280,7 @@ function combine(
     attempts: [compose],
   };
 }
-const gateCommand = (gate: BuildGate, baseSha: string) => ({
+export const gateCommand = (gate: BuildGate, baseSha: string) => ({
   executable: gate.executable,
   args: gate.args.map((arg) => (arg === "{baseSha}" ? baseSha : arg)),
 });
@@ -504,7 +504,7 @@ export function checkApproval(
   };
 }
 export type Finish =
-  | { kind: "sealed"; candidate: Candidate; body: string; stamp: WorkspaceStamp }
+  | { kind: "sealed"; candidate: Candidate; body: string; stamp: WorkspaceStamp; summary?: string }
   | { kind: "conflict" | "progress"; integration: TeamIntegrationState; index: number }
   | { kind: "resolved" }
   | {

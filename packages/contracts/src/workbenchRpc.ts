@@ -137,6 +137,7 @@ export const WorkbenchControlInput = Schema.Struct({
     "resolve_conflict",
     "check_resolution",
     "cleanup",
+    "rechoose",
   ]),
   slotId: Schema.optionalKey(Id),
 });
@@ -144,6 +145,12 @@ export type WorkbenchControlInput = typeof WorkbenchControlInput.Type;
 export const WorkbenchResolveActionInput = Schema.Struct({
   ...Request,
   ...PendingAction.fields,
+  arena: Schema.optionalKey(
+    Schema.Struct({
+      participants: WaveOverrides.fields.participants,
+      includeDirty: WaveOverrides.fields.includeDirty,
+    }),
+  ),
   decision: Schema.Literals(["accept", "reject"]),
   option: Schema.optionalKey(Id),
   customDecision: Schema.optionalKey(Wave.fields.intent),

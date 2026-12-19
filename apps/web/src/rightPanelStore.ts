@@ -174,6 +174,7 @@ export interface ThreadRightPanelState {
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
   presentedSpecId?: string;
+  selectedSpecSession?: string;
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
@@ -220,6 +221,7 @@ interface RightPanelStoreState {
     >,
   ) => void;
   presentSpec: (ref: ScopedThreadRef, specId: string, wide: boolean) => void;
+  openSpecSession: (ref: ScopedThreadRef, id: string) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -1169,6 +1171,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               existing ?? surface,
             );
           }),
+        ),
+      openSpecSession: (ref, id) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => ({
+            ...activated(upsertSurface(current, singletonSurface("spec")), "spec"),
+            selectedSpecSession: id,
+          })),
         ),
       presentSpec: (ref, specId, wide) =>
         set((state) =>

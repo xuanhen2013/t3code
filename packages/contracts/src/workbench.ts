@@ -74,6 +74,7 @@ export const BuildGate = Schema.Struct({
 });
 export type BuildGate = typeof BuildGate.Type;
 export const WaveOverrides = Schema.Struct({
+  includeDirty: Schema.optionalKey(Schema.Boolean),
   slices: Schema.optionalKey(
     Schema.Array(BuildSlice).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
   ),
@@ -290,21 +291,41 @@ export const AuditFinding = Schema.Struct({
   fingerprint: Id,
 });
 export type AuditFinding = typeof AuditFinding.Type;
+const GateState = Schema.Struct({
+  command: BuildGate,
+  status: Schema.Literals(["pending", "approval", "running", "passed", "failed", "unknown"]),
+  cwd: Schema.optionalKey(Text),
+  sha: Schema.optionalKey(Sha),
+  outputBytes: Schema.optionalKey(NonNegativeInt),
+  artifactId: Schema.optionalKey(Id),
+  exitCode: Schema.optionalKey(Schema.Int),
+  digest: Schema.optionalKey(Sha),
+});
+export const ArenaState = Schema.Struct({
+  baseSha: Sha,
+  frozenInputSha: Schema.optionalKey(Sha),
+  participants: Schema.Array(
+    Schema.Struct({
+      slotId: Id,
+      model: ModelSelection,
+      candidateId: Schema.optionalKey(Id),
+      gate: GateState,
+      summary: Schema.optionalKey(Text),
+    }),
+  ),
+  candidates: Schema.Array(Candidate),
+  winnerId: Schema.optionalKey(Id),
+  publishedId: Schema.optionalKey(Id),
+  cleanupPending: Schema.optionalKey(Strings),
+  error: Schema.optionalKey(Text),
+});
+export type ArenaState = typeof ArenaState.Type;
 export const BuildState = Schema.Struct({
   slices: Schema.Array(Schema.Struct({ id: Id, title: Id, dependsOn: Ids, model: ModelSelection })),
   challenge: ModelSelection,
   candidates: Schema.Array(Candidate),
   candidateId: Schema.optionalKey(Id),
-  gate: Schema.Struct({
-    command: BuildGate,
-    status: Schema.Literals(["pending", "approval", "running", "passed", "failed", "unknown"]),
-    cwd: Schema.optionalKey(Text),
-    sha: Schema.optionalKey(Sha),
-    outputBytes: Schema.optionalKey(NonNegativeInt),
-    artifactId: Schema.optionalKey(Id),
-    exitCode: Schema.optionalKey(Schema.Int),
-    digest: Schema.optionalKey(Sha),
-  }),
+  gate: GateState,
   audit: Schema.optionalKey(
     Schema.Struct({
       sha: Sha,
@@ -338,6 +359,7 @@ export const Wave = Schema.Struct({
   completedAt: Schema.optionalKey(IsoDateTime),
   summary: Schema.optionalKey(CouncilSummary),
   build: Schema.optionalKey(BuildState),
+  arena: Schema.optionalKey(ArenaState),
   diversityUnverified: Schema.optionalKey(Schema.Boolean),
 });
 export type Wave = typeof Wave.Type;
@@ -356,7 +378,17 @@ export const Attempt = Schema.Struct({
   resultRef: Schema.optionalKey(Id),
   candidateId: Schema.optionalKey(Id),
   stage: Schema.optionalKey(
-    Schema.Literals(["slice", "compose", "resolve", "gate", "audit", "fix", "publish", "dispose"]),
+    Schema.Literals([
+      "freeze",
+      "slice",
+      "compose",
+      "resolve",
+      "gate",
+      "audit",
+      "fix",
+      "publish",
+      "dispose",
+    ]),
   ),
   worktreePath: Schema.optionalKey(Text),
   baseSha: Schema.optionalKey(Sha),
@@ -374,6 +406,7 @@ export const Attempt = Schema.Struct({
 export type Attempt = typeof Attempt.Type;
 export const PendingAction = Schema.Struct({
   actionId: Id,
+  candidateId: Schema.optionalKey(Id),
   kind: Schema.Literals([
     "accept_spec_patch",
     "resolve_decision",

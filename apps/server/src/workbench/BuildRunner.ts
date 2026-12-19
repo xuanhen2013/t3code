@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import * as Candidates from "../team/TeamWorkspaces.ts";
 import { contentStamp } from "../team/TeamWorkspaceCleanup.ts";
 import { git, freezeCheckout, TeamGitError } from "../team/TeamGitSnapshot.ts";
+import * as Arena from "./ArenaReducer.ts";
 import * as Build from "./BuildReducer.ts";
 import * as Store from "./WorkbenchStore.ts";
 import { exceededDispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -19,6 +20,15 @@ export function buildPacket(
   wave: Wave,
   diff?: string,
 ) {
+  if (wave.arena)
+    return {
+      ...context,
+      packet: JSON.stringify({
+        request: context.packet,
+        stage: attempt.stage,
+        baseSha: attempt.baseSha,
+      }),
+    };
   const plan = context.build!;
   const slice = plan.slices.find((s) => s.id === attempt.slotId);
   return {
@@ -50,10 +60,17 @@ export function make(
     const { id, stage, worktreePath: cwd } = attempt;
     const plan = context.build!;
     const build = wave.build!;
-    const { checkout } = plan;
+    const shared = context.arena ?? plan;
+    const { checkout } = shared;
+    const selected = () =>
+      wave.arena ? Arena.candidate(wave.arena, attempt.candidateId) : Build.finalCandidate(build);
     const resource = { threadId: job.threadId, waveId: wave.id, projectId };
     const finish = (result: Build.Finish) =>
-      store.transact(resource, (state) => Build.finish(env, state, id, result, trees.location));
+      store.transact(resource, (state) =>
+        wave.arena
+          ? Arena.finish(env, state, id, result, trees.location)
+          : Build.finish(env, state, id, result, trees.location),
+      );
     if (stage === "gate" && attempt.status === "running") {
       yield* finish({
         kind: "unknown",
@@ -64,12 +81,12 @@ export function make(
     const reconcile = () =>
       trees.publish(
         checkout,
-        Build.finalCandidate(build),
+        selected(),
         Effect.succeed(false),
         (status) => finish({ kind: "publish", status }),
         true,
       );
-    if (stage === "publish" && plan.publishIntent) {
+    if (stage === "publish" && shared.publishIntent) {
       yield* reconcile();
       return;
     }
@@ -83,7 +100,11 @@ export function make(
         )
           return null;
         const change =
-          stage === "gate" ? Build.checkApproval(env, state, "execute_gate") : undefined;
+          stage === "gate"
+            ? wave.arena
+              ? Arena.claim(env, state, current, trees.location)
+              : Build.checkApproval(env, state, "execute_gate")
+            : undefined;
         const next = change?.wave ?? {
           ...state.wave!,
           revision: state.wave!.revision + 1,
@@ -92,7 +113,7 @@ export function make(
         return {
           ...change,
           wave:
-            stage === "gate"
+            stage === "gate" && !wave.arena
               ? { ...next, build: { ...build, gate: { ...build.gate, status: "running" } } }
               : next,
           attempts: [{ ...current, status: "running", startedAt: current.startedAt ?? state.at }],
@@ -110,15 +131,21 @@ export function make(
         }
         const retained: string[] = [];
         for (const [path, expectedHead] of paths) {
-          const stamp = plan.stamps[path];
+          const stamp = shared.stamps[path];
           if (!(yield* trees.dispose(checkout, wave.id, path, stamp, expectedHead)))
             retained.push(path);
         }
         if (
+          !wave.arena &&
           !retained.length &&
           (wave.publishOutcome === "published" || wave.status === "cancelled")
         ) {
           for (const candidate of build.candidates) yield* trees.releaseRef(checkout, candidate);
+        }
+        if (wave.arena && context.arena?.retiring && !retained.length) {
+          for (const item of wave.arena.candidates) yield* trees.releaseRef(checkout, item);
+          if (wave.arena.frozenInputSha)
+            yield* trees.releaseInput(checkout, wave.id, wave.arena.frozenInputSha);
         }
         yield* finish({ kind: "disposed", paths: retained });
         return;
@@ -132,7 +159,18 @@ export function make(
       ) {
         return yield* Workers.refused("Build permissions changed. Review the new request.");
       }
+      if (stage === "freeze" && wave.arena?.frozenInputSha) {
+        yield* trees.retainInput(checkout, wave.id, wave.arena.frozenInputSha);
+        yield* store.transact(resource, (state) =>
+          Arena.finish(env, state, id, { kind: "frozen" }, trees.location),
+        );
+        return;
+      }
       if (stage === "publish") {
+        if (wave.arena?.frozenInputSha && wave.arena.frozenInputSha !== checkout.baseHeadSha) {
+          yield* finish({ kind: "publish", status: "patch_kept" });
+          return;
+        }
         const intent = store
           .transact(resource, (state) => {
             if (
@@ -140,16 +178,19 @@ export function make(
               !state.attempts.some((a) => a.id === id && a.status === "running")
             )
               return null;
-            return Build.checkApproval(env, state, "publish_checkout");
+            return wave.arena
+              ? Arena.claim(env, state, attempt, trees.location)
+              : Build.checkApproval(env, state, "publish_checkout");
           })
           .pipe(Effect.map(Boolean));
         yield* trees.publish(
           checkout,
-          Build.finalCandidate(build),
+          selected(),
           intent,
           (status, current) =>
             finish({ kind: "publish", status, ...(current ? { checkout: current } : {}) }),
           false,
+          wave.arena?.publishedId ? Arena.candidate(wave.arena, wave.arena.publishedId) : undefined,
         );
         return;
       }
@@ -170,12 +211,15 @@ export function make(
       }
       if (!cwd) return yield* Workers.invalid("Missing worktree.");
       if (stage === "gate") {
+        const gate = wave.arena
+          ? wave.arena.participants.find((p) => p.candidateId === attempt.candidateId)!.gate
+          : build.gate;
         const result = yield* trees.verify(
           checkout,
-          Build.finalCandidate(build),
+          selected(),
           id,
-          build.gate.command,
-          build.gate.digest!,
+          gate.command,
+          gate.digest!,
           wave.budget.timeoutMs,
           (artifactId, outputBytes) =>
             store.transact(resource, (state) => {
@@ -184,6 +228,7 @@ export function make(
                 !state.attempts.some((a) => a.id === id && a.status === "running")
               )
                 throw Workers.refused("Gate cancelled.");
+              if (state.wave.arena) return Arena.progress(state, id, artifactId, outputBytes);
               return {
                 wave: {
                   ...state.wave,
@@ -273,8 +318,9 @@ export function make(
         yield* finish({ kind: "resolved" });
         return;
       }
-      const paths =
-        stage === "slice"
+      const paths = context.arena
+        ? context.arena.allowedPaths
+        : stage === "slice"
           ? (plan.slices.find((s) => s.id === attempt.slotId)!.allowedPaths ?? [])
           : plan.slices.every((s) => s.allowedPaths?.length)
             ? plan.slices.flatMap((s) => s.allowedPaths ?? [])
@@ -287,7 +333,11 @@ export function make(
         paths,
         stage === "fix" ? checkout.baseHeadSha : attempt.baseSha!,
       );
-      yield* finish({ kind: "sealed", ...result });
+      yield* finish({
+        kind: "sealed",
+        ...result,
+        ...("summary" in output && output.summary ? { summary: output.summary } : {}),
+      });
     });
     const elapsed = attempt.startedAt
       ? (yield* Clock.currentTimeMillis) - Date.parse(attempt.startedAt)
@@ -304,8 +354,11 @@ export function make(
         Effect.gen(function* () {
           // A failure after the durable intent (including a lost Git response)
           // must not leave an unresolvable approval or repeat the merge.
-          if (stage === "publish" && (yield* store.work(job))?.context.build?.publishIntent)
-            return yield* reconcile();
+          if (stage === "publish") {
+            const pending = (yield* store.work(job))?.context;
+            if (pending?.build?.publishIntent || pending?.arena?.publishIntent)
+              return yield* reconcile();
+          }
           if (stage === "dispose") {
             const attempts = yield* store.attemptsFor(wave.id);
             return yield* finish({

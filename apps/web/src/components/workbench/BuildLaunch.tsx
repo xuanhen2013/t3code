@@ -116,7 +116,10 @@ export function useBuildBanner({
     reportFailure: false,
   });
   const [busy, setBusy] = useState(false);
-  const action = snapshot?.actions.find((a) => a.kind === "request_capability");
+  const action = snapshot?.actions.find(
+    (a) =>
+      a.kind === "request_capability" && snapshot.waves.some((w) => w.id === a.waveId && w.build),
+  );
   const proposal = snapshot?.waves.find((w) => w.id === action?.waveId)?.build;
   if (!ref || (!local && !proposal)) return null;
   const count = local?.slices.length ?? proposal!.slices.length;

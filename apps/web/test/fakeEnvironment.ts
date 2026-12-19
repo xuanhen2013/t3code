@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   AuthStandardClientScopes,
+  authScopeResponse,
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
@@ -18,6 +19,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   type VcsStatusStreamEvent,
+  type AuthEnvironmentScope,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -340,7 +342,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   };
 }
 
-function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+export function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   const shell = shellOf(thread);
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = thread.items.map(
     (item, position) => ({
@@ -633,17 +635,25 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly workspaceRoot?: string;
     readonly workbenchProtocolVersion?: number;
+    readonly scopes?: readonly AuthEnvironmentScope[];
+    readonly capabilities?: Partial<ServerConfig["environment"]["capabilities"]>;
   },
 ): Disposable {
   threads = fixtures;
+  const config = makeServerConfig(
+    options?.providers ?? [CODEX_PROVIDER],
+    fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+    options?.settings,
+    options?.scratchWorkspaceRoot,
+  );
   baseServerConfig = {
-    ...makeServerConfig(
-      options?.providers ?? [CODEX_PROVIDER],
-      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
-      options?.settings,
-      options?.scratchWorkspaceRoot,
-    ),
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: { ...config.environment.capabilities, ...options?.capabilities },
+    },
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
     ...(options?.workbenchProtocolVersion === undefined
       ? {}
@@ -652,7 +662,7 @@ export function installFakeEnvironment(
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    project,
+    { ...project, workspaceRoot: options?.workspaceRoot ?? project.workspaceRoot },
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
@@ -669,7 +679,9 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        ...(options?.scopes
+          ? authScopeResponse(options.scopes)
+          : { scopes: AuthStandardClientScopes }),
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -724,5 +736,16 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       if (previous) handlers[method] = previous;
       else delete handlers[method];
     },
+  };
+}
+
+export function answerVcsStatus(initial: VcsStatusStreamEvent) {
+  const updates = Effect.runSync(Queue.unbounded<VcsStatusStreamEvent>());
+  const answer = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    Stream.concat(Stream.make(initial), Stream.fromQueue(updates)),
+  );
+  return {
+    update: (event: VcsStatusStreamEvent) => Effect.runSync(Queue.offer(updates, event)),
+    [Symbol.dispose]: () => answer[Symbol.dispose](),
   };
 }

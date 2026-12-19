@@ -20,6 +20,7 @@ import {
   ClipboardListIcon,
   ScanSearchIcon,
   ZapIcon,
+  TrophyIcon,
   LandmarkIcon,
   FolderIcon,
   MessagesSquareIcon,
@@ -115,6 +116,7 @@ const workbenchIcons: Partial<Record<ComposerSlashCommand, LucideIcon>> = {
   council: LandmarkIcon,
   probe: ScanSearchIcon,
   build: ZapIcon,
+  arena: TrophyIcon,
   spec: ClipboardListIcon,
 };
 const HIDDEN_BY_MODAL = '[aria-hidden="true"], [inert]';

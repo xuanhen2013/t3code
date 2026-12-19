@@ -21,6 +21,7 @@ import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  arenaModels,
   councilLead,
   diversityRank,
   selectChallenge,
@@ -251,7 +252,11 @@ export const make = Effect.gen(function* () {
         (p) => p.selection.instanceId === model.instanceId && p.selection.model === model.model,
       );
       if (!entry)
-        return yield* unavailable("The selected model is unavailable or lacks a read-only policy.");
+        return yield* unavailable(
+          writing
+            ? "The selected execution model is unavailable."
+            : "The selected model is unavailable or lacks a read-only policy.",
+        );
       const { provider, identity } = entry;
       const selected = yield* resolveTargetModel({
         parent: { thread },
@@ -381,6 +386,41 @@ export const make = Effect.gen(function* () {
       ...(kind === "council" && rank < 2 ? { diversityUnverified: true } : {}),
     };
   });
+  const prepareArena = Effect.fn("WorkbenchWorkers.prepareArena")(function* (
+    thread: OrchestrationV2AppThread,
+    overrides: WorkbenchStartWaveInput["overrides"],
+    human: boolean,
+  ) {
+    const cwd = yield* workspace(thread);
+    const { pool, preferences } = yield* catalog(thread, cwd, true);
+    const requireDiversity =
+      preferences.diversity === "require" || overrides?.requireDiversity === true;
+    const models =
+      overrides?.participants ??
+      arenaModels(pool, thread.modelSelection, preferences, requireDiversity);
+    if (
+      models.length < 2 ||
+      models.length > 3 ||
+      new Set(models.map((m) => JSON.stringify([m.instanceId, m.model]))).size !== models.length
+    )
+      return yield* invalid("Choose two or three distinct enabled models for Arena.");
+    const participants = yield* resolve(thread, cwd, models, [], human, true);
+    const verified = participants
+      .slice(1)
+      .some((p) => diversityRank(participants[0]!.modelIdentity, p.modelIdentity) >= 2);
+    if (requireDiversity && !verified)
+      return yield* unavailable("Arena needs a different verified publisher or model family.");
+    const grant = { ...(yield* dispatchLimit(thread)), tools: workbenchReadOnlyTools };
+    if (grant.interactionMode === "plan")
+      return yield* refused("Arena requires an editing session.");
+    return {
+      participants,
+      requireDiversity,
+      verified,
+      habits: preferences.habits,
+      context: { cwd, human, grant, skills: overrides?.skillRefs ?? [], packet: "" },
+    };
+  });
   const prepareBuild = Effect.fn("WorkbenchWorkers.prepareBuild")(function* (
     thread: OrchestrationV2AppThread,
     input: WorkbenchStartWaveInput,
@@ -435,14 +475,17 @@ export const make = Effect.gen(function* () {
     context: WorkbenchStore.WaveContext,
   ) {
     const { childThreadId: threadId, model } = attempt;
-    if (!threadId || !model || wave.kind === "arena")
+    if (!threadId || !model || (wave.kind === "arena" && attempt.readOnly !== "isolated"))
       return yield* invalid("Missing worker identity.");
     const thread = yield* parent(wave.parentThreadId);
     if ((yield* workspace(thread)) !== context.cwd)
       return yield* refused("Worker workspace changed.");
     const writing = attempt.readOnly === "isolated";
     const workerCwd = attempt.worktreePath ?? context.cwd;
-    if (wave.kind === "build" && (!attempt.worktreePath || workerCwd === context.cwd))
+    if (
+      (wave.kind === "build" || wave.kind === "arena") &&
+      (!attempt.worktreePath || workerCwd === context.cwd)
+    )
       return yield* refused("Build requires an isolated worktree.");
     const [verified] = yield* resolve(
       thread,
@@ -455,7 +498,7 @@ export const make = Effect.gen(function* () {
     if (!verified || verified.readOnly !== attempt.readOnly)
       return yield* refused("Read-only capability changed.");
     if (
-      wave.kind === "build" &&
+      (wave.kind === "build" || wave.kind === "arena") &&
       WorkbenchStore.canonicalDigest(verified.modelIdentity) !==
         WorkbenchStore.canonicalDigest(attempt.modelIdentity)
     )
@@ -538,7 +581,10 @@ export const make = Effect.gen(function* () {
           attachments: [],
           ...(writing
             ? {}
-            : { outputSchema: outputs[wave.kind === "build" ? "audit" : wave.kind] }),
+            : {
+                outputSchema:
+                  outputs[wave.kind === "probe" || wave.kind === "council" ? wave.kind : "audit"],
+              }),
         },
         createdBy: "system",
         creationSource: "server",
@@ -567,12 +613,30 @@ export const make = Effect.gen(function* () {
     });
     const output = waited.run?.output;
     if (
-      wave.kind === "build" &&
+      (wave.kind === "build" || wave.kind === "arena") &&
       !waited.timedOut &&
       waited.run?.status === "completed" &&
       attempt.readOnly === "isolated"
-    )
+    ) {
+      if (wave.kind === "arena") {
+        const records = yield* threads
+          .getThreadRecords(attempt.childThreadId, ["messages"], {
+            messageRunIds: [attempt.runId],
+            messageRoles: ["assistant"],
+            recentMessageLimit: 1,
+          })
+          .pipe(Effect.option);
+        const summary = Option.isSome(records)
+          ? records.value.messages
+              ?.findLast((m) => m.role === "assistant" && m.runId === attempt.runId)
+              ?.text.trim()
+              .slice(0, 360)
+              .trim()
+          : undefined;
+        return { kind: "built" as const, ...(summary ? { summary } : {}) };
+      }
       return { kind: "built" as const };
+    }
     if (waited.timedOut || waited.run?.status !== "completed" || !output)
       return yield* unavailable("Worker did not submit a complete result.");
     if (wave.kind === "build")
@@ -627,6 +691,7 @@ export const make = Effect.gen(function* () {
   return {
     parent,
     workspace,
+    prepareArena,
     prepareBuild,
     prepare,
     launch,

@@ -132,6 +132,24 @@ export function workbenchModelPool(
 
 type WorkbenchModel = ReturnType<typeof workbenchModelPool>[number];
 
+export function arenaModels(
+  pool: readonly WorkbenchModel[],
+  current: ModelSelection,
+  preferences: ServerSettings["workbenchPreferences"],
+  requireDiversity = preferences.diversity === "require",
+) {
+  const execute = preferences.models.execute ?? current;
+  const lead = pool.find(
+    ({ selection }) =>
+      selection.instanceId === execute.instanceId && selection.model === execute.model,
+  );
+  const other = pool.filter((item) => item !== lead);
+  const challenge =
+    preferences.models.challenge ??
+    (lead && selectChallenge(lead.identity, other, requireDiversity)?.selection);
+  return challenge ? [execute, challenge] : [execute];
+}
+
 export function councilLead(
   pool: readonly WorkbenchModel[],
   current: ModelSelection,

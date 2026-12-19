@@ -292,10 +292,53 @@ export const makeCandidates = Effect.gen(function* () {
     return yield* freezeCheckout(cwd).pipe(
       Effect.mapError(() =>
         invalid(
-          "Build requires a Git checkout with a committed HEAD. No shared directory will be used.",
+          "Workbench requires a Git checkout with a committed HEAD. No shared directory will be used.",
         ),
       ),
     );
+  });
+  const freezeInput = Effect.fn("Candidate.freezeInput")(function* (checkout: FrozenCheckout) {
+    const cwd = checkout.parentCheckoutPath;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-arena-" });
+    const index = yield* git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    const env = { GIT_INDEX_FILE: path.join(dir, "index") };
+    // Even write-tree can update index metadata. Seed from a copy to retain staged ignored paths.
+    if (yield* fs.exists(index)) yield* fs.copyFile(index, env.GIT_INDEX_FILE);
+    if (yield* git(cwd, ["ls-files", "-u", "-z"], env))
+      return yield* invalid("Resolve conflicts before including uncommitted changes.");
+    yield* git(cwd, ["add", "-A", "--", "."], env);
+    const tree = yield* git(cwd, ["write-tree"], env);
+    const current = yield* freezeCheckout(cwd);
+    if (
+      current.baseHeadSha !== checkout.baseHeadSha ||
+      current.branch !== checkout.branch ||
+      current.parentCheckoutPath !== cwd ||
+      current.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
+      (yield* contentStamp(cwd)).tree !== tree
+    )
+      return yield* invalid("The checkout changed while capturing Arena input.");
+    if (tree === (yield* git(cwd, ["rev-parse", checkout.baseHeadSha + "^{tree}"])))
+      return checkout.baseHeadSha;
+    return yield* git(
+      cwd,
+      ["commit-tree", tree, "-p", checkout.baseHeadSha, "-m", "Arena input"],
+      env,
+    );
+  }, Effect.scoped);
+  const inputRef = (waveId: string) => "refs/t3/team/" + waveId + "/input";
+  const retainInput = Effect.fn("Candidate.retainInput")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    sha: string,
+  ) {
+    if (!safeId(waveId)) return yield* mismatch("invalid input ref");
+    const cwd = checkout.parentCheckoutPath;
+    const ref = inputRef(waveId);
+    yield* git(cwd, ["merge-base", "--is-ancestor", checkout.baseHeadSha, sha]);
+    const current = yield* gitResult(cwd, ["rev-parse", "--quiet", "--verify", ref]);
+    if (current.code === 1) yield* git(cwd, ["update-ref", ref, sha, ""]);
+    else if (current.code !== 0 || current.stdout.trim() !== sha)
+      return yield* mismatch("input ref changed");
   });
   const prepareTree = Effect.fn("Candidate.prepare")(function* (
     checkout: FrozenCheckout,
@@ -378,6 +421,7 @@ export const makeCandidates = Effect.gen(function* () {
     }
     return { candidate: { ...candidate, diffStats }, body: patch.stdout };
   });
+  const patchArtifactId = (candidateId: string) => "patch-" + candidateId;
   const record = Effect.fn("Candidate.record")(function* (
     checkout: FrozenCheckout,
     waveId: string,
@@ -392,7 +436,7 @@ export const makeCandidates = Effect.gen(function* () {
       id,
       waveId,
       attemptId,
-      patchArtifactId: "patch-" + id,
+      patchArtifactId: patchArtifactId(id),
       repositories: [
         {
           repoId: digestText(checkout.canonicalRepoRoot),
@@ -569,6 +613,7 @@ export const makeCandidates = Effect.gen(function* () {
       current?: FrozenCheckout,
     ) => Effect.Effect<unknown, E, R>,
     recover: boolean,
+    previous?: Candidate,
   ) {
     const cwd = checkout.parentCheckoutPath;
     return yield* withWorkspaceWriteReservation(
@@ -603,7 +648,12 @@ export const makeCandidates = Effect.gen(function* () {
             repo.baseSha !== checkout.baseHeadSha
           )
             return yield* finish("parent_changed");
-          if (actual.baseHeadSha !== repo.baseSha) {
+          const prior = previous ? yield* validate(checkout, previous) : undefined;
+          if (prior && (prior.baseSha !== repo.baseSha || previous?.waveId !== candidate.waveId))
+            return yield* finish("parent_changed");
+          const expected = prior?.sealedSha ?? repo.baseSha;
+          if (actual.baseHeadSha !== expected) {
+            if (prior) return yield* finish("parent_changed");
             const advanced =
               (yield* gitResult(cwd, [
                 "merge-base",
@@ -617,13 +667,57 @@ export const makeCandidates = Effect.gen(function* () {
           if (!(yield* commitIntent)) return;
           const before = yield* freezeCheckout(cwd);
           if (
-            before.baseHeadSha !== repo.baseSha ||
+            before.baseHeadSha !== expected ||
             before.branch !== checkout.branch ||
             before.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
             before.parentCheckoutPath !== cwd ||
             (yield* dirtyFiles(cwd)).length
           )
             return yield* finish("patch_kept");
+          if (prior) {
+            // A clean status can still be in the middle of a rebase or a merge.
+            const gitDir = yield* git(cwd, ["rev-parse", "--absolute-git-dir"]);
+            for (const operation of [
+              "MERGE_HEAD",
+              "REVERT_HEAD",
+              "CHERRY_PICK_HEAD",
+              "rebase-merge",
+              "rebase-apply",
+              "sequencer",
+              "BISECT_LOG",
+            ]) {
+              if (yield* fs.exists(path.join(gitDir, operation)))
+                return yield* finish("parent_busy");
+            }
+            // Compare-and-swap before touching the index. An external commit can win
+            // the race even while we hold the server's workspace reservation.
+            const ref = before.branch === "HEAD" ? "HEAD" : "refs/heads/" + before.branch;
+            const moved = yield* gitResult(cwd, [
+              "update-ref",
+              "-m",
+              "Arena: change candidate",
+              ref,
+              repo.baseSha,
+              expected,
+            ]);
+            if (moved.code !== 0) return yield* finish("parent_changed");
+            const ready = yield* freezeCheckout(cwd);
+            if (
+              ready.branch !== before.branch ||
+              ready.baseHeadSha !== repo.baseSha ||
+              (yield* gitResult(cwd, ["read-tree", "-m", "-u", expected, repo.baseSha])).code !== 0
+            ) {
+              yield* gitResult(cwd, ["update-ref", ref, expected, repo.baseSha]);
+              return yield* finish("patch_kept");
+            }
+            const base = yield* freezeCheckout(cwd);
+            if (
+              base.branch !== before.branch ||
+              base.baseHeadSha !== repo.baseSha ||
+              (yield* dirtyFiles(cwd)).length
+            )
+              return yield* finish("parent_changed");
+          }
           const ff = yield* gitResult(cwd, [
             "merge",
             "--ff-only",
@@ -632,6 +726,20 @@ export const makeCandidates = Effect.gen(function* () {
             repo.sealedSha,
           ]);
           const after = yield* freezeCheckout(cwd);
+          if (
+            prior &&
+            ff.code !== 0 &&
+            after.branch === checkout.branch &&
+            after.baseHeadSha === repo.baseSha &&
+            !(yield* dirtyFiles(cwd)).length
+          )
+            yield* gitResult(cwd, [
+              "merge",
+              "--ff-only",
+              "--no-autostash",
+              "--no-overwrite-ignore",
+              expected,
+            ]);
           return yield* finish(
             ff.code === 0 &&
               after.branch === checkout.branch &&
@@ -680,9 +788,21 @@ export const makeCandidates = Effect.gen(function* () {
       yield* git(cwd, ["update-ref", "-d", repo.ref, repo.sealedSha]);
     }
   });
+  const releaseInput = Effect.fn("Candidate.releaseInput")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    sha: string,
+  ) {
+    if (!safeId(waveId)) return yield* mismatch("invalid input ref");
+    yield* git(checkout.parentCheckoutPath, ["update-ref", "-d", inputRef(waveId), sha]);
+  });
   return {
     location,
     freeze,
+    freezeInput,
+    retainInput,
+    releaseInput,
+    patchArtifactId,
     prepareTree,
     seal,
     compose,

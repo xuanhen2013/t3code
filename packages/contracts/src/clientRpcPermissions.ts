@@ -145,10 +145,13 @@ export function clientRpcRequiredScopes(
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
   switch (method) {
-    case WS_METHODS.workbenchStartWave:
-      return input !== undefined && decodeWorkbenchStartWave(input).target?.kind === "diff"
+    case WS_METHODS.workbenchStartWave: {
+      const request = input === undefined ? undefined : decodeWorkbenchStartWave(input);
+      return request?.target?.kind === "diff" ||
+        (request?.kind === "arena" && request.overrides?.includeDirty)
         ? [AuthOrchestrationOperateScope, AuthFilesystemReadScope]
         : [AuthOrchestrationOperateScope];
+    }
     case WS_METHODS.workbenchReadArtifact: {
       const kind = input === undefined ? undefined : decodeWorkbenchReadArtifact(input).kind;
       return [
@@ -166,11 +169,13 @@ export function clientRpcRequiredScopes(
         AuthOrchestrationOperateScope,
         ...(action?.decision !== "accept"
           ? []
-          : action.kind === "execute_gate"
-            ? [AuthTerminalOperateScope]
-            : action.kind === "publish_checkout"
-              ? [AuthSourceControlWriteScope]
-              : []),
+          : action.kind === "request_capability" && action.arena?.includeDirty
+            ? [AuthFilesystemReadScope]
+            : action.kind === "execute_gate"
+              ? [AuthTerminalOperateScope]
+              : action.kind === "publish_checkout" || action.kind === "choose_candidate"
+                ? [AuthSourceControlWriteScope]
+                : []),
       ];
     }
   }

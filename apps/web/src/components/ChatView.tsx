@@ -472,6 +472,7 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
+import { useArenaBanner, arenaProgress } from "./workbench/ArenaLaunch";
 import { useBuildBanner, buildProgress } from "./workbench/BuildLaunch";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -3659,7 +3660,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend, openSpec, startBuild } = useComposerSend({
+  const { onSend, captureDetachedSend, openSpec, startImplementation } = useComposerSend({
     workbenchEnabled,
     workbenchSpec: workbench?.spec,
     workerManaged,
@@ -3749,9 +3750,25 @@ export default function ChatView(props: ChatViewProps) {
     ref: workbenchEnabled && canOperateThread ? activeThreadRef : null,
     snapshot: workbench,
     projectId: activeProject?.id ?? null,
-    startBuild,
+    startBuild: startImplementation,
   });
-  const composerBannerItems = buildBanner ? [...otherBannerItems, buildBanner] : otherBannerItems;
+  const arenaBanner = useArenaBanner({
+    target: composerDraftTarget,
+    thread: workbenchEnabled && canOperateThread ? activeThreadRef : null,
+    current: composerSelectedModelSelection ?? activeThread?.modelSelection,
+    projectId: activeProject?.id ?? null,
+    dirty: gitStatusQuery.data?.hasWorkingTreeChanges,
+    snapshot: workbench,
+    start: startImplementation,
+  });
+  const composerBannerItems =
+    buildBanner || arenaBanner
+      ? [
+          ...otherBannerItems,
+          ...(buildBanner ? [buildBanner] : []),
+          ...(arenaBanner ? [arenaBanner] : []),
+        ]
+      : otherBannerItems;
   const onWorktreeSetupWorkLocally = () => {
     if (!worktreeSetup || worktreeSetup.phase !== "running" || !draftId) {
       return;
@@ -3954,7 +3971,13 @@ export default function ChatView(props: ChatViewProps) {
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const buildNow =
-    workbench && activeThreadRef ? buildProgress(workbench, openSpec, messages) : null;
+    workbench && activeThreadRef
+      ? (arenaProgress(
+          workbench,
+          (id) => useRightPanelStore.getState().openSpecSession(activeThreadRef, id),
+          messages,
+        ) ?? buildProgress(workbench, openSpec, messages))
+      : null;
   const hasThreadNow =
     buildNow !== null || attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;

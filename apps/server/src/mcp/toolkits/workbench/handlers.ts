@@ -40,7 +40,7 @@ const invalidWave = () =>
   new OrchestratorMcpFailure({
     code: "invalid_request",
     message:
-      "Supply requestId with kind probe, council or build and intent, or waveId, expectedRevision and a control command. Targets use kind spec, block (blockId) or diff (optional baseSha and headSha). Overrides accept participants [{instanceId,model}], instructions, skillRefs, budget and requireDiversity. For build use overrides.slices [{id,title,task,dependsOn,allowedPaths?,model?,skillRefs?}], gate {executable,args}, challenge and maxAutoFixRounds. Build needs user confirmation.",
+      "Supply requestId with kind probe, council, build or arena and intent, or waveId, expectedRevision and a control command. Targets use kind spec, block (blockId) or diff (optional baseSha and headSha). Overrides accept participants [{instanceId,model}], instructions, skillRefs, budget and requireDiversity. For build use overrides.slices [{id,title,task,dependsOn,allowedPaths?,model?,skillRefs?}], gate {executable,args}, challenge and maxAutoFixRounds. Arena accepts 2–3 participants and a gate. Build and Arena require user confirmation.",
   });
 const decodePatch = Schema.decodeUnknownEffect(WorkbenchPatchSpecInput);
 const decodeWave = Schema.decodeUnknownEffect(

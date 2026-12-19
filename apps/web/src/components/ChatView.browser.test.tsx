@@ -5,8 +5,11 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  AuthFilesystemReadScope,
+  AuthStandardClientScopes,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderInstanceId,
+  sessionGrantsScope,
   WorkbenchRpcError,
   ThreadId,
   WS_METHODS,
@@ -26,6 +29,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import appCss from "~/index.css?inline";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -36,25 +40,32 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { environmentSession } from "~/state/session";
 import { getRouter } from "~/router";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
+import { draftFanoutSelectionsAtom } from "~/components/chat/chatViewSend";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
   answerRpc,
+  answerVcsStatus,
   dispatchedCommands,
   installFakeEnvironment,
+  projectionOf,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../test/render";
 import {
+  workbenchArenaAttempts,
+  workbenchArenaState,
   workbenchBuildAttempts,
   workbenchBuildState,
   workbenchSnapshot,
@@ -96,6 +107,13 @@ function acceptAttachmentUploads(): Disposable {
 
 // One input event, where typing a key at a time takes seconds on a loaded CI runner.
 const insertText = (text: string) => cdp().send("Input.insertText", { text });
+
+function installAppStyles(): Disposable {
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
 
 function runningSliceAttempts() {
   return workbenchBuildAttempts()
@@ -648,7 +666,7 @@ it("keeps ordinary chat free of Spec reads, creation, and an automatic panel", a
   expect(panel.surfaces.some((surface) => surface.kind === "spec")).toBe(false);
 });
 
-it.each(["council", "build"] as const)(
+it.each(["council", "build", "arena"] as const)(
   "sends a normal chat message while a %s wave is running",
   async (kind) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
@@ -671,10 +689,42 @@ it.each(["council", "build"] as const)(
       gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
       fixRound: 0,
     });
+    const arena = workbenchArenaState();
+    const arenaParticipants = arena.participants.slice(0, 2).map((participant, index) => {
+      if (index === 0) return participant;
+      const { candidateId: _candidateId, ...pending } = participant;
+      return { ...pending, gate: { ...pending.gate, status: "pending" as const } };
+    });
+    const arenaAttempts = workbenchArenaAttempts()
+      .slice(0, 2)
+      .map((attempt, index) => {
+        if (index === 0) return attempt;
+        const { completedAt: _completedAt, candidateId: _candidateId, ...running } = attempt;
+        return { ...running, status: "running" as const };
+      });
+    const wave =
+      kind === "build"
+        ? workbenchWave(thread.id, { kind, build: building })
+        : kind === "arena"
+          ? {
+              ...workbenchWave(thread.id, { kind }),
+              arena: {
+                ...arena,
+                participants: arenaParticipants,
+                candidates: arena.candidates.slice(0, 1),
+              },
+            }
+          : workbenchWave(thread.id, { kind });
+    const laterBuild = workbenchWave(thread.id, {
+      id: "later-build",
+      kind: "build",
+      intent: "A different build",
+      build: building,
+    });
     const snapshot = workbenchSnapshot(thread.id, {
       spec: { ...base.spec!, projectId: PROJECT_ID },
-      waves: [workbenchWave(thread.id, kind === "build" ? { kind, build: building } : { kind })],
-      attempts: kind === "build" ? runningSliceAttempts() : [],
+      waves: kind === "arena" ? [wave, laterBuild] : [wave],
+      attempts: kind === "build" ? runningSliceAttempts() : kind === "arena" ? arenaAttempts : [],
     });
     const subscriptions: WorkbenchSubscribeInput[] = [];
     using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
@@ -703,11 +753,11 @@ it.each(["council", "build"] as const)(
     await vi.waitFor(() =>
       expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
     );
-    if (kind === "build") {
+    if (kind === "build" || kind === "arena") {
       const line = await vi.waitFor(() => {
         const found = Array.from(
           document.querySelectorAll<HTMLElement>("[data-thread-now-line]"),
-        ).find((element) => /build/i.test(element.textContent ?? ""));
+        ).find((element) => new RegExp(kind, "i").test(element.textContent ?? ""));
         expect(found).toBeDefined();
         expect(found?.textContent).toMatch(/1\s*\/\s*2|1 of 2/i);
         return found!;
@@ -717,6 +767,14 @@ it.each(["council", "build"] as const)(
         .getByRole("button", { name: /view|inspect|open/i })
         .click();
       await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
+      if (kind === "arena") {
+        const panel = selectThreadRightPanelState(
+          useRightPanelStore.getState().byThreadKey,
+          scopeThreadRef(ENVIRONMENT_ID, thread.id),
+        );
+        expect(panel.selectedSpecSession).toBe(wave.id);
+        await expect.element(page.getByRole("region", { name: "Arena" })).toBeVisible();
+      }
     }
     const editor = page.getByTestId("composer-editor");
     await userEvent.click(editor);
@@ -783,7 +841,7 @@ it("opens a slice worker in the side pane and returns to its Spec", async () => 
   ).toBe("spec");
 });
 
-it.each(["council", "build"] as const)(
+it.each(["council", "build", "arena"] as const)(
   "opens the Spec sheet on a phone with a %s wave",
   async (kind) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
@@ -791,6 +849,7 @@ it.each(["council", "build"] as const)(
     await using _viewport = {
       [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
     };
+    using _styles = kind === "arena" ? installAppStyles() : null;
     const thread = threadWithHistory("workbench-phone-" + kind, 1);
     using _environment = installFakeEnvironment([thread], { workbenchProtocolVersion: 1 });
     const base = workbenchSnapshot(thread.id);
@@ -800,6 +859,7 @@ it.each(["council", "build"] as const)(
       gate: { ...build.gate, status: "passed" as const, exitCode: 0 },
       audit: { ...build.audit!, blocking: 0 },
     };
+    const arena = workbenchArenaState();
     const snapshot = workbenchSnapshot(thread.id, {
       spec: { ...base.spec!, projectId: PROJECT_ID },
       waves: [
@@ -807,10 +867,22 @@ it.each(["council", "build"] as const)(
           thread.id,
           kind === "build"
             ? { kind, build: ready, status: "waiting", waitReasons: ["approval"] }
-            : { kind },
+            : kind === "arena"
+              ? {
+                  kind,
+                  arena,
+                  status: "waiting",
+                  waitReasons: ["user_decision"],
+                }
+              : { kind },
         ),
       ],
-      attempts: kind === "build" ? workbenchBuildAttempts() : [],
+      attempts:
+        kind === "build"
+          ? workbenchBuildAttempts()
+          : kind === "arena"
+            ? workbenchArenaAttempts()
+            : [],
       actions:
         kind === "build"
           ? [
@@ -821,7 +893,15 @@ it.each(["council", "build"] as const)(
                 digest: "f".repeat(64),
               },
             ]
-          : [],
+          : kind === "arena"
+            ? arena.candidates.map((candidate, index) => ({
+                actionId: `phone-choose-${index + 1}`,
+                kind: "choose_candidate" as const,
+                candidateId: candidate.id,
+                waveId: "wave-1",
+                digest: ["d", "e", "f"][index]!.repeat(64),
+              }))
+            : [],
     });
     const subscriptions: WorkbenchSubscribeInput[] = [];
     using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
@@ -841,18 +921,22 @@ it.each(["council", "build"] as const)(
     await vi.waitFor(() =>
       expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
     );
-    if (kind === "build") {
+    if (kind === "build" || kind === "arena") {
       const line = await vi.waitFor(() => {
         const found = Array.from(
           document.querySelectorAll<HTMLElement>("[data-thread-now-line]"),
-        ).find((element) => /build/i.test(element.textContent ?? ""));
+        ).find((element) => new RegExp(kind, "i").test(element.textContent ?? ""));
         expect(found).toBeDefined();
         return found!;
       });
-      expect(line.textContent).toMatch(/ready to merge/i);
-      expect(line.textContent).toMatch(/\+14/);
-      expect(line.textContent).toMatch(/[-−]3/);
-      const action = page.elementLocator(line).getByRole("button", { name: /view and merge/i });
+      if (kind === "build") {
+        expect(line.textContent).toMatch(/ready to merge/i);
+        expect(line.textContent).toMatch(/\+14/);
+        expect(line.textContent).toMatch(/[-−]3/);
+      }
+      const action = page.elementLocator(line).getByRole("button", {
+        name: kind === "build" ? /view and merge/i : /view|open|comparison/i,
+      });
       await expect.element(action).toBeVisible();
       const bounds = action.element().getBoundingClientRect();
       expect(bounds.left).toBeGreaterThanOrEqual(0);
@@ -864,9 +948,26 @@ it.each(["council", "build"] as const)(
       false,
     );
     if (kind === "build") await page.getByRole("button", { name: /view and merge/i }).click();
-    else await page.getByRole("button", { name: /(?:living )?spec/i }).click();
+    else if (kind === "arena") {
+      const line = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-thread-now-line]"),
+      ).find((element) => /arena/i.test(element.textContent ?? ""))!;
+      await page
+        .elementLocator(line)
+        .getByRole("button", { name: /view|open|comparison/i })
+        .click();
+    } else await page.getByRole("button", { name: /(?:living )?spec/i }).click();
     await expect.element(page.getByRole("dialog")).toBeVisible();
-    await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
+    if (kind === "arena") {
+      const choose = page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Choose and merge" })
+        .first();
+      await expect.element(choose).toBeVisible();
+      const bounds = choose.element().getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(390);
+    } else await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId,
     ).toBe("spec");
@@ -1093,6 +1194,224 @@ it("prepares /build on a project draft and starts it only after confirmation", a
   expect(launch.calls).toEqual([]);
 });
 
+it("prepares an Arena on a project draft and preserves new chat input when it starts", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1400, 900);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  using _styles = installAppStyles();
+  using _environment = installFakeEnvironment([], {
+    workbenchProtocolVersion: 1,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+    acceptCommands: true,
+    workspaceRoot: "/workspace/arena-dirty",
+  });
+  const localStatus = {
+    isRepo: true,
+    hasPrimaryRemote: false,
+    isDefaultRef: true,
+    refName: "main",
+    hasWorkingTreeChanges: false,
+    workingTree: { files: [], insertions: 0, deletions: 0 },
+  };
+  using statusUpdates = answerVcsStatus({ _tag: "snapshot", local: localStatus, remote: null });
+  const draftId = DraftId.make("draft-workbench-arena");
+  const threadId = ThreadId.make("thread-workbench-arena");
+  const ref = scopeThreadRef(ENVIRONMENT_ID, threadId);
+  const subscriptions: WorkbenchSubscribeInput[] = [];
+  using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
+  const starts: WorkbenchStartWaveInput[] = [];
+  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+    expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(ref);
+    starts.push(input);
+    return Effect.succeed({ seq: 1, specRevision: 1 });
+  });
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/arena Ship the login flow");
+  await userEvent.keyboard("{Enter}");
+
+  const start = page.getByRole("button", { name: "Start Arena" });
+  await expect.element(start).toBeVisible();
+  expect(starts).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+  expect(
+    JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+  ).toContain("Ship the login flow");
+
+  await page.getByRole("button", { name: "Add third model" }).click();
+  await expect.element(page.getByRole("button", { name: "Remove third model" })).toBeVisible();
+  await page.getByRole("button", { name: "Remove third model" }).click();
+  await expect.element(page.getByRole("button", { name: "Add third model" })).toBeVisible();
+  await page.getByRole("button", { name: "Add third model" }).click();
+  await page.viewport(390, 844);
+  await expect.element(start).toBeVisible();
+  const startBounds = start.element().getBoundingClientRect();
+  expect(startBounds.left).toBeGreaterThanOrEqual(0);
+  expect(startBounds.right).toBeLessThanOrEqual(390);
+  for (const [index, model] of ["gpt-5.4", "gpt-5.5", "claude-opus-4-6"].entries()) {
+    await page.getByRole("combobox", { name: `Model ${index + 1}` }).click();
+    await page.getByRole("option", { name: new RegExp(model.replaceAll(".", "\\.")) }).click();
+  }
+  await page.viewport(1400, 900);
+  const includeDirty = page.getByRole("checkbox", { name: "Include uncommitted changes" });
+  await expect.element(includeDirty).not.toBeInTheDocument();
+  statusUpdates.update({
+    _tag: "localUpdated",
+    local: {
+      ...localStatus,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        files: [],
+        filesOmitted: true,
+        fileCount: 1,
+        insertions: 1,
+        deletions: 0,
+      },
+    },
+  });
+  await expect.element(includeDirty).toBeVisible();
+  await includeDirty.click();
+  await userEvent.click(editor);
+  await insertText("Can we review this?");
+  await expect.element(editor).toHaveTextContent("Can we review this?");
+  await start.click();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]).toMatchObject({
+    threadId,
+    requestId: expect.any(String),
+    kind: "arena",
+    intent: "Ship the login flow",
+    overrides: {
+      includeDirty: true,
+      participants: [
+        { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.4" },
+        { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" },
+        { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
+      ],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(ref),
+  );
+  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toBe("Can we review this?"));
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${threadId}`),
+  );
+  await expect.element(page.getByRole("button", { name: "Start Arena" })).not.toBeInTheDocument();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.waveDraft?.arena).toBeUndefined();
+  expect(dispatchedCommands().filter((command) => command.type === "thread.create")).toMatchObject([
+    { threadId, projectId: PROJECT_ID },
+  ]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+  expect(launch.calls).toEqual([]);
+});
+
+it("still launches a native multi-model draft as separate worktree threads", async () => {
+  using _environment = installFakeEnvironment([], {
+    workbenchProtocolVersion: 1,
+    capabilities: { requiredWorktreeBootstrap: true },
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+    acceptCommands: true,
+  });
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+    Effect.succeed({
+      refs: [{ name: "main", current: true, isDefault: true, worktreePath: null }],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 1,
+    }),
+  );
+  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  const launches: OrchestrationV2ThreadLaunchInput[] = [];
+  using _launch = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    (input: OrchestrationV2ThreadLaunchInput) => {
+      launches.push(input);
+      const launched = threadWithHistory(input.threadId!, 0, input.modelSelection);
+      return Effect.succeed({
+        threadId: input.threadId!,
+        projection: projectionOf(launched),
+        resumed: false,
+      });
+    },
+  );
+  const starts: WorkbenchStartWaveInput[] = [];
+  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+    starts.push(input);
+    return Effect.succeed({ seq: 1, specRevision: 1 });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-native-multimodel-after-arena");
+  const threadId = ThreadId.make("thread-native-multimodel-after-arena");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  store.setDraftThreadContext(draftId, { branch: "main", envMode: "worktree" });
+  const selectionAtom = draftFanoutSelectionsAtom(
+    scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, threadId)),
+  );
+  appAtomRegistry.set(selectionAtom, [
+    { instanceId: ProviderInstanceId.make(CODEX_PROVIDER.instanceId), model: "gpt-5.4" },
+    { instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId), model: "claude-opus-4-6" },
+  ]);
+  using _selection = { [Symbol.dispose]: () => appAtomRegistry.set(selectionAtom, null) };
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("Compare two ordinary answers");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launches).toHaveLength(2));
+  expect(launches).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        modelSelection: expect.objectContaining({
+          instanceId: CODEX_PROVIDER.instanceId,
+          model: "gpt-5.4",
+        }),
+        initialMessage: expect.objectContaining({ text: "Compare two ordinary answers" }),
+        workspaceStrategy: expect.objectContaining({ type: "worktree", baseRef: "main" }),
+      }),
+      expect.objectContaining({
+        modelSelection: expect.objectContaining({
+          instanceId: CLAUDE_PROVIDER.instanceId,
+          model: "claude-opus-4-6",
+        }),
+        initialMessage: expect.objectContaining({ text: "Compare two ordinary answers" }),
+        workspaceStrategy: expect.objectContaining({ type: "worktree", baseRef: "main" }),
+      }),
+    ]),
+  );
+  expect(new Set(launches.map((input) => input.threadId)).size).toBe(2);
+  expect(starts).toEqual([]);
+  await expect.element(page.getByText("Started 2 threads in background")).toBeVisible();
+});
+
 it("requires confirmation of an agent-proposed build before accepting its capability request", async () => {
   const thread = threadWithHistory("proposed-build", 1);
   using _environment = installFakeEnvironment([thread], {
@@ -1173,8 +1492,177 @@ it("requires confirmation of an agent-proposed build before accepting its capabi
   expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
 });
 
-it.each(["Spec button", "empty /build"])(
-  "prepares a parallel build from Spec slices via %s",
+it.each([
+  { decision: "accept", revokeRead: false },
+  { decision: "accept", revokeRead: true },
+  { decision: "reject", revokeRead: false },
+] as const)(
+  "$decision an agent-proposed Arena only after an explicit decision (revoke read: $revokeRead)",
+  async ({ decision, revokeRead }) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    using _styles = installAppStyles();
+    const thread = threadWithHistory(`proposed-arena-${decision}-${revokeRead}`, 1);
+    const options = {
+      workbenchProtocolVersion: 1,
+      providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+      acceptCommands: true,
+      scopes: [...AuthStandardClientScopes],
+      workspaceRoot: `/workspace/proposed-arena-${decision}-${revokeRead}`,
+    };
+    using _environment = installFakeEnvironment([thread], options);
+    using _status = answerVcsStatus({
+      _tag: "snapshot",
+      local: {
+        isRepo: true,
+        hasPrimaryRemote: false,
+        isDefaultRef: true,
+        refName: "main",
+        hasWorkingTreeChanges: true,
+        workingTree: { files: [], filesOmitted: true, fileCount: 1, insertions: 1, deletions: 0 },
+      },
+      remote: null,
+    });
+    const base = workbenchSnapshot(thread.id);
+    const arena = workbenchArenaState();
+    const wave = workbenchWave(thread.id, {
+      kind: "arena",
+      intent: "Harden authentication",
+      status: "waiting",
+      waitReasons: ["approval"],
+      arena: {
+        ...arena,
+        candidates: [],
+        participants: arena.participants.slice(0, 2).map((participant, index) => {
+          const { candidateId: _candidateId, ...pending } = participant;
+          return {
+            ...pending,
+            model:
+              index === 0
+                ? {
+                    instanceId: ProviderInstanceId.make(CODEX_PROVIDER.instanceId),
+                    model: "gpt-5.4",
+                  }
+                : {
+                    instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER.instanceId),
+                    model: "claude-opus-4-6",
+                  },
+            gate: { ...pending.gate, status: "pending" as const },
+          };
+        }),
+      },
+    });
+    const action = {
+      actionId: "proposed-arena-approval",
+      waveId: wave.id,
+      kind: "request_capability" as const,
+      digest: "f".repeat(64),
+    };
+    const snapshot = workbenchSnapshot(thread.id, {
+      spec: { ...base.spec!, projectId: PROJECT_ID },
+      waves: [wave],
+      actions: [action],
+    });
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
+    const resolutions: WorkbenchResolveActionInput[] = [];
+    using _resolve = answerRpc(
+      WS_METHODS.workbenchResolveAction,
+      (input: WorkbenchResolveActionInput) => {
+        resolutions.push(input);
+        return Effect.succeed({ seq: 2, specRevision: 2 });
+      },
+    );
+    const starts: WorkbenchStartWaveInput[] = [];
+    using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+      starts.push(input);
+      return Effect.succeed({ seq: 2, specRevision: 2 });
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await vi.waitFor(() =>
+      expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
+    );
+    const start = page.getByRole("button", { name: "Start Arena" });
+    await expect.element(start).toBeVisible();
+    expect(resolutions).toEqual([]);
+    expect(starts).toEqual([]);
+
+    if (decision === "accept") {
+      await page.getByRole("combobox", { name: "Model 1" }).click();
+      await page.getByRole("option", { name: /gpt-5\.5/i }).click();
+      const includeDirty = page.getByRole("checkbox", { name: "Include uncommitted changes" });
+      await expect.element(includeDirty).toBeVisible();
+      await includeDirty.click();
+
+      if (revokeRead) {
+        options.scopes = options.scopes.filter((scope) => scope !== AuthFilesystemReadScope);
+        const session = environmentSession.sessionStateAtom(ENVIRONMENT_ID);
+        appAtomRegistry.refresh(session);
+        await vi.waitFor(() => {
+          const result = appAtomRegistry.get(session);
+          expect(result._tag).toBe("Success");
+          if (result._tag === "Success")
+            expect(sessionGrantsScope(result.value, AuthFilesystemReadScope)).toBe(false);
+        });
+        await expect.element(includeDirty).not.toBeInTheDocument();
+      }
+      await start.click();
+    } else {
+      const controls = page.elementLocator(start.element().parentElement!);
+      await controls.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
+    await vi.waitFor(() => expect(resolutions).toHaveLength(1));
+    expect(resolutions[0]).toMatchObject({
+      threadId: thread.id,
+      requestId: expect.any(String),
+      ...action,
+      decision,
+      ...(decision === "accept"
+        ? {
+            arena: {
+              participants: [
+                { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" },
+                { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
+              ],
+              includeDirty: !revokeRead,
+            },
+          }
+        : {}),
+    });
+    if (decision === "reject") expect(resolutions[0]).not.toHaveProperty("arena");
+    expect(starts).toEqual([]);
+    expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual(
+      [],
+    );
+
+    if (revokeRead) {
+      options.scopes = [...AuthStandardClientScopes];
+      const session = environmentSession.sessionStateAtom(ENVIRONMENT_ID);
+      appAtomRegistry.refresh(session);
+      await vi.waitFor(() => {
+        const result = appAtomRegistry.get(session);
+        expect(result._tag).toBe("Success");
+        if (result._tag === "Success")
+          expect(sessionGrantsScope(result.value, AuthFilesystemReadScope)).toBe(true);
+      });
+    }
+  },
+);
+
+it.each(["Spec button", "empty /build", "Spec Arena"])(
+  "prepares work from Spec slices via %s",
   async (entry) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await page.viewport(1400, 900);
@@ -1242,54 +1730,76 @@ it.each(["Spec button", "empty /build"])(
     await vi.waitFor(() =>
       expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
     );
-    if (entry === "Spec button") {
+    if (entry === "Spec button" || entry === "Spec Arena") {
       await page
         .getByRole("button", { name: /(?:living )?spec/i })
         .first()
         .click();
-      await page.getByRole("button", { name: /build.*2|build.*parallel|build slices/i }).click();
+      if (entry === "Spec Arena") {
+        const slice = page.getByText("Implement API", { exact: true }).element().closest(".group");
+        expect(slice).not.toBeNull();
+        await page
+          .elementLocator(slice!)
+          .getByRole("button", { name: "Arena", exact: true })
+          .click();
+      } else {
+        await page.getByRole("button", { name: /build.*2|build.*parallel|build slices/i }).click();
+      }
     } else {
       const editor = page.getByTestId("composer-editor");
       await userEvent.click(editor);
       await insertText("/build ");
       await userEvent.keyboard("{Enter}");
     }
-    const start = page.getByRole("button", { name: /start.*build|start.*↵|start now|run build/i });
+    const start = page.getByRole("button", {
+      name: entry === "Spec Arena" ? "Start Arena" : /start.*build|start.*↵|start now|run build/i,
+    });
     await expect.element(start).toBeVisible();
     expect(starts).toEqual([]);
     await start.click();
     await vi.waitFor(() => expect(starts).toHaveLength(1));
-    expect(starts[0]).toMatchObject({
-      threadId: thread.id,
-      kind: "build",
-      intent: "Feature plan",
-      target: { kind: "spec" },
-      overrides: {
-        slices: [
-          {
-            id: "slice-api",
-            title: "Implement API",
-            task: "Build the API",
-            dependsOn: [],
-            allowedPaths: ["apps/server/**"],
-          },
-          {
-            id: "slice-ui",
-            title: "Build interface",
-            task: "Use the API",
-            dependsOn: ["slice-api"],
-          },
-        ],
-        gate: { executable: expect.any(String), args: expect.any(Array) },
-      },
-    });
+    if (entry === "Spec Arena") {
+      expect(starts[0]).toMatchObject({
+        threadId: thread.id,
+        kind: "arena",
+        intent: "Build the API",
+        target: { kind: "block", blockId: "slice-api" },
+        overrides: { includeDirty: false, participants: expect.any(Array) },
+      });
+      expect(starts[0]?.overrides?.participants).toHaveLength(2);
+    } else {
+      expect(starts[0]).toMatchObject({
+        threadId: thread.id,
+        kind: "build",
+        intent: "Feature plan",
+        target: { kind: "spec" },
+        overrides: {
+          slices: [
+            {
+              id: "slice-api",
+              title: "Implement API",
+              task: "Build the API",
+              dependsOn: [],
+              allowedPaths: ["apps/server/**"],
+            },
+            {
+              id: "slice-ui",
+              title: "Build interface",
+              task: "Use the API",
+              dependsOn: ["slice-api"],
+            },
+          ],
+          gate: { executable: expect.any(String), args: expect.any(Array) },
+        },
+      });
+    }
     expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual(
       [],
     );
   },
 );
 
-it.each(["council", "probe", "build", "spec", "saved choice"])(
+it.each(["council", "probe", "build", "arena", "spec", "saved choice"])(
   "intercepts %s when the server lacks workbench support",
   async (command) => {
     const thread = threadWithHistory("unavailable-" + command.replaceAll(" ", "-"), 1);

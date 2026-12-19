@@ -65,6 +65,7 @@ const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
 // React Compiler will not cache `items` around inline gt`` calls, which re-rendered every row per keypress.
 const MODEL_COMMAND_DESCRIPTION = msg("Switch response model for this thread");
 const workbenchCommands = [
+  { command: "arena", description: msg("Compare implementations from two or three models") },
   { command: "build", description: msg("Build and audit changes in isolated worktrees") },
   { command: "council", description: msg("Compare independent model opinions") },
   { command: "probe", description: msg("Gather evidence from code") },

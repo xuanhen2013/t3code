@@ -25,10 +25,13 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import {
+  workbenchArenaAttempts,
+  workbenchArenaState,
   workbenchBuildAttempts,
   workbenchBuildState,
   workbenchSnapshot,
@@ -121,6 +124,447 @@ const proposalAction: PendingAction = {
   proposalId: proposal.proposalId,
   blockId: proposal.blockId,
 };
+
+describe("Arena", () => {
+  it("approves the selected candidate's gate with its own action and digest", async () => {
+    const initial = workbenchArenaState();
+    const arena = {
+      ...initial,
+      participants: initial.participants.map((participant, index) =>
+        index === 1
+          ? { ...participant, gate: { ...participant.gate, status: "approval" as const } }
+          : participant,
+      ),
+    };
+    const wave = workbenchWave(threadId, {
+      kind: "arena",
+      status: "waiting",
+      waitReasons: ["approval"],
+      arena,
+    });
+    const action: PendingAction = {
+      actionId: "arena-gate-2",
+      kind: "execute_gate",
+      waveId: wave.id,
+      candidateId: "arena-candidate-2",
+      digest: "e".repeat(64),
+    };
+    const snapshot = workbenchSnapshot(threadId, {
+      waves: [wave],
+      attempts: workbenchArenaAttempts(),
+      actions: [action],
+    });
+    using test = fixture("arena-gate", snapshot);
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    await screen
+      .getByRole("button", { name: /approve|run gate|run test/i })
+      .first()
+      .click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    expect(resolve.mock.calls[0]?.[1]).toMatchObject({
+      environmentId: test.environmentId,
+      input: { threadId, requestId: expect.any(String), ...action, decision: "accept" },
+    });
+
+    using restricted = fixture("arena-gate-no-terminal-operation", snapshot, true, [
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+      AuthFilesystemReadScope,
+      AuthTerminalReadScope,
+    ]);
+    await screen.rerender(
+      restricted.wrap(<LivingSpecPanel {...restricted.ref} onClose={() => {}} />),
+    );
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    const approval = screen.getByRole("button", { name: /approve|run gate|run test/i }).first();
+    await expect.element(approval).toBeDisabled();
+    expect(resolve).toHaveBeenCalledOnce();
+  });
+
+  it("publishes the chosen candidate and requests re-selection after publication", async () => {
+    const arena = workbenchArenaState();
+    const wave = workbenchWave(threadId, {
+      kind: "arena",
+      status: "waiting",
+      waitReasons: ["user_decision"],
+      revision: 7,
+      arena,
+    });
+    const actions: PendingAction[] = arena.candidates.map((candidate, index) => ({
+      actionId: `choose-arena-${index + 1}`,
+      kind: "choose_candidate",
+      candidateId: candidate.id,
+      waveId: wave.id,
+      digest: ["d", "e", "f"][index]!.repeat(64),
+    }));
+    using test = fixture(
+      "arena-choose",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: workbenchArenaAttempts(), actions }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    using control = vi
+      .spyOn(api.control, "run")
+      .mockReturnValue(Effect.succeed({ seq: 3, specRevision: 2 }));
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    await screen.getByRole("button", { name: "Choose and merge" }).first().click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    expect(resolve.mock.calls[0]?.[1].input).toMatchObject({
+      threadId,
+      requestId: expect.any(String),
+      ...actions[1],
+      decision: "accept",
+    });
+
+    const published = workbenchWave(threadId, {
+      ...wave,
+      revision: 8,
+      status: "succeeded",
+      waitReasons: [],
+      publishOutcome: "published",
+      arena: { ...arena, winnerId: "arena-candidate-2", publishedId: "arena-candidate-2" },
+    });
+    using afterPublish = fixture(
+      "arena-published",
+      workbenchSnapshot(threadId, { waves: [published], attempts: workbenchArenaAttempts() }),
+    );
+    await screen.rerender(
+      afterPublish.wrap(<LivingSpecPanel {...afterPublish.ref} onClose={() => {}} />),
+    );
+    await screen.getByRole("button", { name: "Choose another candidate" }).click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledOnce());
+    expect(control.mock.calls[0]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 8,
+      command: "rechoose",
+    });
+    using rechoose = fixture(
+      "arena-rechoose",
+      workbenchSnapshot(threadId, {
+        waves: [
+          workbenchWave(threadId, {
+            ...wave,
+            revision: 9,
+            arena: { ...arena, publishedId: "arena-candidate-2" },
+          }),
+        ],
+        attempts: workbenchArenaAttempts(),
+        actions: [actions[0]!, actions[2]!],
+      }),
+    );
+    await screen.rerender(rechoose.wrap(<LivingSpecPanel {...rechoose.ref} onClose={() => {}} />));
+    await screen.getByText("gpt-5.3-codex").first().click();
+    await screen.getByRole("button", { name: "Choose and merge" }).first().click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    expect(resolve.mock.calls[1]?.[1].input).toMatchObject({
+      threadId,
+      requestId: expect.any(String),
+      ...actions[2],
+      decision: "accept",
+    });
+
+    const dirtyArena = { ...arena, frozenInputSha: "f".repeat(40) };
+    const dirtyWave = workbenchWave(threadId, { ...wave, arena: dirtyArena });
+    using dirty = fixture(
+      "arena-choose-dirty",
+      workbenchSnapshot(threadId, {
+        waves: [dirtyWave],
+        attempts: workbenchArenaAttempts(),
+        actions,
+      }),
+    );
+    await screen.rerender(dirty.wrap(<LivingSpecPanel {...dirty.ref} onClose={() => {}} />));
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    await screen.getByRole("button", { name: "Choose and keep patch" }).first().click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(3));
+    expect(resolve.mock.calls[2]?.[1].input).toMatchObject({
+      threadId,
+      ...actions[1],
+      decision: "accept",
+    });
+
+    using kept = fixture(
+      "arena-patch-kept",
+      workbenchSnapshot(threadId, {
+        waves: [
+          workbenchWave(threadId, {
+            ...dirtyWave,
+            status: "succeeded",
+            waitReasons: [],
+            publishOutcome: "patch_kept",
+            arena: { ...dirtyArena, winnerId: "arena-candidate-2" },
+          }),
+        ],
+        attempts: workbenchArenaAttempts(),
+      }),
+    );
+    await screen.rerender(kept.wrap(<LivingSpecPanel {...kept.ref} onClose={() => {}} />));
+    await expect
+      .element(screen.getByText("Uncommitted input. Only the candidate patch was kept."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Merged", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("retains a candidate's publish approval after an RPC failure so it can be retried", async () => {
+    const arena = workbenchArenaState({
+      winnerId: "arena-candidate-2",
+      error: "Could not publish checkout",
+    });
+    const wave = workbenchWave(threadId, {
+      kind: "arena",
+      status: "waiting",
+      waitReasons: ["approval"],
+      arena,
+    });
+    const action: PendingAction = {
+      actionId: "arena-publish-2",
+      kind: "publish_checkout",
+      waveId: wave.id,
+      candidateId: "arena-candidate-2",
+      digest: "c".repeat(64),
+    };
+    using test = fixture(
+      "arena-publish-retry",
+      workbenchSnapshot(threadId, {
+        waves: [wave],
+        attempts: workbenchArenaAttempts(),
+        actions: [action],
+      }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValueOnce(
+        Effect.fail(new WorkbenchRpcError({ code: "unavailable", message: "Connection lost" })),
+      )
+      .mockReturnValue(Effect.succeed({ seq: 3, specRevision: 2 }));
+    const retry = screen
+      .getByRole("button", { name: /retry.*(publish|merge)|publish|merge/i })
+      .first();
+    await retry.click();
+    await expect.element(screen.getByText(/Connection lost/)).toBeVisible();
+    await retry.click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    for (const [, request] of resolve.mock.calls) {
+      expect(request.input).toMatchObject({ ...action, threadId, decision: "accept" });
+    }
+    expect(resolve.mock.calls[0]?.[1].input.requestId).not.toBe(
+      resolve.mock.calls[1]?.[1].input.requestId,
+    );
+  });
+
+  it("reads the selected candidate's gate log without using another candidate's artifact", async () => {
+    const arena = workbenchArenaState();
+    const wave = workbenchWave(threadId, { kind: "arena", arena });
+    using test = fixture(
+      "arena-gate-log",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: workbenchArenaAttempts() }),
+    );
+    using read = vi.spyOn(api.readArtifact, "run").mockImplementation((_registry, { input }) =>
+      Effect.succeed({
+        artifactId: input.artifactId,
+        kind: input.kind,
+        text: input.artifactId === "arena-gate-2" ? "Candidate 2 passed\n" : "Wrong log\n",
+        byteOffset: 0,
+        nextByteOffset: input.artifactId === "arena-gate-2" ? 19 : 10,
+        totalBytes: input.artifactId === "arena-gate-2" ? 19 : 10,
+        eof: true,
+      }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    await screen.getByRole("tab", { name: /gate.*log|log/i }).click();
+    await expect.element(screen.getByText("Candidate 2 passed")).toBeVisible();
+    expect(
+      read.mock.calls
+        .map(([, request]) => request.input)
+        .filter((input) => input.kind === "gate_log")
+        .map((input) => input.artifactId),
+    ).toEqual(["arena-gate-2"]);
+  });
+
+  it("switches candidates with 1, 2, and 3 without stealing keys from an input", async () => {
+    const wave = workbenchWave(threadId, { kind: "arena", arena: workbenchArenaState() });
+    using test = fixture(
+      "arena-keyboard",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: workbenchArenaAttempts() }),
+    );
+    await using screen = await render(
+      test.wrap(
+        <>
+          <input aria-label="Notes" />
+          <div style={{ width: 960, height: 650 }}>
+            <LivingSpecPanel {...test.ref} onClose={() => {}} />
+          </div>
+        </>,
+      ),
+    );
+    const candidate = (model: string) =>
+      screen.getByText(model).first().element().closest<HTMLElement>("button, [role=tab]");
+    const selected = (model: string) => {
+      const element = candidate(model);
+      expect(element).not.toBeNull();
+      expect([
+        element!.getAttribute("aria-pressed"),
+        element!.getAttribute("aria-selected"),
+      ]).toContain("true");
+    };
+    await screen.getByText("gpt-5.4", { exact: true }).first().click();
+    await userEvent.keyboard("2");
+    await vi.waitFor(() => selected("claude-sonnet-4-6"));
+    await userEvent.keyboard("3");
+    await vi.waitFor(() => selected("gpt-5.3-codex"));
+    const notes = screen.getByRole("textbox", { name: "Notes" });
+    await notes.click();
+    await userEvent.keyboard("1");
+    await expect.element(notes).toHaveValue("1");
+    selected("gpt-5.3-codex");
+    await screen.getByText("gpt-5.3-codex", { exact: true }).first().click();
+    await userEvent.keyboard("1");
+    await vi.waitFor(() => selected("gpt-5.4"));
+  });
+
+  it("targets retry and cancel at the selected participant", async () => {
+    const initial = workbenchArenaState();
+    const arena = {
+      ...initial,
+      candidates: initial.candidates.slice(0, 1),
+      participants: initial.participants.map((participant, index) => {
+        if (index === 0) return participant;
+        const { candidateId: _candidateId, ...unfinished } = participant;
+        return { ...unfinished, gate: { ...unfinished.gate, status: "pending" as const } };
+      }),
+    };
+    const attempts = workbenchArenaAttempts().map((attempt, index) => {
+      if (index === 0) return attempt;
+      const { candidateId: _candidateId, completedAt: _completedAt, ...unfinished } = attempt;
+      return index === 1
+        ? { ...unfinished, status: "failed" as const, error: "Worker failed" }
+        : { ...unfinished, status: "running" as const };
+    });
+    const wave = workbenchWave(threadId, { kind: "arena", arena, revision: 9 });
+    using test = fixture("arena-control", workbenchSnapshot(threadId, { waves: [wave], attempts }));
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using control = vi
+      .spyOn(api.control, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    await screen.getByText("claude-sonnet-4-6").first().click();
+    await screen.getByRole("button", { name: /retry/i }).first().click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledOnce());
+    expect(control.mock.calls[0]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 9,
+      command: "retry",
+      slotId: "slot-2",
+    });
+    await screen.getByText("gpt-5.3-codex").first().click();
+    await screen
+      .getByRole("button", { name: /cancel/i })
+      .first()
+      .click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledTimes(2));
+    expect(control.mock.calls[1]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 9,
+      command: "cancel",
+      slotId: "slot-3",
+    });
+  });
+
+  it("opens side-by-side comparison using each candidate's frozen patch and SHAs", async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const arena = workbenchArenaState();
+    const wave = workbenchWave(threadId, { kind: "arena", arena });
+    using test = fixture(
+      "arena-comparison",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: workbenchArenaAttempts() }),
+    );
+    useRightPanelStore.getState().open(test.ref, "spec");
+    using _panel = { [Symbol.dispose]: () => useRightPanelStore.getState().removeThread(test.ref) };
+    using read = vi.spyOn(api.readArtifact, "run").mockImplementation((_registry, { input }) => {
+      const index = Number(input.artifactId.at(-1));
+      const text =
+        `diff --git a/src/arena-${index}.ts b/src/arena-${index}.ts\n` +
+        `--- a/src/arena-${index}.ts\n+++ b/src/arena-${index}.ts\n` +
+        `@@ -1 +1 @@\n-old\n+candidate ${index}\n`;
+      return Effect.succeed({
+        artifactId: input.artifactId,
+        kind: input.kind,
+        text,
+        byteOffset: 0,
+        nextByteOffset: text.length,
+        totalBytes: text.length,
+        eof: true,
+      });
+    });
+    await using screen = await render(
+      test.wrap(
+        <div style={{ width: 1200, height: 750 }}>
+          <LivingSpecPanel {...test.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        read.mock.calls
+          .map(([, request]) => request.input)
+          .filter((input) => input.kind === "candidate_diff")
+          .map((input) => input.artifactId),
+      ).toEqual(expect.arrayContaining(["arena-diff-1", "arena-diff-2", "arena-diff-3"])),
+    );
+    await screen.getByRole("button", { name: "Open comparison" }).click();
+    await expect.element(screen.getByText(/aaaaaaaaaa\s*→\s*bbbbbbbbbb/)).toBeVisible();
+    await expect.element(screen.getByText(/aaaaaaaaaa\s*→\s*cccccccccc/)).toBeVisible();
+    await expect.element(screen.getByText(/aaaaaaaaaa\s*→\s*dddddddddd/)).toBeVisible();
+    for (const index of [1, 2, 3]) {
+      await expect.element(screen.getByText(`+candidate ${index}`, { exact: true })).toBeVisible();
+    }
+    const first = screen
+      .getByText("gpt-5.4", { exact: true })
+      .first()
+      .element()
+      .getBoundingClientRect();
+    const second = screen
+      .getByText("claude-sonnet-4-6", { exact: true })
+      .first()
+      .element()
+      .getBoundingClientRect();
+    expect(first.right).toBeLessThanOrEqual(second.left);
+    expect(first.top).toBeLessThan(second.bottom);
+    expect(second.top).toBeLessThan(first.bottom);
+    const third = screen
+      .getByText("gpt-5.3-codex", { exact: true })
+      .first()
+      .element()
+      .getBoundingClientRect();
+    expect(second.right).toBeLessThanOrEqual(third.left);
+    expect(second.top).toBeLessThan(third.bottom);
+    expect(third.top).toBeLessThan(second.bottom);
+  });
+});
 
 describe("Living Spec", () => {
   it("approves the displayed build gate using its bound action and digest", async () => {

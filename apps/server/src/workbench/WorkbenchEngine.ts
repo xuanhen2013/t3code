@@ -111,8 +111,7 @@ export function startWave(
 ): Transition {
   const { spec, id, at } = state;
   const { kind, intent, overrides } = request;
-  if (kind !== "probe" && kind !== "council")
-    throw invalid("Build and Arena are not available in this version.");
+  if (kind !== "probe" && kind !== "council") throw invalid("Isolated work requires a checkout.");
   if (request.target?.kind === "diff" && (!diff || kind !== "council"))
     throw invalid("A diff requires a Council.");
   const budget = overrides?.budget ?? {
@@ -497,12 +496,12 @@ export const make = Effect.gen(function* () {
     const { wave, attempt, projectId } = work;
     const resource = { threadId: job.threadId, waveId: job.waveId, projectId };
     if (job.kind === "cleanup") {
-      if (wave.kind === "build") yield* stop(attempt);
+      if (wave.kind === "build" || wave.kind === "arena") yield* stop(attempt);
       yield* workers.cleanup(wave, attempt);
       yield* store.retire(job);
       return;
     }
-    if (wave.kind === "build") return yield* build(job);
+    if (wave.kind === "build" || wave.kind === "arena") return yield* build(job);
     if (wave.status !== "running") return;
     const perform = Effect.gen(function* () {
       const begun = yield* store.transact(resource, (state) => {

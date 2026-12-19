@@ -218,7 +218,7 @@ export function TeamNodeInspectorDrawer({ studio, nodeId }: { studio: Studio; no
 const auditPage = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ findings: Schema.Array(AuditFinding) })),
 );
-function Artifact({
+export function Artifact({
   thread,
   artifactId,
   kind,

@@ -14,10 +14,14 @@ import { specMarkdown } from "@t3tools/shared/workbench";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as Option from "effect/Option";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
+import * as Arena from "./ArenaReducer.ts";
 import * as Build from "./BuildReducer.ts";
 import { buildPacket } from "./BuildRunner.ts";
 import * as Engine from "./WorkbenchEngine.ts";
@@ -60,6 +64,33 @@ const make = Effect.gen(function* () {
       ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
     >,
   ) => op.pipe(Effect.provide(io), Effect.mapError(Store.failure));
+  const events = yield* Effect.serviceOption(EventSink.EventSinkV2);
+  const scope = yield* Effect.scope;
+  const retire = Effect.fn("WorkbenchService.retire")(function* (threadId?: ThreadId) {
+    for (const resource of yield* store.arenas(threadId)) {
+      // Shell queries filter out deleted threads. Recovery needs the canonical tombstone.
+      if (!threadId) {
+        const records = yield* threads.getThreadRecords(resource.threadId, []).pipe(Effect.option);
+        if (Option.isNone(records) || !records.value.thread.deletedAt) continue;
+      }
+      yield* store.transact(resource, (state) => Arena.retire(state, candidates.location));
+      yield* engine.start(resource.waveId);
+    }
+  });
+  const recover = Effect.gen(function* () {
+    if (Option.isSome(events)) {
+      const afterSequence = yield* events.value.latestSequence();
+      yield* events.value.stream({ eventType: "thread.deleted", afterSequence }).pipe(
+        Stream.runForEach(({ event }) =>
+          retire(event.threadId).pipe(Effect.ignoreCause({ log: true })),
+        ),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(scope),
+      );
+      yield* retire().pipe(Effect.ignoreCause({ log: true }));
+    }
+    yield* engine.start();
+  });
   const patchSpec = Effect.fn("WorkbenchService.patchSpec")(
     function* (input: WorkbenchPatchSpecInput, human = true) {
       const { threadId, patch } = input;
@@ -187,7 +218,30 @@ const make = Effect.gen(function* () {
       if (prior.wave) yield* engine.start(prior.wave.id);
       return prior;
     }
-    if (input.kind === "arena") return yield* invalid("Arena is not available yet.");
+    if (input.kind === "arena") {
+      if (!human && input.overrides?.includeDirty)
+        return yield* refused("Only a user can include uncommitted changes.");
+      const checkout = yield* candidates.freeze(yield* workers.workspace(thread));
+      const prepared = yield* workers.prepareArena(thread, input.overrides, human);
+      const frozenInputSha = input.overrides?.includeDirty
+        ? yield* candidates.freezeInput(checkout)
+        : undefined;
+      const result = required(
+        yield* store.transact({ threadId, projectId: thread.projectId, request }, (state) =>
+          Arena.start(
+            environmentId,
+            state,
+            input,
+            prepared,
+            checkout,
+            frozenInputSha,
+            candidates.location,
+          ),
+        ),
+      );
+      yield* engine.start(result.wave!.id);
+      return result;
+    }
     if (input.kind === "build") {
       if (input.target?.kind === "diff")
         return yield* invalid("Choose a spec or a slice to build.");
@@ -241,7 +295,9 @@ const make = Effect.gen(function* () {
       yield* store.transact({ threadId, projectId: thread.projectId, request, waveId }, (state) =>
         state.wave?.kind === "build"
           ? Build.control(environmentId, state, input, limit, human, candidates.location)
-          : Engine.control(state, input, limit, human),
+          : state.wave?.kind === "arena"
+            ? Arena.control(environmentId, state, input, limit, human, candidates.location)
+            : Engine.control(state, input, limit, human),
       ),
     );
     yield* engine.start(waveId);
@@ -254,9 +310,33 @@ const make = Effect.gen(function* () {
     const request = receipt(input, "resolve", true);
     const thread = yield* workers.parent(threadId);
     const prior = yield* store.receipt(request);
-    if (prior) return prior;
+    if (prior) {
+      if (prior.wave) yield* engine.start(prior.wave.id);
+      return prior;
+    }
     const snapshot = yield* store.get(threadId);
     const action = snapshot.actions.find((a) => a.actionId === input.actionId);
+    const race = snapshot.waves.find((w) => w.id === action?.waveId)?.arena;
+    let overrides: Parameters<typeof Arena.authorize>[4];
+    if (
+      race &&
+      action?.kind === "request_capability" &&
+      input.decision === "accept" &&
+      action.digest === input.digest &&
+      action.waveId === input.waveId &&
+      input.kind === action.kind
+    ) {
+      const prepared = yield* workers.prepareArena(
+        thread,
+        { participants: input.arena?.participants ?? race.participants.map((p) => p.model) },
+        false,
+      );
+      const checkout = yield* candidates.freeze(prepared.context.cwd);
+      const frozenInputSha = input.arena?.includeDirty
+        ? yield* candidates.freezeInput(checkout)
+        : undefined;
+      overrides = { prepared, checkout, frozenInputSha };
+    }
     const proposal = snapshot.proposals.find((p) => p.proposalId === action?.proposalId);
     const resource = {
       threadId,
@@ -269,7 +349,9 @@ const make = Effect.gen(function* () {
       yield* store.transact(resource, (state) =>
         state.wave?.kind === "build"
           ? Build.authorize(environmentId, state, input, candidates.location)
-          : Engine.resolveAction(environmentId, state, input),
+          : state.wave?.kind === "arena"
+            ? Arena.authorize(environmentId, state, input, candidates.location, overrides)
+            : Engine.resolveAction(environmentId, state, input),
       ),
     );
     yield* engine.start();
@@ -294,7 +376,7 @@ const make = Effect.gen(function* () {
         return yield* refused("Only this attempt's frozen input is available.");
       return {
         input:
-          active.wave.kind === "build"
+          active.wave.kind === "build" || active.wave.kind === "arena"
             ? buildPacket(active.context, active.attempt, active.wave).packet
             : active.context.packet,
       };
@@ -336,9 +418,21 @@ const make = Effect.gen(function* () {
     readArtifact: Effect.fn("WorkbenchService.readArtifact")(function* (
       input: WorkbenchReadArtifactInput,
     ) {
+      // A comparison can address the sealed diff by candidate or by its stored patch ID.
+      if (input.kind === "candidate_diff" && input.artifactId.startsWith("candidate-")) {
+        const page = yield* store.readArtifact({
+          ...input,
+          artifactId: candidates.patchArtifactId(input.artifactId),
+        });
+        return { ...page, artifactId: input.artifactId };
+      }
       if (input.kind !== "gate_log") return yield* store.readArtifact(input);
       const snapshot = yield* store.get(input.threadId);
-      const gate = snapshot.waves.find((w) => w.build?.gate.artifactId === input.artifactId);
+      const gate = snapshot.waves.find(
+        (w) =>
+          w.build?.gate.artifactId === input.artifactId ||
+          w.arena?.participants.some((p) => p.gate.artifactId === input.artifactId),
+      );
       const attempt = snapshot.attempts.find(
         (a) => a.stage === "gate" && a.resultRef === input.artifactId,
       );
@@ -353,7 +447,7 @@ const make = Effect.gen(function* () {
       return { ...page, kind: "gate_log" as const };
     }, Effect.mapError(Store.failure)),
     subscribe: ({ threadId }: WorkbenchSubscribeInput) => store.subscribe(threadId),
-    recover: engine.start(),
+    recover,
   };
 });
 export class WorkbenchService extends Context.Service<

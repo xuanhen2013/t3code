@@ -55,6 +55,21 @@ describe("workbench slash commands", () => {
       expect(parseWorkbenchSlashCommand(text)).toBeNull();
     }
   });
+
+  it("recognizes /arena without intercepting ordinary messages or paths", () => {
+    expect(parseWorkbenchSlashCommand("  /ARENA Compare login implementations  ")).toEqual({
+      kind: "arena",
+      intent: "Compare login implementations",
+    });
+    expect(parseWorkbenchSlashCommand("/arena")).toEqual({ kind: "arena", intent: "" });
+    for (const text of [
+      "Compare implementations in /arena",
+      "/arenas compare models",
+      "/arena.sh --compare",
+    ]) {
+      expect(parseWorkbenchSlashCommand(text)).toBeNull();
+    }
+  });
 });
 
 describe("composerSubmissionIntentForKey", () => {

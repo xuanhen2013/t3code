@@ -133,6 +133,27 @@ it.effect(
               "t3_wave",
               {
                 request: {
+                  requestId: "arena",
+                  kind: "arena",
+                  intent: "Compare implementations",
+                  overrides: {
+                    participants: [
+                      { instanceId: "codex", model: "gpt-6" },
+                      { instanceId: "claude", model: "claude-test" },
+                    ],
+                    includeDirty: true,
+                    gate: { executable: "node", args: ["--version"] },
+                  },
+                },
+              },
+              scope(threadId),
+            )).isError,
+          ).not.toBe(true);
+          expect(
+            (yield* call(
+              "t3_wave",
+              {
+                request: {
                   requestId: "s",
                   kind: "probe",
                   intent: "Inspect",
@@ -177,6 +198,24 @@ it.effect(
       expect(calls).toEqual([
         { kind: "read", input: threadId },
         { kind: "patch", input: { threadId, requestId: "p", patch }, human: false },
+        {
+          kind: "start",
+          input: {
+            threadId,
+            requestId: "arena",
+            kind: "arena",
+            intent: "Compare implementations",
+            overrides: {
+              participants: [
+                { instanceId: "codex", model: "gpt-6" },
+                { instanceId: "claude", model: "claude-test" },
+              ],
+              includeDirty: true,
+              gate: { executable: "node", args: ["--version"] },
+            },
+          },
+          human: false,
+        },
         {
           kind: "start",
           input: { threadId, requestId: "s", kind: "probe", intent: "Inspect" },

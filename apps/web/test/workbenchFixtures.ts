@@ -2,13 +2,79 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type ArenaState,
   type AttemptSummary,
   type BuildState,
+  type Candidate,
   type WaveSummary,
   type WorkbenchGetResult,
 } from "@t3tools/contracts";
 
 export const workbenchTime = "2026-11-01T00:00:00.000Z";
+
+export function workbenchArenaState(overrides: Partial<ArenaState> = {}): ArenaState {
+  const baseSha = "a".repeat(40);
+  const models = [
+    { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" },
+    { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.3-codex" },
+  ];
+  const candidates: Candidate[] = models.map((_, index) => ({
+    id: `arena-candidate-${index + 1}`,
+    waveId: "wave-1",
+    attemptId: `arena-attempt-${index + 1}`,
+    repositories: [
+      {
+        repoId: "repo-1",
+        baseSha,
+        sealedSha: ["b", "c", "d"][index]!.repeat(40),
+        ref: `refs/workbench/arena-${index + 1}`,
+      },
+    ],
+    diffStats: { filesChanged: index + 1, additions: 10 + index, deletions: index },
+    patchArtifactId: `arena-diff-${index + 1}`,
+  }));
+  return {
+    baseSha,
+    frozenInputSha: baseSha,
+    participants: models.map((model, index) => ({
+      slotId: `slot-${index + 1}`,
+      model,
+      candidateId: candidates[index]!.id,
+      gate: {
+        command: { executable: "npm", args: ["test"] },
+        status: "passed",
+        sha: candidates[index]!.repositories[0]!.sealedSha,
+        artifactId: `arena-gate-${index + 1}`,
+        outputBytes: 19,
+        exitCode: 0,
+      },
+      summary: `Candidate ${index + 1} summary`,
+    })),
+    candidates,
+    ...overrides,
+  };
+}
+
+export function workbenchArenaAttempts(): AttemptSummary[] {
+  return workbenchArenaState().participants.map(({ slotId, model }, index) => ({
+    id: `arena-attempt-${index + 1}`,
+    waveId: "wave-1",
+    slotId,
+    model,
+    candidateId: `arena-candidate-${index + 1}`,
+    generation: 1,
+    round: 1,
+    stage: "slice",
+    status: "succeeded",
+    readOnly: "isolated",
+    childThreadId: ThreadId.make(`arena-thread-${index + 1}`),
+    worktreePath: `/project/worktrees/${slotId}`,
+    baseSha: "a".repeat(40),
+    startedAt: workbenchTime,
+    completedAt: "2026-11-01T00:00:30.000Z",
+  }));
+}
 
 export function workbenchBuildState(overrides: Partial<BuildState> = {}): BuildState {
   const execute = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };

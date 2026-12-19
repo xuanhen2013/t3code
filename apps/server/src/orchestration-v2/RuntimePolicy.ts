@@ -194,7 +194,7 @@ export const layerFromProjectStore: Layer.Layer<
             Option.isSome(workbench) &&
             (!grant ||
               !matchesWorker(input.thread, grant) ||
-              (grant.wave.kind === "build" &&
+              ((grant.wave.kind === "build" || grant.wave.kind === "arena") &&
                 (!instance ||
                   grant.attempt.model?.instanceId !== input.modelSelection.instanceId ||
                   grant.attempt.model.model !== input.modelSelection.model)))
@@ -204,7 +204,10 @@ export const layerFromProjectStore: Layer.Layer<
               providerInstanceId: input.modelSelection.instanceId,
               cause: "Invalid workbench worker grant.",
             });
-          if (grant?.wave.kind === "build" && grant.attempt.readOnly === "isolated") {
+          if (
+            (grant?.wave.kind === "build" || grant?.wave.kind === "arena") &&
+            grant.attempt.readOnly === "isolated"
+          ) {
             // A parent's full-access mode must not disable the provider's
             // workspace boundary or import its tracked sibling folders.
             const runtimeMode = providerRuntimeMode(

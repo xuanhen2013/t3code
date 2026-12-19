@@ -422,7 +422,13 @@ const WaveDraft = Schema.Struct({
       challenge: Schema.NullOr(ModelSelection),
     }),
   ),
-  kind: Schema.Literals(["council", "probe", "build"]),
+  kind: Schema.Literals(["council", "probe", "build", "arena"]),
+  arena: Schema.optionalKey(
+    Schema.Struct({
+      intent: Schema.String,
+      blockId: Schema.optionalKey(Schema.String),
+    }),
+  ),
   model: Schema.optionalKey(
     Schema.Struct({ instanceId: ProviderInstanceId, model: Schema.String }),
   ),

@@ -1,3 +1,4 @@
+import { ArenaPanel } from "./ArenaPanel";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   AttemptSummary,
@@ -9,10 +10,10 @@ import type {
   WorkbenchGetResult,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../../diffPanelStore";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
 import { serverEnvironment } from "../../state/server";
 import { NodeCard } from "../team/studio/NodeCard";
 import { BuildConvergence } from "../team/studio/TeamConvergenceSpine";
@@ -160,6 +161,7 @@ function Session({
   );
   const lens = ui.activeLens;
   const stages: Record<NonNullable<AttemptSummary["stage"]>, string> = {
+    freeze: gt`Pending`,
     slice: gt`Build`,
     gate: gt`CLI gate`,
     audit: gt`Audit`,
@@ -261,12 +263,14 @@ export function BuildStudio({
   waves: readonly WaveSummary[];
   children: ReactNode;
 }) {
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = useRightPanelStore(
+    (s) => selectThreadRightPanelState(s.byThreadKey, thread).selectedSpecSession,
+  );
   const wave =
     waves.find((w) => w.id === selected) ??
     waves.findLast((w) => w.status === "running" || w.status === "waiting") ??
     waves.at(-1);
-  if (!wave?.build || !editor.snapshot?.spec)
+  if (!wave || (!wave.build && !wave.arena) || !editor.snapshot?.spec)
     return <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>;
   return (
     <>
@@ -278,16 +282,23 @@ export function BuildStudio({
               size="xs"
               variant={wave === w ? "outline" : "ghost-muted"}
               aria-pressed={w === wave}
-              onClick={() => setSelected(w.id)}
+              onClick={() => useRightPanelStore.getState().openSpecSession(thread, w.id)}
             >
               <span className="max-w-36 truncate">{w.intent}</span>
             </Button>
           ))}
         </div>
       )}
-      <Session key={wave.id} thread={thread} editor={editor} wave={wave}>
-        {children}
-      </Session>
+      {wave.arena ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ArenaPanel key={wave.id} thread={thread} editor={editor} wave={wave} />
+          {children}
+        </div>
+      ) : (
+        <Session key={wave.id} thread={thread} editor={editor} wave={wave}>
+          {children}
+        </Session>
+      )}
     </>
   );
 }

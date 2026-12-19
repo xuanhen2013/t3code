@@ -1,3 +1,4 @@
+import type { ArenaLaunch } from "../workbench/ArenaLaunch";
 import { armBuild, specSlices, type BuildLaunch } from "../workbench/BuildLaunch";
 import { councilLead } from "@t3tools/shared/workbench";
 import { readyModels, isReadOnlyModel } from "../workbench/modelPool";
@@ -537,7 +538,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (ref) useRightPanelStore.getState().open(ref, "spec");
       return ref;
     });
-  const startBuild = useStableCallback(async (launch: BuildLaunch) => {
+  const startImplementation = useStableCallback(async (launch: BuildLaunch | ArenaLaunch) => {
     if (!activeThread || !input.workbenchEnabled || sendInFlightRef.current) return false;
     const selection =
       composerRef.current?.getSendContext()?.selectedModelSelection ?? activeThread.modelSelection;
@@ -549,22 +550,35 @@ export function useComposerSend(input: ComposerSendInput) {
         input: {
           threadId: ref.threadId,
           requestId: newMessageId(),
-          kind: "build",
-          intent: launch.intent,
-          ...(launch.fromSpec ? { target: { kind: "spec" as const } } : {}),
-          overrides: {
-            slices: launch.slices,
-            gate: launch.gate,
-            ...(launch.execute ? { participants: [launch.execute] } : {}),
-            ...(launch.challenge ? { challenge: launch.challenge } : {}),
-          },
+          ...("participants" in launch
+            ? {
+                kind: "arena" as const,
+                intent: launch.intent,
+                ...(launch.blockId
+                  ? { target: { kind: "block" as const, blockId: launch.blockId } }
+                  : {}),
+                overrides: { participants: launch.participants, includeDirty: launch.includeDirty },
+              }
+            : {
+                kind: "build" as const,
+                intent: launch.intent,
+                ...(launch.fromSpec ? { target: { kind: "spec" as const } } : {}),
+                overrides: {
+                  slices: launch.slices,
+                  gate: launch.gate,
+                  ...(launch.execute ? { participants: [launch.execute] } : {}),
+                  ...(launch.challenge ? { challenge: launch.challenge } : {}),
+                },
+              }),
         },
       });
       if (result._tag === "Failure") {
         setThreadError(
           ref.threadId,
           thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-            m(msg("Could not start build.")),
+            ("participants" in launch
+              ? m(msg("Could not start Arena."))
+              : m(msg("Could not start build."))),
         );
         return false;
       }
@@ -612,7 +626,7 @@ export function useComposerSend(input: ComposerSendInput) {
       !queuedRunEdit.isEditing && !directAnnotation
         ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.waveDraft
         : undefined;
-    const waveDraft = storedWave?.launch ? undefined : storedWave;
+    const waveDraft = storedWave?.launch || storedWave?.arena ? undefined : storedWave;
     let slash = directAnnotation ? null : parseWorkbenchSlashCommand(promptAtSend);
     if ((!input.workbenchEnabled || queuedRunEdit.isEditing) && (slash || waveDraft)) {
       workbenchUnavailable();
@@ -989,6 +1003,21 @@ export function useComposerSend(input: ComposerSendInput) {
       const kind = slash?.kind ?? waveDraft?.kind;
       if (!kind) return;
       const intent = slash?.intent ?? promptAtSend.trim();
+      if (kind === "arena") {
+        if (
+          draftHasNonPromptContent(composerDraftTarget) ||
+          sendCtx.multipleModelSelections !== null
+        ) {
+          toastManager.add({
+            type: "warning",
+            title: m(msg("Use text only and choose models in Arena.")),
+          });
+          return;
+        }
+        drafts.setWaveDraft(composerDraftTarget, { kind, arena: { intent } });
+        clearPrompt(composerDraftTarget);
+        return;
+      }
       if (!intent) {
         const spec = input.workbenchSpec;
         if (kind === "build" && spec) {
@@ -2311,5 +2340,5 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend, openSpec, startBuild };
+  return { onSend: onSendWithRouting, captureDetachedSend, openSpec, startImplementation };
 }

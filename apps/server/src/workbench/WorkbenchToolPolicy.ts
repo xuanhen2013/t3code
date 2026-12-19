@@ -20,9 +20,9 @@ export function matchesWorker(thread: Worker, grant: WorkerGrant) {
   const { wave, context, attempt } = grant;
   if (!thread.lineage.workbenchWorker || thread.lineage.parentThreadId !== wave.parentThreadId)
     return false;
-  if (wave.kind !== "build") return true;
+  if (wave.kind !== "build" && wave.kind !== "arena") return true;
   if (
-    !context.build ||
+    !(wave.kind === "build" ? context.build : context.arena) ||
     !attempt?.model ||
     !attempt.worktreePath ||
     attempt.childThreadId !== thread.id ||
