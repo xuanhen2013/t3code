@@ -165,7 +165,70 @@ export const TeamPendingAction = Schema.Union([
 ]);
 export type TeamPendingAction = typeof TeamPendingAction.Type;
 
+export const TeamPublishOutcome = Schema.Literals([
+  "published",
+  "partial",
+  "patch_kept",
+  "conflict",
+  "none",
+]);
+export type TeamPublishOutcome = typeof TeamPublishOutcome.Type;
+
+export const TeamAttemptRecord = Schema.Struct({
+  attemptSeq: PositiveInt,
+  nodeId: Id,
+  attempt: PositiveInt,
+  status: Schema.Literals(["blocked", "succeeded", "failed", "cancelled", "skipped"]),
+  reqVersion: PositiveInt,
+  childThreadId: TeamNodeState.fields.childThreadId,
+  resolvedModel: TeamNodeState.fields.resolvedModel,
+  startedAt: TeamNodeState.fields.startedAt,
+  completedAt: IsoDateTime,
+  reason: Schema.NullOr(Schema.String),
+  reworkCount: NonNegativeInt,
+  diffStats: Schema.optionalKey(
+    Schema.Struct({
+      filesChanged: NonNegativeInt,
+      additions: NonNegativeInt,
+      deletions: NonNegativeInt,
+    }),
+  ),
+});
+export type TeamAttemptRecord = typeof TeamAttemptRecord.Type;
+
+export const TeamTimelineEvent = Schema.Struct({
+  seq: PositiveInt,
+  at: IsoDateTime,
+  kind: Schema.Literals([
+    "run_started",
+    "user_change_submitted",
+    "spec_amended",
+    "node_rework_triggered",
+    "merge_started",
+    "merge_completed",
+    "merge_conflict",
+    "gate_started",
+    "gate_finished",
+    "publish_outcome",
+    "run_terminal",
+  ]),
+  reqVersion: PositiveInt,
+  nodeId: Schema.NullOr(Id),
+  summary: Schema.String,
+  meta: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+});
+export type TeamTimelineEvent = typeof TeamTimelineEvent.Type;
+
+export const TeamRunHistory = Schema.Struct({
+  teamId: Id,
+  parentThreadId: ThreadId,
+  attempts: Schema.Array(TeamAttemptRecord),
+  events: Schema.Array(TeamTimelineEvent),
+});
+export type TeamRunHistory = typeof TeamRunHistory.Type;
+
 export const TeamIntegrationState = Schema.Struct({
+  publishOutcome: Schema.optionalKey(TeamPublishOutcome),
   worktreePath: Schema.String,
   ref: Id,
   baseHeadSha: Id,
@@ -189,6 +252,7 @@ const RunFields = {
   parentThreadId: ThreadId,
   projectId: ProjectId,
   status: TeamRunStatus,
+  publishOutcome: Schema.optionalKey(TeamPublishOutcome),
   completedAt: Schema.NullOr(IsoDateTime),
 };
 export const TeamRunSummary = Schema.Struct({ ...RunFields, goal: Schema.String });
@@ -242,6 +306,7 @@ export type TeamThreadState = typeof TeamThreadState.Type;
 // Only changed fields travel on the live stream. A node entry replaces that node, null removes it.
 export const TeamRunChanges = Schema.Struct({
   status: Schema.optionalKey(TeamRunStatus),
+  publishOutcome: RunFields.publishOutcome,
   ledger: Schema.optionalKey(TaskLedger),
   dag: Schema.optionalKey(TeamDag),
   nodeStates: Schema.optionalKey(Schema.Record(Id, Schema.NullOr(TeamNodeState))),

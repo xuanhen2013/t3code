@@ -2789,6 +2789,11 @@ const teamRpcs = [
     success: TeamRpc.TeamGetResult,
     error: teamRpcError,
   }),
+  Rpc.make(WS_METHODS.teamHistory, {
+    payload: TeamRpc.TeamHistoryInput,
+    success: TeamRpc.TeamHistoryResult,
+    error: teamRpcError,
+  }),
   Rpc.make(WS_METHODS.teamCommand, {
     payload: TeamRpc.TeamCommandInput,
     success: TeamRpc.TeamCommandResult,

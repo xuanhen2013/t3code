@@ -178,7 +178,7 @@ export const resolveMerge = Effect.fn("TeamMergeService.resolveMerge")(function*
   )
     return yield* new TeamGitError({ operation: "unexpected resolution parents" });
   yield* git(cwd, ["update-ref", integration.ref, integratedSha]);
-  const next = { ...integration, integratedSha, conflictedFiles: [] };
+  const next = { ...integration, integratedSha, conflictedFiles: [], patchArtifactId: null };
   yield* verifyIntegration(next);
   return next;
 });

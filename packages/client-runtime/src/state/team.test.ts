@@ -10,6 +10,7 @@ import {
   type TeamEvent,
   type TeamFrame,
   type TeamGetInput,
+  type TeamHistoryInput,
   type TeamNodeState,
   type TeamProposal,
   type TeamReadArtifactInput,
@@ -253,7 +254,7 @@ describe("foldTeamFrame", () => {
         revision: 2,
         reqVersion: 1,
         status,
-        changes: { status, completedAt },
+        changes: { status, completedAt, publishOutcome: "patch_kept" },
       });
       const archived = foldTeamFrame(initial, terminal);
 
@@ -275,6 +276,7 @@ describe("foldTeamFrame", () => {
               seq: 11,
               status,
               goal: activeRun.ledger.goal,
+              publishOutcome: "patch_kept",
             },
             older,
           ],
@@ -363,6 +365,13 @@ const makeTeamHarness = Effect.fn("TestTeam.makeHarness")(function* () {
           }),
         ),
       [WS_METHODS.teamGet]: (input: TeamGetInput) => record(WS_METHODS.teamGet, input, empty),
+      [WS_METHODS.teamHistory]: (input: TeamHistoryInput) =>
+        record(WS_METHODS.teamHistory, input, {
+          teamId: input.teamId,
+          parentThreadId: input.threadId,
+          attempts: [],
+          events: [],
+        }),
       [WS_METHODS.teamReadArtifact]: (input: TeamReadArtifactInput) =>
         record(
           WS_METHODS.teamReadArtifact,
@@ -678,6 +687,13 @@ describe("team atoms", () => {
       expect(
         yield* h.atoms.get.run(h.registry, { environmentId: environmentA, input: getInput }),
       ).toEqual(empty);
+      const historyInput = { threadId: parentThreadId, teamId: "team-old" };
+      expect(
+        yield* h.atoms.history.run(h.registry, {
+          environmentId: environmentA,
+          input: historyInput,
+        }),
+      ).toEqual({ teamId: "team-old", parentThreadId, attempts: [], events: [] });
       const firstInput = { teamId: "team-a", artifactId: "report-a", byteOffset: 0, byteLimit: 4 };
       const firstPage = yield* h.atoms.readArtifact.run(h.registry, {
         environmentId: environmentA,
@@ -696,6 +712,7 @@ describe("team atoms", () => {
       expect(appendTeamArtifact(complete, artifactPage(13, 13, ""))).toBe(complete);
       expect(h.calls).toEqual([
         { environmentId: environmentA, method: WS_METHODS.teamGet, input: getInput },
+        { environmentId: environmentA, method: WS_METHODS.teamHistory, input: historyInput },
         { environmentId: environmentA, method: WS_METHODS.teamReadArtifact, input: firstInput },
         { environmentId: environmentA, method: WS_METHODS.teamReadArtifact, input: secondInput },
       ]);
@@ -717,7 +734,7 @@ describe("team atoms", () => {
       yield* h.atoms.start.run(h.registry, { environmentId: environmentA, input: startInput });
       yield* h.atoms.respond.run(h.registry, { environmentId: environmentA, input: respondInput });
       yield* h.atoms.command.run(h.registry, { environmentId: environmentA, input: commandInput });
-      expect(h.calls.slice(3)).toEqual([
+      expect(h.calls.slice(-3)).toEqual([
         { environmentId: environmentA, method: WS_METHODS.teamStart, input: startInput },
         { environmentId: environmentA, method: WS_METHODS.teamRespond, input: respondInput },
         { environmentId: environmentA, method: WS_METHODS.teamCommand, input: commandInput },

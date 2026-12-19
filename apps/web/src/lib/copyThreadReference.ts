@@ -318,6 +318,7 @@ export function resolveActiveReferenceCopyTarget(
       case "subagents":
       case "device":
       case "terminal":
+      case "team":
       case "workflow-run":
         break;
     }

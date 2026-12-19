@@ -12,7 +12,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
 import { createMemoryStorage, resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
-import { decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";
+import { decodeTeamSurface, decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";
 
 export type ClosedView =
   | {
@@ -86,6 +86,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
             typeof surface.target.name === "string" &&
             (surface.target.platform === "ios" || surface.target.platform === "android")))
       );
+    case "team":
+      return decodeTeamSurface(surface)?.id === surface.id;
     case "thread":
       return typeof surface.threadId === "string" && surface.id === `thread:${surface.threadId}`;
     case "linked-thread":

@@ -113,7 +113,7 @@ export type TimelineAttempt = Pick<
 
 export type TeamTimelineSummary = TeamThreadAnchor["summaryAnchors"][number] &
   Pick<TeamRunSummary, "parentThreadId"> &
-  Partial<Pick<TeamRunSummary, "goal" | "reqVersion">>;
+  Partial<Pick<TeamRunSummary, "goal" | "reqVersion" | "publishOutcome">>;
 
 export type TeamTimelineState = Pick<TeamThreadState, "proposals" | "archivedRuns"> & {
   readonly anchor?: TeamThreadAnchor | null;

@@ -1960,16 +1960,45 @@ it("opens a managed worker from its node and stops its team from the side pane",
               isolation: "shared",
               dependsOn: [],
             },
+            {
+              id: "verify",
+              title: "Verify the build",
+              kind: "gate",
+              gateId: "verify",
+              dependsOn: ["build"],
+            },
           ],
         },
       ],
     },
-    nodeStates: { build: teamNode({ status: "running", childThreadId: worker.id }) },
+    nodeStates: {
+      build: teamNode({ status: "running", childThreadId: worker.id }),
+      verify: teamNode({ status: "pending" }),
+    },
   });
   using _environment = installFakeEnvironment([thread, worker, ordinary], {
     teamProtocolVersion: 1,
   });
   using _subscriptions = answerTeamSubscriptions(run);
+  const reads: unknown[] = [];
+  using _history = answerRpc(WS_METHODS.teamHistory, (input) => {
+    reads.push(input);
+    return Effect.succeed({
+      parentThreadId: thread.id,
+      teamId: run.teamId,
+      attempts: [],
+      events: [
+        {
+          kind: "run_started" as const,
+          seq: 1,
+          reqVersion: 1,
+          at: run.createdAt,
+          nodeId: null,
+          summary: "Started the build",
+        },
+      ],
+    });
+  });
   const commands: TeamCommandInput[] = [];
   using _command = answerRpc(WS_METHODS.teamCommand, (input: TeamCommandInput) => {
     commands.push(input);
@@ -2001,7 +2030,17 @@ it("opens a managed worker from its node and stops its team from the side pane",
   await expect
     .element(pane.getByRole("button", { name: "Back to subagents" }))
     .not.toBeInTheDocument();
-  await pane.getByRole("button", { name: "Stop team run" }).click();
+  expect(reads).toEqual([]);
+  await pane.getByRole("button", { name: "Back to Team Studio" }).click();
+  const studio = screen.getByRole("region", { name: "Team Studio" });
+  await expect.element(studio.getByText(/Started the build/)).toBeVisible();
+  expect(reads).toEqual([{ threadId: thread.id, teamId: run.teamId }]);
+  await studio.getByRole("button", { name: "Dependency graph" }).click();
+  const graph = studio.getByRole("group", { name: "Dependency graph" });
+  await expect.element(graph.getByText("Implement the feature")).toBeVisible();
+  await expect.element(graph.getByText("Verify the build")).toBeVisible();
+  await studio.getByRole("button", { name: "Implement the feature" }).click();
+  await pane.getByRole("button", { name: "Stop the entire team run" }).click();
   await vi.waitFor(() => expect(commands).toHaveLength(1));
   expect(commands[0]).toMatchObject({
     threadId: thread.id,

@@ -118,6 +118,7 @@ describe("team RPC contracts", () => {
       ...(
         [
           [TEAM_WS_METHODS.teamGet, { threadId: "parent" }],
+          [TEAM_WS_METHODS.teamHistory, { threadId: "parent", teamId: "team" }],
           [TEAM_WS_METHODS.teamSubscribe, {}],
           [TEAM_WS_METHODS.teamReadArtifact, { teamId: "team", artifactId: "artifact" }],
         ] as const

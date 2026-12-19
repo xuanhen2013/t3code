@@ -15,6 +15,7 @@ import {
   type EnvironmentId,
   type ClientGuardedRpcTag,
   ORCHESTRATION_V2_WS_METHODS,
+  TeamRpcError,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -262,6 +263,19 @@ export const requestGuarded = Effect.fnUntraced(function* <TTag extends Environm
   input: EnvironmentRpcInput<TTag>,
 ) {
   return yield* requestInSession(yield* currentSession(), tag, input);
+});
+
+export const readTeamHistory = Effect.fn("EnvironmentRpc.readTeamHistory")(function* (
+  input: EnvironmentRpcInput<typeof WS_METHODS.teamHistory>,
+) {
+  const history = yield* requestGuarded(WS_METHODS.teamHistory, input);
+  if (history.parentThreadId !== input.threadId || history.teamId !== input.teamId) {
+    return yield* new TeamRpcError({
+      code: "not_found",
+      message: "Team not found in this thread.",
+    });
+  }
+  return history;
 });
 
 export function runStreamGuarded<TTag extends EnvironmentStreamCommandRpcTag>(

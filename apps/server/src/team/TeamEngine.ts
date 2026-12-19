@@ -32,7 +32,16 @@ import {
   parseGateScript,
   runGate,
 } from "./TeamGateRunner.ts";
-import { nodesOf, pending, readyNodes, invalid, workerVersion, rework } from "./TeamDispatcher.ts";
+import {
+  completedAttempts,
+  publishOutcome,
+  nodesOf,
+  pending,
+  readyNodes,
+  invalid,
+  workerVersion,
+  rework,
+} from "./TeamDispatcher.ts";
 import {
   acknowledgeChanges,
   recoveryAction,
@@ -171,20 +180,44 @@ export const make = Effect.gen(function* () {
       readonly effects?: readonly Intent[];
       readonly complete?: string;
       readonly requestId?: string;
+      readonly timeline?: readonly TeamStore.TimelineEntry[];
+      readonly reason?: string;
     } = {},
   ) {
     const { run } = frame;
     const terminalStatus = patch.status !== undefined && terminal(patch.status);
     const requestId = options.requestId ?? `system/${run.teamId}/${run.seq + 1}`;
+    const at = yield* timestamp;
+    const integration = patch.integration === undefined ? run.integration : patch.integration;
+    const outcome = publishOutcome(integration);
+    const changes: TeamRunChanges = {
+      ...patch,
+      ...(terminalStatus ? { completedAt: at, pendingWorkerRequests: [], pendingActions: [] } : {}),
+      ...(terminalStatus || patch.integration !== undefined ? { publishOutcome: outcome } : {}),
+      ...(integration &&
+      (patch.integration || (terminalStatus && integration.publishOutcome !== outcome))
+        ? { integration: { ...integration, publishOutcome: outcome } }
+        : {}),
+    };
+    const attempts = yield* Effect.forEach(
+      completedAttempts(run, changes, at, options.reason),
+      (record) =>
+        Effect.gen(function* () {
+          const worker = record.childThreadId && frame.ctx.workers[record.childThreadId];
+          if (!worker || run.nodeStates[record.nodeId]?.status !== "running") return record;
+          const diffStats = yield* workspaces.diffStats(run.teamId, frame.ctx, worker);
+          return diffStats ? { ...record, diffStats } : record;
+        }),
+    );
     const result = yield* store.commit({
       threadId: run.parentThreadId,
       teamId: run.teamId,
       expectedRevision: run.revision,
       expectedSeq: run.seq,
       requestId,
-      changes: terminalStatus
-        ? { ...patch, completedAt: yield* timestamp, pendingWorkerRequests: [], pendingActions: [] }
-        : patch,
+      changes,
+      attempts,
+      ...(options.timeline ? { timeline: options.timeline } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
       effects: [...(options.effects ?? []), ...(terminalStatus ? [archive] : [])],
       ...(options.complete ? { completeEffectId: options.complete } : {}),
@@ -299,6 +332,15 @@ export const make = Effect.gen(function* () {
       { integration, status: "running", nodeStates: states, pendingActions: [] },
       {
         runtime: { ...ctx, conflict: null, verifiedAfterConflict: false },
+        timeline: [
+          {
+            kind: "merge_completed",
+            at: yield* timestamp,
+            reqVersion: run.reqVersion,
+            nodeId: conflict.nodeId,
+            summary: "Conflict resolved",
+          },
+        ],
         effects: ctx.pendingChanges?.length
           ? [
               wake(
@@ -410,6 +452,23 @@ export const make = Effect.gen(function* () {
       );
     }
     const { integration, conflict } = audit;
+    const timeline: TeamStore.TimelineEntry[] = [];
+    if (integration && audit.mergeStartedAt) {
+      const entry = {
+        nodeId: node.id,
+        reqVersion: run.reqVersion,
+        meta: { attempt: worker.attempt },
+      };
+      timeline.push(
+        { ...entry, at: audit.mergeStartedAt, kind: "merge_started", summary: "Merge started" },
+        {
+          ...entry,
+          at: yield* timestamp,
+          kind: conflict ? "merge_conflict" : "merge_completed",
+          summary: conflict ? "Merge conflict" : "Merge completed",
+        },
+      );
+    }
     if (conflict)
       return yield* commit(
         frame,
@@ -418,19 +477,23 @@ export const make = Effect.gen(function* () {
           integration,
           nodeStates: { [node.id]: { ...settled, status: "blocked" } },
         },
-        { runtime: { ...ctx, conflict } },
+        { runtime: { ...ctx, conflict }, timeline },
       );
     const ledger = {
       ...run.ledger,
       facts: { ...run.ledger.facts, ...output.facts },
       stepArtifacts: { ...run.ledger.stepArtifacts, [node.id]: output.artifacts ?? [] },
     };
-    return yield* commit(frame, {
-      status: "running",
-      integration,
-      ledger,
-      nodeStates: { [node.id]: { ...settled, status: "succeeded" } },
-    });
+    return yield* commit(
+      frame,
+      {
+        status: "running",
+        integration,
+        ledger,
+        nodeStates: { [node.id]: { ...settled, status: "succeeded" } },
+      },
+      { timeline },
+    );
   });
 
   const beginGate = Effect.fn("TeamEngine.beginGate")(function* (frame: Frame, node: NodeGate) {

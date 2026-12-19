@@ -562,6 +562,14 @@
       }
     },
     {
+      "name": "react-compiler-runtime",
+      "version": "1.0.0",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) Meta Platforms, Inc. and affiliates."]
+      }
+    },
+    {
       "name": "react-remove-scroll-bar",
       "generatedNotice": {
         "licenseId": "MIT",

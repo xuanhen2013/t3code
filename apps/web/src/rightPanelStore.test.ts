@@ -10,6 +10,7 @@ import {
   pullRequestSurface,
   pullRequestSurfaceId,
   withPullRequestUrlHost,
+  withoutConversationSurfaces,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadPanelOpen,
@@ -57,6 +58,76 @@ describe("rightPanelStore", () => {
     expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refB)?.id).toBe(
       "file:src/app.ts",
     );
+  });
+
+  it("keeps team tabs alongside other surfaces, through reload, pop-out and automatic offers", async () => {
+    const store = useRightPanelStore.getState();
+    const target = { coordinatorThreadId: refA.threadId, teamId: "run-a" };
+    const read = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    store.open(refA, "diff");
+    store.openBrowser(refA, "preview");
+    store.openThread(refA, refB.threadId);
+    store.openTeamStudio(refA, target);
+    store.openTeamStudio(refA, { ...target, teamId: "run-b" });
+    store.openTeamStudio(refA, target);
+    const before = read();
+    expect(before.surfaces.map((tab) => tab.id)).toEqual([
+      "diff",
+      "browser:preview",
+      "thread:thread-B",
+      "team:run-a",
+      "team:run-b",
+    ]);
+    expect(before.activeSurfaceId).toBe("team:run-a");
+    await reloadRightPanelStore();
+    expect(read()).toEqual(before);
+    const popout = withoutConversationSurfaces(read());
+    expect(popout.activeSurfaceId).toBe("team:run-a");
+    expect(popout.surfaces.map((tab) => tab.kind)).toEqual(["diff", "preview", "team", "team"]);
+    const revision = store.getUserActionRevision(refA);
+    const diff = { kind: "diff" as const, turnId: RunId.make("worker-turn") };
+    expect(store.openProactive(refA, diff, revision)).toBe(false);
+    expect(
+      store.openProactive(
+        refA,
+        { kind: "subagents", key: "worker", activeThreadYields: true },
+        revision,
+        true,
+      ),
+    ).toBe(false);
+    expect(read().activeSurfaceId).toBe("team:run-a");
+    store.closeSurface(refA, "team:run-a");
+    expect(useClosedViewStore.getState().entries[0]).toMatchObject({
+      kind: "panel-tab",
+      threadRef: refA,
+      surface: { ...target, kind: "team", id: "team:run-a" },
+    });
+    store.open(refA, "files");
+    expect(store.openProactive(refA, diff, store.getUserActionRevision(refA))).toBe(false);
+    expect(read().activeSurfaceId).toBe("files");
+  });
+
+  it("rebuilds saved Studio ids, deduplicates aliases and drops incomplete targets", () => {
+    const saved = { kind: "team", id: "old", coordinatorThreadId: refA.threadId, teamId: "run" };
+    const state = migratePersistedRightPanelState({
+      byThreadKey: {
+        key: {
+          isOpen: true,
+          activeSurfaceId: "old",
+          surfaces: [
+            { kind: "diff", id: "diff" },
+            saved,
+            { ...saved, id: "team:run" },
+            { ...saved, teamId: " " },
+            { ...saved, coordinatorThreadId: null, teamId: "invalid" },
+          ],
+        },
+      },
+    });
+    expect(state.byThreadKey.key).toMatchObject({
+      activeSurfaceId: "team:run",
+      surfaces: [{ kind: "diff" }, { ...saved, id: "team:run" }],
+    });
   });
 
   it("records single and bulk tab closes, newest first", () => {

@@ -1,6 +1,9 @@
 import {
   TaskLedger,
   TeamArtifactKind,
+  TeamAttemptRecord,
+  TeamTimelineEvent,
+  type TeamRunHistory,
   type TeamCommandResult,
   TeamDag,
   TeamEvent,
@@ -9,7 +12,6 @@ import {
   TeamNodeState,
   TeamProposal,
   type TeamRunChanges,
-  type TeamRunStatus,
   TeamRunSummary,
   TeamSnapshot,
   type TeamStartResult,
@@ -18,6 +20,8 @@ import {
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Struct from "effect/Struct";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -28,7 +32,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
-import { TeamContext } from "./TeamRecovery.ts";
+import { TeamContext, terminal } from "./TeamRecovery.ts";
+import { completedAttempts, nodesOf, type Attempt } from "./TeamDispatcher.ts";
 import * as TeamMigrations from "./TeamMigrations.ts";
 
 export class TeamRevisionConflict extends Schema.TaggedError<TeamRevisionConflict>()(
@@ -60,6 +65,7 @@ export interface TeamEffect {
   readonly kind: string;
   readonly payload: Schema.Json;
 }
+export type TimelineEntry = Omit<TeamTimelineEvent, "seq">;
 type Request = { readonly requestId: string } | { readonly clientRequestId: string };
 type RunRef = { readonly threadId: ThreadId; readonly teamId: string };
 type ArtifactRef = { readonly teamId: string; readonly artifactId: string };
@@ -100,10 +106,15 @@ export class TeamStore extends Context.Service<
           readonly changes: TeamRunChanges;
           readonly runtime?: TeamContext;
           readonly expectedSeq?: number;
+          readonly attempts?: readonly Attempt[];
+          readonly timeline?: readonly TimelineEntry[];
           readonly completeEffectId?: string;
           readonly effects?: readonly TeamEffect[];
         },
     ) => StoreResult<TeamCommandResult>;
+    readonly appendAttemptHistory: (teamId: string, record: Attempt) => StoreResult<boolean>;
+    readonly appendTimelineEvent: (teamId: string, event: TimelineEntry) => StoreResult<void>;
+    readonly getRunHistory: (teamId: string, threadId?: ThreadId) => StoreResult<TeamRunHistory>;
     readonly readRunDetail: (input: RunRef) => StoreResult<TeamSnapshot | null>;
     readonly getThreadState: (
       input: TeamGetInput,
@@ -136,14 +147,14 @@ const snapshotJson = jsonCodec(TeamSnapshot);
 const proposalJson = jsonCodec(TeamProposal);
 const eventJson = jsonCodec(TeamEvent);
 const summaryJson = jsonCodec(TeamRunSummary);
+const attemptJson = jsonCodec(TeamAttemptRecord.mapFields(Struct.omit(["attemptSeq"])));
+const timelineJson = jsonCodec(TeamTimelineEvent.mapFields(Struct.omit(["seq"])));
 const nodeJson = jsonCodec(TeamNodeState);
 const ledgerJson = jsonCodec(TaskLedger);
 const dagJson = jsonCodec(TeamDag);
 const payloadJson = jsonCodec(Schema.Json);
 const decodeArtifactKind = Schema.decodeUnknownEffect(TeamArtifactKind);
 
-const terminal = (status: TeamRunStatus) =>
-  status === "completed" || status === "cancelled" || status === "failed";
 const requestKey = (input: Request) =>
   ("requestId" in input ? input.requestId : input.clientRequestId).trim();
 const pageLimit = (limit: number | undefined) => Math.min(500, Math.max(1, limit ?? 100));
@@ -189,6 +200,55 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const appendAttemptHistory = Effect.fn("TeamStore.appendAttemptHistory")(function* (
+    teamId: string,
+    record: Attempt,
+  ) {
+    const json = yield* attemptJson.encode(record);
+    const rows =
+      yield* sql`INSERT INTO team_attempt_history(team_id, attempt_seq, node_id, attempt, record_json)
+      SELECT ${teamId}, COALESCE(MAX(attempt_seq), 0) + 1, ${record.nodeId}, ${record.attempt}, ${json}
+      FROM team_attempt_history WHERE team_id = ${teamId}
+      ON CONFLICT(team_id, node_id, attempt) DO NOTHING RETURNING attempt_seq`;
+    return rows.length > 0;
+  });
+
+  const appendTimelineEvent = Effect.fn("TeamStore.appendTimelineEvent")(function* (
+    teamId: string,
+    event: TimelineEntry,
+  ) {
+    const json = yield* timelineJson.encode(event);
+    yield* sql`INSERT INTO team_timeline_events(team_id, seq, event_json)
+      SELECT ${teamId}, COALESCE(MAX(seq), 0) + 1, ${json}
+      FROM team_timeline_events WHERE team_id = ${teamId}`;
+  });
+
+  const getRunHistory: TeamStore["Service"]["getRunHistory"] = Effect.fn("TeamStore.getRunHistory")(
+    function* (teamId, threadId) {
+      const [run] = yield* sql<{ thread_id: ThreadId }>`SELECT thread_id FROM team_runs
+        WHERE team_id = ${teamId} ${threadId === undefined ? sql`` : sql`AND thread_id = ${threadId}`}`;
+      if (!run) return yield* new TeamStoreError({ reason: "not_found" });
+      const attempts = yield* sql<{ attempt_seq: number; record_json: string }>`
+        SELECT attempt_seq, record_json FROM team_attempt_history WHERE team_id = ${teamId} ORDER BY attempt_seq`;
+      const events = yield* sql<{ seq: number; event_json: string }>`
+        SELECT seq, event_json FROM team_timeline_events WHERE team_id = ${teamId} ORDER BY seq`;
+      return {
+        teamId,
+        parentThreadId: run.thread_id,
+        attempts: yield* Effect.forEach(attempts, (row) =>
+          Effect.map(attemptJson.decode(row.record_json), (record) => ({
+            ...record,
+            attemptSeq: row.attempt_seq,
+          })),
+        ),
+        events: yield* Effect.forEach(events, (row) =>
+          Effect.map(timelineJson.decode(row.event_json), (event) => ({ ...event, seq: row.seq })),
+        ),
+      };
+    },
+    sql.withTransaction,
+  );
+
   const saveRun = Effect.fn("TeamStore.saveRun")(function* (
     run: TeamSnapshot,
     changes: TeamRunChanges | null,
@@ -216,7 +276,7 @@ const make = Effect.gen(function* () {
     for (const [nodeId, state] of Object.entries(
       changes ? (changes.nodeStates ?? {}) : run.nodeStates,
     )) {
-      if (!state || state.attempt === 0) continue;
+      if (!state || state.attempt === 0 || state.status === "pending") continue;
       const json = yield* nodeJson.encode(state);
       yield* sql`INSERT INTO team_attempts(team_id, node_id, attempt, state_json)
         VALUES (${run.teamId}, ${nodeId}, ${state.attempt}, ${json})
@@ -316,6 +376,13 @@ const make = Effect.gen(function* () {
     const seq = (yield* lastSeq(parentThreadId)) + (proposal ? 2 : 1);
     const run = { ...snapshot, revision: 1, seq };
     yield* saveRun(run, null, input.effects);
+    yield* appendTimelineEvent(teamId, {
+      at: run.createdAt,
+      kind: "run_started",
+      nodeId: null,
+      reqVersion: run.reqVersion,
+      summary: run.ledger.goal,
+    });
     if (input.runtime)
       yield* sql`UPDATE team_runs SET runtime_json=${yield* runtimeJson.encode(input.runtime)} WHERE team_id=${teamId}`;
     if (proposal) yield* saveProposal({ ...proposal, teamId, status: "accepted" }, null);
@@ -366,6 +433,82 @@ const make = Effect.gen(function* () {
       revision,
       seq,
     };
+    const at = run.completedAt ?? DateTime.formatIso(yield* DateTime.now);
+    const event = (entry: Omit<TimelineEntry, "reqVersion" | "at">) =>
+      appendTimelineEvent(teamId, { at, reqVersion, ...entry });
+    for (const entry of input.timeline ?? []) yield* appendTimelineEvent(teamId, entry);
+    if (reqVersion > current.reqVersion) {
+      const amendment = run.ledger.amendments.find((entry) => entry.reqVersion === reqVersion);
+      yield* appendTimelineEvent(teamId, {
+        at: amendment?.updatedAt ?? at,
+        reqVersion,
+        kind: "spec_amended",
+        nodeId: null,
+        summary: amendment?.summary ?? run.ledger.goal,
+      });
+    }
+    if (changes.nodeStates) {
+      const gates = new Set(
+        nodesOf(current.dag)
+          .filter((node) => node.kind === "gate")
+          .map((node) => node.id),
+      );
+      for (const record of input.attempts ?? completedAttempts(current, changes, at)) {
+        const inserted = yield* appendAttemptHistory(teamId, record);
+        if (inserted && gates.has(record.nodeId)) {
+          yield* appendTimelineEvent(teamId, {
+            kind: "gate_finished",
+            at: record.completedAt,
+            nodeId: record.nodeId,
+            reqVersion: record.reqVersion,
+            summary: record.status,
+            meta: { attempt: record.attempt, status: record.status },
+          });
+        }
+      }
+      for (const [nodeId, state] of Object.entries(changes.nodeStates)) {
+        const prior = current.nodeStates[nodeId];
+        if (!state) continue;
+        const started = state.status === "running" && state.attempt > (prior?.attempt ?? 0);
+        if (started && gates.has(nodeId)) {
+          yield* appendTimelineEvent(teamId, {
+            kind: "gate_started",
+            at: state.startedAt ?? at,
+            nodeId,
+            reqVersion,
+            summary: "Verification started",
+            meta: { attempt: state.attempt },
+          });
+        }
+        if (
+          prior?.attempt &&
+          prior.status !== "pending" &&
+          (state.status === "pending" || started)
+        ) {
+          yield* event({
+            kind: "node_rework_triggered",
+            nodeId,
+            summary: "Node reopened",
+            meta: { attempt: prior.attempt, reworkCount: state.reworkCount },
+          });
+        }
+      }
+    }
+    if (terminal(run.status)) {
+      if (run.publishOutcome)
+        yield* event({
+          kind: "publish_outcome",
+          nodeId: null,
+          summary: run.publishOutcome,
+          meta: { publishOutcome: run.publishOutcome },
+        });
+      yield* event({
+        kind: "run_terminal",
+        nodeId: null,
+        summary: run.status,
+        meta: { status: run.status },
+      });
+    }
     yield* saveRun(run, changes, input.effects);
     if (input.runtime)
       yield* sql`UPDATE team_runs SET runtime_json=${yield* runtimeJson.encode(input.runtime)} WHERE team_id=${teamId}`;
@@ -492,6 +635,9 @@ const make = Effect.gen(function* () {
     createProposal,
     closeProposal,
     commit,
+    appendAttemptHistory,
+    appendTimelineEvent,
+    getRunHistory,
     readRunDetail,
     getThreadState,
     listThreadAnchors,

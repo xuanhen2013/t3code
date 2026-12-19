@@ -7,7 +7,7 @@ import { useState } from "react";
 import type { TeamTimelineSummary } from "../../session-logic";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { TeamRunDetails } from "./TeamRunInspectorPanel";
+import { PublishOutcome, TeamRunDetails } from "./TeamRunInspectorPanel";
 import { useOpenTeamWorker } from "./useTeamLifecycle";
 
 export function TeamRunSummaryCard({
@@ -29,6 +29,7 @@ export function TeamRunSummaryCard({
   const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null);
   if (!enabled) return null;
   const version = summary.reqVersion ?? snapshot?.reqVersion;
+  const outcome = summary.publishOutcome ?? snapshot?.publishOutcome;
   const toggle = async () => {
     setExpanded(!expanded);
     if (expanded || snapshot || loading) return;
@@ -60,6 +61,7 @@ export function TeamRunSummaryCard({
         <span className="min-w-0 flex-1 truncate text-muted-foreground">
           {summary.goal ?? snapshot?.ledger.goal}
         </span>
+        {outcome ? <PublishOutcome outcome={outcome} /> : null}
         <ChevronRightIcon className={expanded ? "size-4 rotate-90" : "size-4"} />
       </button>
       {expanded ? (

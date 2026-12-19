@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
   ProjectId,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -163,13 +164,15 @@ describe("TeamStore", () => {
           }
         };
         const migrated = yield* Effect.sync(inspectDatabases);
-        assert.isAbove(migrated.version, 0);
+        assert.equal(migrated.version, 2);
         expect(migrated.tables).toEqual(
           expect.arrayContaining([
             "team_runs",
             "team_proposals",
             "team_revisions",
             "team_attempts",
+            "team_attempt_history",
+            "team_timeline_events",
             "team_effects",
             "team_events",
             "team_artifacts",
@@ -231,6 +234,160 @@ describe("TeamStore", () => {
           }),
         );
         assert.deepEqual(yield* Effect.sync(inspectDatabases), migrated);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([1, 2])(
+    "upgrades a populated private v%s database without history exactly once",
+    (version) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const filename = path.join(config.stateDir, "team-runs", "team.sqlite");
+        const snapshot = makeRun("legacy");
+        const { teamId } = snapshot;
+        yield* withStore(
+          Effect.gen(function* () {
+            const store = yield* TeamStore.TeamStore;
+            yield* store.createRun({ snapshot, requestId: "start" });
+          }),
+        );
+        const db = new NodeSqlite.DatabaseSync(filename);
+        try {
+          db.exec("DROP TABLE team_attempt_history; DROP TABLE team_timeline_events");
+          if (version === 1)
+            db.exec("ALTER TABLE team_runs DROP COLUMN runtime_json; PRAGMA user_version = 1");
+        } finally {
+          db.close();
+        }
+        yield* withStore(
+          Effect.gen(function* () {
+            const store = yield* TeamStore.TeamStore;
+            expect((yield* store.getThreadState({ threadId: thread })).activeRun?.ledger).toEqual(
+              snapshot.ledger,
+            );
+            expect(yield* store.readContext(teamId)).toBeNull();
+            expect(yield* store.getRunHistory(teamId)).toMatchObject({ attempts: [], events: [] });
+            yield* store.appendTimelineEvent(teamId, {
+              at: createdAt,
+              kind: "user_change_submitted",
+              nodeId: null,
+              reqVersion: 1,
+              summary: "Change",
+            });
+          }),
+        );
+        yield* withStore(
+          Effect.gen(function* () {
+            const store = yield* TeamStore.TeamStore;
+            expect((yield* store.getRunHistory(teamId)).events).toMatchObject([
+              { seq: 1, summary: "Change" },
+            ]);
+          }),
+        );
+        const upgraded = new NodeSqlite.DatabaseSync(filename, { readOnly: true });
+        try {
+          expect(upgraded.prepare("PRAGMA user_version").get()?.["user_version"]).toBe(2);
+        } finally {
+          upgraded.close();
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves attempts across resets and duplicate requests with independent ordered cursors",
+    () =>
+      Effect.gen(function* () {
+        const snapshot = makeRun("history");
+        const { teamId } = snapshot;
+        const first = {
+          ...node,
+          status: "failed" as const,
+          attempt: 1,
+          startedAt: createdAt,
+          completedAt: "2026-11-01T00:01:00.000Z",
+          childThreadId: ThreadId.make("worker-one"),
+          resolvedModel: { instanceId: ProviderInstanceId.make("codex"), model: "first" },
+          output: { status: "failed" as const, summary: "Build failed", basedOnReqVersion: 1 },
+        };
+        yield* withStore(
+          Effect.gen(function* () {
+            const store = yield* TeamStore.TeamStore;
+            yield* store.createRun({ snapshot, requestId: "start" });
+            const commit = (requestId: string, state: TeamNodeState) =>
+              store.commit({
+                threadId: thread,
+                teamId,
+                requestId,
+                expectedRevision: 1,
+                changes: { nodeStates: { implement: state } },
+              });
+            yield* commit("start-1", {
+              ...node,
+              status: "running",
+              attempt: 1,
+              startedAt: createdAt,
+            });
+            yield* commit("finish-1", first);
+            const retry = { ...node, attempt: 1, reworkCount: 1 };
+            yield* commit("retry", retry);
+            yield* commit("retry", retry);
+            const second = {
+              ...retry,
+              attempt: 2,
+              startedAt: "2026-11-01T00:02:00.000Z",
+              childThreadId: ThreadId.make("worker-two"),
+            };
+            yield* commit("start-2", { ...second, status: "running" });
+            yield* commit("finish-2", {
+              ...second,
+              status: "succeeded",
+              completedAt: "2026-11-01T00:03:00.000Z",
+            });
+            const history = yield* store.getRunHistory(teamId);
+            expect(
+              yield* store.appendAttemptHistory(teamId, {
+                ...history.attempts[0]!,
+                reason: "rewrite",
+              }),
+            ).toBe(false);
+            expect(yield* store.getRunHistory(teamId, otherThread).pipe(Effect.flip)).toMatchObject(
+              { reason: "not_found" },
+            );
+          }),
+        );
+        yield* withStore(
+          Effect.gen(function* () {
+            const store = yield* TeamStore.TeamStore;
+            const history = yield* store.getRunHistory(teamId);
+            expect(history.attempts).toMatchObject([
+              {
+                attemptSeq: 1,
+                attempt: 1,
+                status: "failed",
+                reason: "Build failed",
+                startedAt: createdAt,
+                completedAt: first.completedAt,
+                childThreadId: first.childThreadId,
+                resolvedModel: first.resolvedModel,
+              },
+              {
+                attemptSeq: 2,
+                attempt: 2,
+                status: "succeeded",
+                childThreadId: "worker-two",
+                reworkCount: 1,
+              },
+            ]);
+            expect(history.events).toMatchObject([
+              { seq: 1, kind: "run_started", at: createdAt },
+              { seq: 2, kind: "node_rework_triggered", nodeId: "implement" },
+            ]);
+            const current = yield* store.getThreadState({ threadId: thread });
+            expect(current.activeRun).not.toHaveProperty("attempts");
+            expect(current.activeRun).not.toHaveProperty("events");
+          }),
+        );
       }).pipe(Effect.provide(layerTest)),
   );
 

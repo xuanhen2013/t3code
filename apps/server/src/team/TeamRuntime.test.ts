@@ -686,6 +686,22 @@ describe("TeamRuntime", () => {
             const third = yield* Queue.take(launches);
             expect(third.title).toBe("a_shared");
             const mid = (yield* runtime.get({ threadId })).activeRun!;
+            const history = yield* runtime.history({ threadId, teamId: started.teamId });
+            expect(history.attempts).toContainEqual(
+              expect.objectContaining({
+                nodeId: "c_child",
+                status: "blocked",
+                attempt: 1,
+                reason: "stale",
+                startedAt: expect.any(String),
+                completedAt: expect.any(String),
+                childThreadId: expect.any(String),
+                resolvedModel: expect.any(Object),
+              }),
+            );
+            expect(history.events).toContainEqual(
+              expect.objectContaining({ kind: "node_rework_triggered", nodeId: "c_child" }),
+            );
             expect(mid.nodeStates.b_base?.status).toBe("pending");
             expect(mid.nodeStates.c_child).toMatchObject({
               status: "pending",
@@ -702,6 +718,85 @@ describe("TeamRuntime", () => {
           }),
         { git: true },
       ),
+  );
+
+  it.live("records a conflicting merge without publishing or losing either worker's diff", () =>
+    withRuntime(
+      ({ root, launches, completeWorker }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const started = yield* runtime.start({
+            threadId,
+            requestId: "conflict",
+            goal: "Edit base",
+          });
+          const ref = { threadId, teamId: started.teamId };
+          const blocked = yield* Queue.unbounded<void>();
+          yield* runtime.subscribe({ threadId }).pipe(
+            Stream.runForEach((frame) =>
+              frame.type === "delta" &&
+              frame.event.type === "changed" &&
+              frame.event.changes.status === "paused_conflict"
+                ? Queue.offer(blocked, undefined)
+                : Effect.void,
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* runtime.mcp.apply({
+            threadId,
+            clientRequestId: "conflicting-plan",
+            operation: "plan",
+            expectedRevision: started.revision,
+            json: JSON.stringify({
+              phases: [
+                {
+                  id: "edit",
+                  title: "Edit",
+                  nodes: ["left", "right"].map((id) => ({
+                    ...workerDag.phases[0]!.nodes[0]!,
+                    id,
+                    title: id,
+                    isolation: "worktree",
+                  })),
+                },
+              ],
+            }),
+          });
+          for (const name of ["left", "right"]) {
+            const { workspaceStrategy, title } = yield* Queue.take(launches);
+            expect(title).toBe(name);
+            if (workspaceStrategy.type !== "existing_worktree") throw new Error("Missing checkout");
+            NodeFS.writeFileSync(
+              NodePath.join(workspaceStrategy.worktreePath, "base.txt"),
+              name + "\n",
+            );
+          }
+          yield* completeWorker;
+          yield* runtime.recover;
+          yield* Queue.take(blocked);
+          const paused = (yield* runtime.get(ref)).activeRun!;
+          expect(paused).toMatchObject({
+            status: "paused_conflict",
+            publishOutcome: "conflict",
+            integration: { conflictedFiles: ["base.txt"], publishOutcome: "conflict" },
+          });
+          const history = yield* runtime.history(ref);
+          expect(history.events.map((entry) => [entry.kind, entry.nodeId])).toEqual([
+            ["run_started", null],
+            ["merge_started", "left"],
+            ["merge_completed", "left"],
+            ["merge_started", "right"],
+            ["merge_conflict", "right"],
+          ]);
+          const diffStats = { filesChanged: 2, additions: 2, deletions: 1 };
+          expect(history.attempts).toMatchObject([
+            { nodeId: "left", status: "succeeded", diffStats },
+            { nodeId: "right", status: "blocked", reason: "merge_conflict", diffStats },
+          ]);
+          expect(git(root, "status", "--porcelain")).toBe("");
+        }),
+      { git: true },
+    ),
   );
 
   it.live("runs, verifies, approves and publishes an isolated worker before archiving", () =>
@@ -922,8 +1017,50 @@ describe("TeamRuntime", () => {
           const state = yield* runtime.get({ threadId });
           expect(state.activeRun).toBeUndefined();
           expect(state.archivedRuns).toContainEqual(
-            expect.objectContaining({ teamId: started.teamId, status: "completed" }),
+            expect.objectContaining({
+              teamId: started.teamId,
+              status: "completed",
+              publishOutcome: "published",
+            }),
           );
+          const ref = { threadId, teamId: started.teamId };
+          expect((yield* runtime.get(ref)).activeRun).toMatchObject({
+            status: "completed",
+            publishOutcome: "published",
+            integration: { publishOutcome: "published" },
+          });
+          const history = yield* TeamRpcHandlers.make(runtime, [])[WS_METHODS.teamHistory](ref);
+          expect(history.attempts).toMatchObject([
+            {
+              nodeId: "worker",
+              childThreadId: launched.threadId,
+              attempt: 1,
+              status: "succeeded",
+              startedAt: waiting?.nodeStates.worker?.startedAt,
+              completedAt: gated.nodeStates.worker?.completedAt,
+              diffStats: { filesChanged: 1, additions: 1, deletions: 0 },
+            },
+            {
+              nodeId: "gate",
+              attempt: 1,
+              status: "succeeded",
+              startedAt: verified.nodeStates.gate?.startedAt,
+              completedAt: verified.nodeStates.gate?.completedAt,
+            },
+          ]);
+          expect(history.events.map((event) => event.kind)).toEqual([
+            "run_started",
+            "merge_started",
+            "merge_completed",
+            "gate_started",
+            "gate_finished",
+            "publish_outcome",
+            "run_terminal",
+          ]);
+          expect(JSON.stringify(history)).not.toContain("verified");
+          expect(
+            yield* runtime.history({ ...ref, threadId: workerId }).pipe(Effect.flip),
+          ).toMatchObject({ code: "not_found" });
           expect(git(root, "rev-parse", "HEAD")).toBe(publishing.integration?.integratedSha);
           expect(git(root, "status", "--porcelain=v1")).toBe("");
           expect(NodeFS.readFileSync(NodePath.join(root, "result.txt"), "utf8")).toBe(
@@ -1151,6 +1288,159 @@ describe("TeamRuntime", () => {
       ),
   );
 
+  it.effect(
+    "archives a failed attempt before retry clears the node and never publishes on cancel",
+    () =>
+      withRuntime(({ root }) =>
+        Effect.gen(function* () {
+          const runtime = yield* TeamRuntime.TeamRuntime;
+          const store = yield* TeamStore.TeamStore;
+          const failed = {
+            ...nodeState("running"),
+            status: "failed" as const,
+            completedAt: "2026-11-01T00:00:15.000Z",
+            resolvedModel: worker(root, null).model,
+            output: {
+              status: "failed" as const,
+              summary: "Dependency unavailable",
+              basedOnReqVersion: 1,
+            },
+          };
+          yield* store.createRun({
+            snapshot: { ...snapshot("paused"), dag: workerDag, nodeStates: { worker: failed } },
+            runtime: context(root),
+            requestId: "seed",
+          });
+          const ref = { threadId, teamId };
+          const retry = {
+            ...ref,
+            requestId: "retry",
+            expectedRevision: 1,
+            command: { type: "retry" as const, target: "node" as const, nodeId: "worker" },
+          };
+          const changed = yield* runtime.command(retry);
+          expect(yield* runtime.command(retry)).toEqual(changed);
+          const history = yield* runtime.history(ref);
+          expect(history.attempts).toMatchObject([
+            {
+              nodeId: "worker",
+              attempt: 1,
+              startedAt: now,
+              completedAt: failed.completedAt,
+              childThreadId: workerId,
+              resolvedModel: failed.resolvedModel,
+              status: "failed",
+              reason: failed.output.summary,
+            },
+          ]);
+          expect(history.events.map((e) => e.kind)).toEqual([
+            "run_started",
+            "node_rework_triggered",
+          ]);
+          const current = (yield* runtime.get(ref)).activeRun!;
+          expect(current.nodeStates.worker?.startedAt).toBeNull();
+          yield* runtime.command({
+            ...ref,
+            requestId: "stop",
+            expectedRevision: current.revision,
+            command: { type: "cancel" },
+          });
+          expect((yield* runtime.get(ref)).activeRun).toMatchObject({
+            status: "cancelled",
+            publishOutcome: "none",
+          });
+          const end = yield* runtime.history(ref);
+          expect(end.attempts).toEqual(history.attempts);
+          expect(end.events.slice(-2)).toMatchObject([
+            { kind: "publish_outcome", summary: "none" },
+            { kind: "run_terminal", summary: "cancelled" },
+          ]);
+        }),
+      ),
+  );
+
+  it.live.each(["partial", "patch_kept", "conflict"] as const)(
+    "records %s when the user preserves integration instead of publishing",
+    (outcome) =>
+      withRuntime(
+        ({ root }) =>
+          Effect.gen(function* () {
+            const runtime = yield* TeamRuntime.TeamRuntime;
+            const store = yield* TeamStore.TeamStore;
+            const baseHeadSha = git(root, "rev-parse", "HEAD");
+            NodeFS.writeFileSync(NodePath.join(root, "base.txt"), "updated\n");
+            git(root, "commit", "-qam", "change");
+            const integratedSha = git(root, "rev-parse", "HEAD");
+            const conflict = outcome === "conflict";
+            const checkout = {
+              canonicalRepoRoot: root,
+              parentCheckoutPath: root,
+              baseHeadSha,
+              branch: "main",
+            };
+            const checkouts = [checkout];
+            let worktreePath = root;
+            if (outcome === "partial") {
+              worktreePath = NodePath.join(NodePath.dirname(root), "integration");
+              NodeFS.mkdirSync(worktreePath);
+              const other = NodePath.join(NodePath.dirname(root), "other");
+              git(root, "clone", "-q", root, other);
+              checkouts.push({ ...checkout, canonicalRepoRoot: other, parentCheckoutPath: other });
+              git(root, "clone", "-q", root, NodePath.join(worktreePath, "0-repo"));
+              git(root, "clone", "-q", other, NodePath.join(worktreePath, "1-other"));
+            }
+            const integration = {
+              worktreePath,
+              ref: "refs/t3/team/test",
+              baseHeadSha,
+              integratedSha,
+              conflictedFiles: conflict ? ["base.txt"] : [],
+              dirtyParentFiles: [],
+              patchArtifactId: null,
+              repositories: checkouts.map((repo, index) => ({
+                root: repo.parentCheckoutPath,
+                baseHeadSha,
+                integratedSha,
+                dirtyParentFiles: [],
+                published: outcome === "partial" && index === 0,
+              })),
+            };
+            yield* store.createRun({
+              snapshot: {
+                ...snapshot(conflict ? "paused_conflict" : "paused_dirty_parent"),
+                integration,
+              },
+              runtime: {
+                ...context(root),
+                checkouts,
+                finishRequested: !conflict,
+                conflict: conflict ? { index: 0, sha: integratedSha, nodeId: "worker" } : null,
+              },
+              requestId: "seed",
+            });
+            const ref = { threadId, teamId };
+            yield* runtime.command({
+              ...ref,
+              requestId: "skip",
+              expectedRevision: 1,
+              command: { type: "skipPublish" },
+            });
+            const result = yield* runtime.get(ref);
+            expect(result.activeRun).toMatchObject({
+              status: "completed",
+              publishOutcome: outcome,
+              integration: { publishOutcome: outcome, patchArtifactId: expect.any(String) },
+            });
+            expect(result.archivedRuns[0]?.publishOutcome).toBe(outcome);
+            expect((yield* runtime.history(ref)).events.slice(-2)).toMatchObject([
+              { kind: "publish_outcome", meta: { publishOutcome: outcome } },
+              { kind: "run_terminal", summary: "completed" },
+            ]);
+          }),
+        { git: true },
+      ),
+  );
+
   it.effect("requests synthesis again after a plain-text update to a settled plan", () =>
     withRuntime(({ root, sent, turns }) =>
       Effect.gen(function* () {
@@ -1281,6 +1571,31 @@ describe("TeamRuntime", () => {
         expect(yield* Queue.size(sent)).toBe(0);
         expect(yield* store.listPendingEffects(started.teamId)).not.toContainEqual(
           expect.objectContaining({ kind: "steer" }),
+        );
+        const ref = { threadId, teamId: started.teamId };
+        const submitted = yield* runtime.history(ref);
+        expect(submitted.events).toMatchObject([
+          { kind: "run_started" },
+          { kind: "user_change_submitted", reqVersion: 1, summary: "Also support mobile?" },
+        ]);
+        yield* TestClock.adjust("2 seconds");
+        const amend = {
+          threadId,
+          clientRequestId: "accept-change",
+          operation: "amend" as const,
+          expectedRevision: update.revision,
+          json: JSON.stringify({ summary: "Add mobile", constraints: { platform: "mobile" } }),
+        };
+        const changed = yield* runtime.mcp.apply(amend);
+        expect(yield* runtime.mcp.apply(amend)).toEqual(changed);
+        const history = yield* runtime.history(ref);
+        expect(history.events).toMatchObject([
+          ...submitted.events,
+          { kind: "spec_amended", reqVersion: 2, summary: "Add mobile", seq: 3 },
+        ]);
+        expect(history.events[2]!.at > submitted.events[1]!.at).toBe(true);
+        expect(history.events[2]!.at).toBe(
+          (yield* runtime.get(ref)).activeRun?.ledger.amendments[0]?.updatedAt,
         );
       }),
     ),

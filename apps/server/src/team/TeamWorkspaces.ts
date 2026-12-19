@@ -7,6 +7,7 @@ import type {
   TeamDagNode,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -23,6 +24,7 @@ import {
   freezeCheckout,
   gitResult,
   snapshotWorker,
+  snapshotRef,
   dirtyFiles,
   type FrozenCheckout,
 } from "./TeamGitSnapshot.ts";
@@ -215,6 +217,38 @@ export const make = Effect.gen(function* () {
       yield* prepareWorktree(checkout, location(ctx, worker.cwd, i), worker.bases[i]!);
     }
   });
+  const diffStats = Effect.fn("TeamWorkspaces.diffStats")(
+    function* (teamId: string, ctx: TeamContext, worker: Worker) {
+      if (
+        !worker.isolated ||
+        worker.resolver ||
+        ctx.checkouts.length !== 1 ||
+        !/^[0-9a-f]{40,64}$/.test(worker.baseHeadSha)
+      )
+        return;
+      // The sealed tree also includes untracked output. Unsuccessful attempts may have no snapshot.
+      const args = ["diff", "--numstat", "--no-ext-diff", "--no-textconv", worker.baseHeadSha];
+      const ref = snapshotRef(teamId, worker.nodeId, worker.attempt);
+      const sealed = yield* gitResult(worker.cwd, [...args, ref, "--"]);
+      const result = sealed.code === 0 ? sealed : yield* gitResult(worker.cwd, [...args, "--"]);
+      if (result.code !== 0) return;
+      let filesChanged = 0;
+      let additions = 0;
+      let deletions = 0;
+      for (const line of result.stdout.split("\n")) {
+        if (!line) continue;
+        const counts = /^(\d+|-)\t(\d+|-)\t/.exec(line);
+        if (!counts) return;
+        filesChanged++;
+        if (counts[1] !== "-") additions += Number(counts[1]);
+        if (counts[2] !== "-") deletions += Number(counts[2]);
+      }
+      return { filesChanged, additions, deletions };
+    },
+    Effect.timeout("3 seconds"),
+    Effect.orElseSucceed(() => undefined),
+  );
+
   const integrate = Effect.fn("TeamWorkspaces.integrate")(function* (
     run: TeamSnapshot,
     ctx: TeamContext,
@@ -240,6 +274,7 @@ export const make = Effect.gen(function* () {
       });
       snapshots.push(snapshot);
     }
+    const mergeStartedAt = DateTime.formatIso(yield* DateTime.now);
     for (const [index, { sha }] of snapshots.entries()) {
       const previous = part(ctx, all, index);
       const next = yield* mergeSnapshot({
@@ -250,9 +285,13 @@ export const make = Effect.gen(function* () {
       });
       all = update(all, index, next);
       if (next.conflictedFiles.length)
-        return { integration: all, conflict: { index, sha, nodeId: worker.nodeId } };
+        return {
+          integration: all,
+          mergeStartedAt,
+          conflict: { index, sha, nodeId: worker.nodeId },
+        };
     }
-    return { integration: all, conflict: null };
+    return { integration: all, mergeStartedAt, conflict: null };
   });
   const resolve = Effect.fn("TeamWorkspaces.resolve")(function* (
     run: TeamSnapshot,
@@ -380,6 +419,7 @@ export const make = Effect.gen(function* () {
     workerPath,
     sharedPath,
     provision,
+    diffStats,
     integrate,
     resolve,
     verify,

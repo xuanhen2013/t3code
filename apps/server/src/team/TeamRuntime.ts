@@ -8,6 +8,8 @@ import {
   type TeamFrame,
   type TeamGetInput,
   type TeamGetResult,
+  type TeamHistoryInput,
+  type TeamHistoryResult,
   type TeamReadArtifactInput,
   type TeamReadArtifactResult,
   type TeamRespondInput,
@@ -66,6 +68,7 @@ export class TeamRuntime extends Context.Service<
     readonly respond: (input: TeamRespondInput) => Reply<TeamRespondResult>;
     readonly command: (input: TeamCommandInput) => Reply<TeamCommandResult>;
     readonly get: (input: TeamGetInput) => Reply<TeamGetResult>;
+    readonly history: (input: TeamHistoryInput) => Reply<TeamHistoryResult>;
     readonly subscribe: (input: TeamSubscribeInput) => Stream.Stream<TeamFrame, TeamRpcError>;
     readonly readArtifact: (
       input: TeamReadArtifactInput,
@@ -185,6 +188,7 @@ const make = Effect.gen(function* () {
       revision: 1,
       seq: 0,
       status: "planning",
+      publishOutcome: "none",
       createdAt,
       completedAt: null,
       afterTurnItemId: input.afterTurnItemId ?? (yield* anchor(threadId)),
@@ -303,7 +307,15 @@ const make = Effect.gen(function* () {
       changes: TeamRunChanges,
       runtime = ctx,
       effects: readonly TeamStore.TeamEffect[] = [],
-    ) => engine.commit(frame, changes, { requestId, runtime, effects });
+      timeline: readonly TeamStore.TimelineEntry[] = [],
+    ) =>
+      engine.commit(frame, changes, {
+        requestId,
+        runtime,
+        effects,
+        timeline,
+        ...(command.type === "cancel" && command.reason ? { reason: command.reason } : {}),
+      });
     const id = keyOf(requestId);
     switch (command.type) {
       case "plan": {
@@ -386,6 +398,15 @@ const make = Effect.gen(function* () {
               "Read the pending requirement changes. Plan or amend if needed. If the plan already covers them, explain why.\n" +
                 command.text,
             ),
+          ],
+          [
+            {
+              kind: "user_change_submitted",
+              at: yield* TeamEngine.timestamp,
+              nodeId: null,
+              reqVersion: run.reqVersion,
+              summary: command.text,
+            },
           ],
         );
       }
@@ -645,6 +666,9 @@ const make = Effect.gen(function* () {
     ),
     command: transact,
     get: Effect.fn("TeamRuntime.get")((input: TeamGetInput) => runIO(store.getThreadState(input))),
+    history: Effect.fn("TeamRuntime.history")(({ teamId, threadId }: TeamHistoryInput) =>
+      runIO(store.getRunHistory(teamId, threadId)),
+    ),
     subscribe,
     readArtifact: Effect.fn("TeamRuntime.readArtifact")(function* (
       input: TeamReadArtifactInput,

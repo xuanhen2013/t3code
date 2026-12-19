@@ -50,6 +50,7 @@ function summarize(run: TeamSnapshot): TeamRunSummary {
     afterTurnItemId,
     anchorRunId,
     goal: ledger.goal,
+    ...(run.publishOutcome ? { publishOutcome: run.publishOutcome } : {}),
   };
 }
 

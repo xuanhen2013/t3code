@@ -52,6 +52,7 @@ export function make(team: TeamRuntime["Service"], scopes: readonly AuthEnvironm
     [WS_METHODS.teamCommand]: team.command,
     [WS_METHODS.teamGet]: (input: TeamGetInput) =>
       terminalRead ? team.get(input) : Effect.map(team.get(input), redactState),
+    [WS_METHODS.teamHistory]: team.history,
     [WS_METHODS.teamSubscribe]: (input: TeamSubscribeInput) =>
       terminalRead ? team.subscribe(input) : Stream.map(team.subscribe(input), redactFrame),
     [WS_METHODS.teamReadArtifact]: (input: TeamReadArtifactInput) =>

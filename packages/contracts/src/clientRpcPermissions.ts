@@ -99,6 +99,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.teamStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.teamRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.teamGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.teamHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.teamCommand]: AuthOrchestrationOperateScope,
   [WS_METHODS.teamSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.teamReadArtifact]: AuthOrchestrationReadScope,
@@ -150,6 +151,7 @@ export function clientRpcRequiredScopes(
 ): readonly AuthEnvironmentScope[] {
   switch (method) {
     case TEAM_WS_METHODS.teamGet:
+    case TEAM_WS_METHODS.teamHistory:
     case TEAM_WS_METHODS.teamSubscribe:
     case TEAM_WS_METHODS.teamReadArtifact:
       return [AuthOrchestrationReadScope];

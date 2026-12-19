@@ -12,7 +12,7 @@ import * as Stream from "effect/Stream";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
-import { subscribe } from "../rpc/client.ts";
+import { readTeamHistory, subscribe } from "../rpc/client.ts";
 import { foldTeamFrame, type TeamProjection } from "../team.ts";
 import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 
@@ -109,6 +109,11 @@ export function createTeamAtoms<R, E>(
       tag: WS_METHODS.teamCommand,
     }),
     get: createEnvironmentRpcCommand(runtime, { label: "team:get", tag: WS_METHODS.teamGet }),
+    history: createEnvironmentRpcCommand(runtime, {
+      label: "team:history",
+      tag: WS_METHODS.teamHistory,
+      execute: readTeamHistory,
+    }),
     readArtifact: createEnvironmentRpcCommand(runtime, {
       label: "team:read-artifact",
       tag: WS_METHODS.teamReadArtifact,

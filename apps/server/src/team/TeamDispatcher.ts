@@ -1,6 +1,9 @@
 import {
   TeamRpcError,
   type TeamRunChanges,
+  type TeamAttemptRecord,
+  type TeamIntegrationState,
+  type TeamPublishOutcome,
   type TeamSnapshot,
   type TeamCommand,
   type TaskLedger,
@@ -32,6 +35,86 @@ export const pending = (version: number, prior?: TeamNodeState): TeamNodeState =
   startedAt: null,
   completedAt: null,
 });
+
+export function publishOutcome(integration: TeamIntegrationState | null): TeamPublishOutcome {
+  if (!integration) return "none";
+  if (integration.conflictedFiles.length) return "conflict";
+  const changes =
+    integration.repositories?.filter(
+      (repo) => repo.integratedSha !== null && repo.integratedSha !== repo.baseHeadSha,
+    ) ?? [];
+  if (changes.some((repo) => repo.published))
+    return changes.every((repo) => repo.published) ? "published" : "partial";
+  return integration.patchArtifactId ? "patch_kept" : "none";
+}
+
+export type Attempt = Omit<TeamAttemptRecord, "attemptSeq">;
+
+export function completedAttempts(
+  run: TeamSnapshot,
+  changes: TeamRunChanges,
+  at: string,
+  reason?: string,
+) {
+  const attempts: Attempt[] = [];
+  for (const [nodeId, next] of Object.entries(changes.nodeStates ?? {})) {
+    const previous = run.nodeStates[nodeId];
+    let state = next;
+    let cause = reason;
+    // Fallback, stale output and automatic gate rework can bypass a visible terminal state.
+    if (
+      !next ||
+      next.status === "pending" ||
+      (next.status === "running" && previous && next.attempt > previous.attempt)
+    ) {
+      if (!previous || previous.status === "pending") continue;
+      state = previous;
+      if (previous.status === "running") {
+        const exit = previous.gate?.exitCode;
+        if (nodeId === "resolver" && !next) {
+          state = { ...previous, status: "succeeded" };
+        } else if (exit !== undefined) {
+          state = { ...previous, status: exit === 0 ? "succeeded" : "failed" };
+          if (previous.stale) cause = "stale";
+        } else if (next?.status === "running") {
+          state = { ...previous, status: "failed" };
+          cause = "model_fallback";
+        } else {
+          state = { ...previous, status: "blocked" };
+          cause = "stale";
+        }
+      }
+    } else if (previous?.status === state?.status && previous?.attempt === next.attempt) {
+      continue;
+    }
+    if (!state || !state.attempt || state.status === "pending" || state.status === "running")
+      continue;
+    if (state.status === "blocked" && changes.status === "paused_conflict")
+      cause = "merge_conflict";
+    if (state.status === "cancelled" && previous?.status === "pending") continue;
+    attempts.push({
+      nodeId,
+      attempt: state.attempt,
+      status: state.status,
+      reqVersion: state.basedOnReqVersion,
+      childThreadId: state.childThreadId,
+      resolvedModel: state.resolvedModel,
+      startedAt: state.startedAt,
+      completedAt: state.completedAt ?? at,
+      reworkCount: state.reworkCount,
+      reason:
+        cause ??
+        (state.status === "succeeded"
+          ? null
+          : state.stale
+            ? "stale"
+            : state.gate?.exitCode !== undefined
+              ? "exit " + state.gate.exitCode
+              : (state.output?.summary ?? state.status)),
+    });
+  }
+  return attempts;
+}
 
 export function planStates(
   dag: TeamDag,

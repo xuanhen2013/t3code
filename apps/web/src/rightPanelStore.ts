@@ -32,6 +32,7 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
+  "team",
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
@@ -113,6 +114,7 @@ export type RightPanelSurface =
    * the thread's own lineage, so the surface only names it.
    */
   | ThreadSurface
+  | TeamSurface
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
   | LinkedThreadSurface
   /** A run opened on the Workflows page, titled as the run is for its tab. */
@@ -123,6 +125,26 @@ export type RightPanelSurface =
       runId: string;
       title: string;
     };
+
+export type TeamStudioTarget = { coordinatorThreadId: ThreadId; teamId: string };
+type TeamSurface = TeamStudioTarget & { id: `team:${string}`; kind: "team" };
+
+function teamSurface({ coordinatorThreadId, teamId }: TeamStudioTarget): TeamSurface {
+  return { id: `team:${teamId}`, kind: "team", coordinatorThreadId, teamId };
+}
+
+export function decodeTeamSurface(surface: object): TeamSurface | null {
+  const { kind, coordinatorThreadId, teamId } = surface as Record<string, unknown>;
+  if (
+    kind !== "team" ||
+    typeof coordinatorThreadId !== "string" ||
+    !coordinatorThreadId.trim() ||
+    typeof teamId !== "string" ||
+    !teamId.trim()
+  )
+    return null;
+  return teamSurface({ coordinatorThreadId: ThreadId.make(coordinatorThreadId), teamId });
+}
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -143,7 +165,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+const RIGHT_PANEL_STORAGE_VERSION = 18;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -213,9 +235,17 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "team"
     >,
   ) => void;
+  openTeamStudio: (ref: ScopedThreadRef, target: TeamStudioTarget) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -350,6 +380,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
+    | "team"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -797,6 +828,13 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                    if (surface.kind === "team") {
+                      const decoded = decodeTeamSurface(surface);
+                      if (!decoded) return [];
+                      if (decoded.id !== surface.id) renamedSurfaceIds.set(surface.id, decoded.id);
+                      savedIdOf.set(decoded, surface.id);
+                      return [decoded];
+                    }
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -1053,17 +1091,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         let opened = false;
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
+          const canActivate =
+            activePanel !== "team" &&
+            (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision;
           if (request.kind === "diff") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (current.proactiveDiffTurnId === request.turnId) return state;
-            const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
             const pullRequestActive =
               activePanel === "pull-request" || activePanel === "pull-requests";
-            opened =
-              (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
-                expectedUserActionRevision &&
-              activePanel !== "diff" &&
-              !pullRequestActive;
+            opened = canActivate && activePanel !== "diff" && !pullRequestActive;
             // Record the offer even when refused, so a revisit does not retry this turn.
             return automaticUpdate(state, threadKey, (thread) => ({
               ...(opened ? upsertSurface(thread, singletonSurface("diff")) : thread),
@@ -1085,9 +1122,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               !activateExisting &&
               current.isOpen &&
               current.surfaces.some((entry) => entry.id === "subagents");
-            opened =
-              (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
-                expectedUserActionRevision && !alreadyInSurfaces;
+            opened = canActivate && !alreadyInSurfaces;
             // Activating would unmount a side thread's composer mid-keystroke, so the tab joins behind it.
             const activate =
               request.activeThreadYields === true ||
@@ -1106,7 +1141,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           if (!activateExisting && current.proactivePullRequestsKey === offerKey) return state;
           // Keep an existing PR tab where the user left it when revisiting a thread.
           opened =
-            (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision &&
+            canActivate &&
             (activateExisting || !current.surfaces.some((entry) => entry.id === request.id));
           const surface: RightPanelSurface =
             request.kind === "pull-requests" ? { id: request.id, kind: request.kind } : request;
@@ -1149,6 +1184,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               existing ?? surface,
             );
           }),
+        ),
+      openTeamStudio: (ref, target) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, teamSurface(target)),
+          ),
         ),
       openThread: (ref, threadId) =>
         set((state) =>

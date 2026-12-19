@@ -30,6 +30,7 @@ import {
   selectThreadRightPanelState,
   type FileTabMode,
   type RightPanelSurface,
+  type TeamStudioTarget,
   useRightPanelStore,
   withPullRequestUrlHost,
 } from "../../rightPanelStore";
@@ -188,6 +189,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
   };
   const addPullRequestsSurfaceStable = useStableCallback(addPullRequestsSurface);
+  const openTeamStudioStable = useStableCallback((target: TeamStudioTarget) => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().openTeamStudio(activeThreadRef, target);
+    requestWorkspaceFocus({ area: "panel" }, view.document);
+  });
   const addSubagentsSurface = () => {
     if (!activeThreadRef || !subagentsSurfaceAvailable) return;
     useRightPanelStore.getState().open(activeThreadRef, "subagents");
@@ -385,6 +391,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    openTeamStudioStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,

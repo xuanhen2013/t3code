@@ -89,7 +89,13 @@ export function useTeamWorker(
       node?.status === "running" ||
       activeTeamRun?.pendingWorkerRequests.some((request) => request.childThreadId === threadId) ===
         true);
-  return { teamWorker, teamManaged, activeTeamRun };
+  // Archived attempts no longer appear in activeRun. The server gives each worker a run-scoped ID.
+  const teamId =
+    teamWorker && threadId
+      ? (/^team\/([^/]+)\/[^/]+\/\d+\/thread$/.exec(threadId)?.[1] ??
+        (node ? activeTeamRun?.teamId : null))
+      : null;
+  return { teamWorker, teamManaged, activeTeamRun, teamId };
 }
 
 export function useOpenTeamWorker(activeThreadRef: ScopedThreadRef | null) {

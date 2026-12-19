@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   type TeamCommand,
   type TeamNodeState,
+  type TeamPublishOutcome,
   type TeamSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import { useEffect, useState } from "react";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useQuietThreadShell } from "../../state/entities";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -33,7 +35,24 @@ export interface TeamControls {
   readonly onCommand: (command: TeamCommand) => void;
 }
 
-const statusLabels = {
+const outcomes = {
+  published: msg("Published"),
+  partial: msg("Partially published"),
+  patch_kept: msg("Patch kept"),
+  conflict: msg("Merge conflict"),
+  none: msg("Nothing published"),
+};
+
+export function PublishOutcome({ outcome }: { outcome: TeamPublishOutcome }) {
+  const m = useMessages();
+  return (
+    <Badge variant={outcome === "conflict" || outcome === "partial" ? "warning" : "secondary"}>
+      {m(outcomes[outcome])}
+    </Badge>
+  );
+}
+
+export const statusLabels = {
   running: msg("Running"),
   blocked: msg("Blocked"),
   succeeded: msg("Succeeded"),
@@ -172,9 +191,11 @@ export function TeamRunDetails({
   run,
   environmentId,
   controls,
+  inStudio,
   onOpenWorker,
 }: Pick<TeamControls, "run" | "environmentId" | "onOpenWorker"> & {
   controls?: TeamControls;
+  inStudio?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -204,6 +225,22 @@ export function TeamRunDetails({
         >
           {gt`Ledger`} · V{run.reqVersion}
         </Button>
+        {!inStudio ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              useRightPanelStore
+                .getState()
+                .openTeamStudio(scopeThreadRef(environmentId, run.parentThreadId), {
+                  coordinatorThreadId: run.parentThreadId,
+                  teamId: run.teamId,
+                })
+            }
+          >
+            {gt`Team Studio`}
+          </Button>
+        ) : null}
       </div>
       <p className="font-medium break-words whitespace-pre-wrap">{ledger.goal}</p>
       {controls && (run.status === "paused_conflict" || run.status === "paused_dirty_parent") ? (

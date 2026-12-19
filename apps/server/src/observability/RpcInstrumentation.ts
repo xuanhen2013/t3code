@@ -15,6 +15,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.teamStart]: "team",
   [WS_METHODS.teamRespond]: "team",
   [WS_METHODS.teamGet]: "team",
+  [WS_METHODS.teamHistory]: "team",
   [WS_METHODS.teamCommand]: "team",
   [WS_METHODS.teamSubscribe]: "team",
   [WS_METHODS.teamReadArtifact]: "team",

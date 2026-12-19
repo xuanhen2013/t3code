@@ -35,6 +35,7 @@ import { ThreadNow } from "../chat/ThreadNow";
 import { teamAttentionNowItem, teamNowItem } from "./TeamNowBar";
 import { TeamProposalCard } from "./TeamProposalCard";
 import type { TeamControls } from "./TeamRunInspectorPanel";
+import TeamStudioPanel from "./studio/TeamStudioPanel";
 import { TeamRunSummaryCard } from "./TeamRunSummaryCard";
 import { nonTeamTasks, resolveTeamAttention, useTeamLifecycle } from "./useTeamLifecycle";
 import {
@@ -656,6 +657,48 @@ describe("team timeline cards", () => {
     );
     await expect.element(screen.getByRole("button", { name: "Start Team" })).toBeDisabled();
     await expect.element(screen.getByRole("button", { name: "No, do it directly" })).toBeDisabled();
+  });
+
+  it("loads an archived Studio by fixed run id even with no active team", async () => {
+    using test = fixture("archived-studio");
+    const run = teamRun({ teamId: "archive", status: "completed", publishOutcome: "patch_kept" });
+    const target = {
+      environmentId: test.environmentId,
+      input: { threadId: parentThreadId, teamId: run.teamId },
+    };
+    using get = vi
+      .spyOn(serverEnvironment.team.get, "run")
+      .mockReturnValue(Effect.succeed({ activeRun: run, proposals: [], archivedRuns: [] }));
+    using history = vi.spyOn(serverEnvironment.team.history, "run").mockReturnValue(
+      Effect.succeed({
+        teamId: run.teamId,
+        parentThreadId,
+        attempts: [],
+        events: [
+          {
+            seq: 1,
+            kind: "user_change_submitted",
+            nodeId: null,
+            reqVersion: 1,
+            at: createdAt,
+            summary: "Include mobile",
+          },
+        ],
+      }),
+    );
+    await using screen = await render(
+      test.wrap(
+        <TeamStudioPanel
+          environmentId={test.environmentId}
+          coordinatorThreadId={parentThreadId}
+          teamId={run.teamId}
+        />,
+      ),
+    );
+    await expect.element(screen.getByText("Patch kept")).toBeVisible();
+    await expect.element(screen.getByText(/Include mobile/)).toBeVisible();
+    expect(get.mock.calls[0]?.[1]).toEqual(target);
+    expect(history.mock.calls[0]?.[1]).toEqual(target);
   });
 
   it("fetches an archive only when opened and reuses it on later expansion", async () => {

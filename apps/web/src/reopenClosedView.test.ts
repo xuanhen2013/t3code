@@ -42,6 +42,30 @@ beforeEach(() => {
 });
 
 describe("reopenClosedView", () => {
+  it("restores the pinned team in a panel that has since opened another tab", async () => {
+    const panels = useRightPanelStore.getState();
+    panels.openTeamStudio(threadRef, {
+      teamId: "archived",
+      coordinatorThreadId: threadRef.threadId,
+    });
+    panels.closeSurface(threadRef, "team:archived");
+    await useClosedViewStore.persist.rehydrate();
+    panels.open(threadRef, "files");
+    const entry = useClosedViewStore.getState().entries[0]!;
+    expect(await reopenClosedView(entry, { openPreview: vi.fn(), workspaceAvailable: false })).toBe(
+      true,
+    );
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
+    ).toMatchObject({
+      activeSurfaceId: "team:archived",
+      surfaces: [
+        { kind: "files" },
+        { kind: "team", teamId: "archived", coordinatorThreadId: threadRef.threadId },
+      ],
+    });
+  });
+
   it.each([{ relativePath: "src/app.ts", line: 18, folderTrail: undefined }])(
     "restores the captured file or folder tab at '$relativePath'",
     async ({ relativePath, line, folderTrail }) => {

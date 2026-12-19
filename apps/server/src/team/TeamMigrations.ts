@@ -11,6 +11,26 @@ export class UnsupportedTeamDatabaseVersion extends Schema.TaggedError<Unsupport
   }
 }
 
+// Early v2 databases already contain runtime_json but predate immutable history.
+const ensureHistory = Effect.fn("TeamMigrations.ensureHistory")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS team_attempt_history (
+    team_id TEXT NOT NULL REFERENCES team_runs(team_id),
+    attempt_seq INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (team_id, attempt_seq),
+    UNIQUE (team_id, node_id, attempt)
+  ) STRICT`;
+  yield* sql`CREATE TABLE IF NOT EXISTS team_timeline_events (
+    team_id TEXT NOT NULL REFERENCES team_runs(team_id),
+    seq INTEGER NOT NULL,
+    event_json TEXT NOT NULL,
+    PRIMARY KEY (team_id, seq)
+  ) STRICT`;
+});
+
 export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA busy_timeout = 5000`;
@@ -20,9 +40,10 @@ export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
     Effect.gen(function* () {
       const [row] = yield* sql<{ user_version: number }>`PRAGMA user_version`;
       const version = row?.user_version ?? -1;
-      if (version === 2) return;
+      if (version === 2) return yield* ensureHistory();
       if (version === 1) {
         yield* sql`ALTER TABLE team_runs ADD COLUMN runtime_json TEXT`;
+        yield* ensureHistory();
         yield* sql`PRAGMA user_version = 2`;
         return;
       }
@@ -103,6 +124,7 @@ export const migrate = Effect.fn("TeamMigrations.migrate")(function* () {
           kind TEXT NOT NULL CHECK (kind IN ('gates', 'patches', 'reports', 'conflicts')),
           PRIMARY KEY(team_id, artifact_id)
         ) STRICT`;
+      yield* ensureHistory();
       yield* sql`PRAGMA user_version = 2`;
     }),
   );

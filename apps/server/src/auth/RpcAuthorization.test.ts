@@ -121,6 +121,46 @@ describe("RPC authorization scopes", () => {
 });
 
 describe("team RPC action grants", () => {
+  it.effect("authorizes team history by read scope before dispatch", () =>
+    Effect.gen(function* () {
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof TEAM_WS_METHODS.teamHistory> =>
+            tag !== TEAM_WS_METHODS.teamHistory,
+        ),
+      );
+      const input = { threadId: ThreadId.make("parent"), teamId: "team" };
+      const history = {
+        teamId: input.teamId,
+        parentThreadId: input.threadId,
+        attempts: [],
+        events: [],
+      };
+      let reads = 0;
+      const handlers = group.toLayer({
+        [TEAM_WS_METHODS.teamHistory]: () =>
+          Effect.sync(() => {
+            reads++;
+            return history;
+          }),
+      });
+      const read = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+          Effect.flatMap((client) => client[TEAM_WS_METHODS.teamHistory](input)),
+        );
+      expect(yield* read([]).pipe(Effect.flip)).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      });
+      expect(reads).toBe(0);
+      expect(yield* read([AuthOrchestrationReadScope])).toEqual(history);
+      expect(reads).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
   const tested = [
     TEAM_WS_METHODS.teamStart,
     TEAM_WS_METHODS.teamRespond,

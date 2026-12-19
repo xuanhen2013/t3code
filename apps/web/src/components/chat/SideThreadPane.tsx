@@ -34,6 +34,7 @@ import {
   hostRightPanel,
   rightPanelHostRef,
   type ThreadSurface,
+  type TeamStudioTarget,
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
@@ -137,6 +138,7 @@ export default function SideThreadPane(props: {
   readonly parentRef: ScopedThreadRef;
   readonly surface: ThreadSurface;
   readonly parentPanel: SideChatParentPanel;
+  readonly onOpenTeamStudio: (target: TeamStudioTarget) => void;
   readonly onClose: () => void;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
@@ -197,7 +199,7 @@ export default function SideThreadPane(props: {
     serverEnvironment.configValueAtom(parentRef.environmentId),
     (config) => config?.teamProtocolVersion !== undefined,
   );
-  const { activeTeamRun, teamWorker, teamManaged } = useTeamWorker(
+  const { activeTeamRun, teamWorker, teamManaged, teamId } = useTeamWorker(
     teamEnabled ? ownerParentRef : null,
     threadId,
     thread?.lineage.teamWorker === true,
@@ -293,7 +295,7 @@ export default function SideThreadPane(props: {
   );
   const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
   const stopTarget = teamWorker
-    ? canOperate && teamManaged && activeTeamRun
+    ? canOperate && teamManaged && activeTeamRun && activeTeamRun.teamId === teamId
       ? {
           kind: "team" as const,
           input: {
@@ -428,11 +430,25 @@ export default function SideThreadPane(props: {
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={
-            <ThreadRelationshipIcon
-              driver={subagentDriver}
-              provider={subagentProvider}
-              status={subagentStatus}
-            />
+            teamId ? (
+              <Button
+                variant="ghost-muted"
+                size="xs"
+                aria-label={gt`Back to Team Studio`}
+                onClick={() =>
+                  props.onOpenTeamStudio({ coordinatorThreadId: ownerParentRef.threadId, teamId })
+                }
+              >
+                <ArrowLeftIcon />
+                {gt`Back to team`}
+              </Button>
+            ) : (
+              <ThreadRelationshipIcon
+                driver={subagentDriver}
+                provider={subagentProvider}
+                status={subagentStatus}
+              />
+            )
           }
           trailing={
             <>
@@ -465,7 +481,7 @@ export default function SideThreadPane(props: {
                       size="icon-xs"
                       aria-label={
                         stopTarget.kind === "team"
-                          ? gt`Stop team run`
+                          ? gt`Stop the entire team run`
                           : stopTarget.kind === "workflow"
                             ? gt`Stop entire workflow`
                             : gt`Stop subagent`
@@ -482,7 +498,7 @@ export default function SideThreadPane(props: {
                   }
                   label={
                     stopTarget.kind === "team" ? (
-                      gt`Stop team run`
+                      gt`Stop the entire team run`
                     ) : stopTarget.kind === "workflow" ? (
                       <T>Stop entire workflow</T>
                     ) : (

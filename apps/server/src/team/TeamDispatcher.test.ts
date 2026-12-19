@@ -311,6 +311,89 @@ describe("team dispatch planning", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("freezes the failed gate and completed dependency before automatic rework", () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* TeamStore.TeamStore;
+        const checks = {
+          ...initial.nodeStates.checks!,
+          status: "running" as const,
+          startedAt: now,
+          attempt: 1,
+          gate: { exitCode: 7, artifactId: "log", outputBytes: 6, tailPreview: "secret" },
+        };
+        const run = {
+          ...initial,
+          nodeStates: { ...initial.nodeStates, client: worker("client", "succeeded"), checks },
+        };
+        yield* store.createRun({ snapshot: run, requestId: "start" });
+        const gate = run.dag.phases[0]!.nodes.find((node) => node.id === "checks");
+        if (gate?.kind !== "gate") throw new Error("Missing gate");
+        const changes = TeamDispatcher.rework(
+          run,
+          { ...gate, onFailure: { rework: ["client"], maxReworks: 1 } },
+          { ...checks, status: "failed", completedAt: now },
+        );
+        yield* store.commit({
+          threadId,
+          teamId,
+          changes,
+          expectedRevision: 1,
+          requestId: "rework",
+        });
+        expect((yield* store.readRunDetail({ teamId, threadId }))?.nodeStates).toMatchObject({
+          client: { status: "pending", reworkCount: 1, startedAt: null },
+          checks: { status: "pending", reworkCount: 1, startedAt: null },
+        });
+        const history = yield* store.getRunHistory(teamId);
+        expect(history.attempts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              nodeId: "client",
+              status: "succeeded",
+              startedAt: now,
+              completedAt: now,
+            }),
+            expect.objectContaining({
+              nodeId: "checks",
+              status: "failed",
+              reason: "exit 7",
+              startedAt: now,
+            }),
+          ]),
+        );
+        expect(history.events.map((event) => event.kind)).toEqual([
+          "run_started",
+          "gate_finished",
+          "node_rework_triggered",
+          "node_rework_triggered",
+        ]);
+        expect(JSON.stringify(history)).not.toContain("secret");
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
+  it("captures the previous child when a fallback replaces a running model in one transition", () => {
+    const next = {
+      ...worker("fallback", "running"),
+      attempt: 2,
+      startedAt: "2026-11-01T00:01:00.000Z",
+    };
+    expect(
+      TeamDispatcher.completedAttempts(initial, { nodeStates: { ui: next } }, next.startedAt),
+    ).toMatchObject([
+      {
+        nodeId: "ui",
+        attempt: 1,
+        status: "failed",
+        childThreadId: initial.nodeStates.ui?.childThreadId,
+        startedAt: now,
+        completedAt: next.startedAt,
+        reason: "model_fallback",
+      },
+    ]);
+  });
+
   it("revalidates unaffected V1 results while rejecting changed, dependent, or unproven work", () => {
     const amendment = TeamDispatcher.amendRun(initial, amendedLedger, scripts);
     const nodeStates = Object.fromEntries(

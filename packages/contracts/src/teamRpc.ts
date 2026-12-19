@@ -9,12 +9,13 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
-import { TeamFrame, TeamProposal, TeamRunStatus, TeamThreadState } from "./team.ts";
+import { TeamFrame, TeamProposal, TeamRunHistory, TeamRunStatus, TeamThreadState } from "./team.ts";
 
 export const TEAM_WS_METHODS = {
   teamStart: "team.start",
   teamRespond: "team.respond",
   teamGet: "team.get",
+  teamHistory: "team.history",
   teamCommand: "team.command",
   teamSubscribe: "team.subscribe",
   teamReadArtifact: "team.readArtifact",
@@ -59,6 +60,11 @@ export const TeamGetInput = Schema.Struct({
 export type TeamGetInput = typeof TeamGetInput.Type;
 export const TeamGetResult = TeamThreadState;
 export type TeamGetResult = typeof TeamGetResult.Type;
+
+export const TeamHistoryInput = Schema.Struct({ threadId: ThreadId, teamId: Id });
+export type TeamHistoryInput = typeof TeamHistoryInput.Type;
+export const TeamHistoryResult = TeamRunHistory;
+export type TeamHistoryResult = typeof TeamHistoryResult.Type;
 
 export const TeamCommand = Schema.Union([
   Schema.Struct({
