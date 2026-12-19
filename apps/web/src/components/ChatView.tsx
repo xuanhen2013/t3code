@@ -472,6 +472,7 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
+import { useBuildBanner, buildProgress } from "./workbench/BuildLaunch";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -3201,7 +3202,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const composerBannerItems = (() => {
+  const otherBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3658,8 +3659,9 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend, openSpec } = useComposerSend({
+  const { onSend, captureDetachedSend, openSpec, startBuild } = useComposerSend({
     workbenchEnabled,
+    workbenchSpec: workbench?.spec,
     workerManaged,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3742,6 +3744,14 @@ export default function ChatView(props: ChatViewProps) {
     linkCheckoutPullRequest,
   });
 
+  const buildBanner = useBuildBanner({
+    target: composerDraftTarget,
+    ref: workbenchEnabled && canOperateThread ? activeThreadRef : null,
+    snapshot: workbench,
+    projectId: activeProject?.id ?? null,
+    startBuild,
+  });
+  const composerBannerItems = buildBanner ? [...otherBannerItems, buildBanner] : otherBannerItems;
   const onWorktreeSetupWorkLocally = () => {
     if (!worktreeSetup || worktreeSetup.phase !== "running" || !draftId) {
       return;
@@ -3943,7 +3953,10 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
-  const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
+  const buildNow =
+    workbench && activeThreadRef ? buildProgress(workbench, openSpec, messages) : null;
+  const hasThreadNow =
+    buildNow !== null || attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -3981,7 +3994,13 @@ export default function ChatView(props: ChatViewProps) {
     ) : (
       <>
         {pendingHandoff}
-        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
+        <ThreadNow
+          key={routeThreadKey}
+          attention={attentionNow}
+          build={buildNow}
+          work={workNow}
+          goal={goalNow}
+        />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages

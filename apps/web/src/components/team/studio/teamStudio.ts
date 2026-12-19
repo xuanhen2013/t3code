@@ -51,6 +51,7 @@ export function useStudioState(environmentId: EnvironmentId, run: BuildRun) {
 }
 
 export type Studio = {
+  build?: import("@t3tools/contracts").BuildState;
   controls: TeamControls;
   ui: ReturnType<typeof useStudioState>;
   nodes: readonly TeamDagNode[];
@@ -74,7 +75,7 @@ export function isNodeIsolated(
   if (node.kind !== "agent") return false;
   if (checkoutCwd) return true;
   const { run } = studio.controls;
-  if (run.integration === null && run.status !== "planning") return false;
+  if (!studio.build && run.integration === null && run.status !== "planning") return false;
   return (
     node.isolation === "worktree" ||
     studio.profiles[node.capability]?.workspace === "isolated" ||

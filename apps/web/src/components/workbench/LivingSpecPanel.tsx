@@ -32,6 +32,8 @@ import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { EvidencePins } from "./EvidencePins";
 import { useWorkbench } from "./useWorkbench";
+import { armBuild, specSlices } from "./BuildLaunch";
+import { BuildStudio } from "./BuildStudio";
 import { showWave } from "./waveNavigation";
 
 type Editor = ReturnType<typeof useWorkbench>;
@@ -314,10 +316,12 @@ function InlineEditor({
 }
 
 function EditableSection({
+  onBuild,
   kind,
   editor,
   blocks,
 }: {
+  onBuild?: () => void;
   kind: "slice" | "goal";
   editor: Editor;
   blocks: readonly SpecBlock[];
@@ -347,7 +351,15 @@ function EditableSection({
         ) : (
           <ZapIcon className="size-3.5 text-muted-foreground" />
         )}
-        <h3 className="me-auto font-medium">{heading}</h3>
+        <h3 className="me-auto min-w-0 truncate font-medium">{heading}</h3>
+        {editor.canStart && onBuild && entries.length > 0 && (
+          <Button size="xs" onClick={onBuild}>
+            <ZapIcon />
+            {entries.length === 1
+              ? gt`Build`
+              : gt`Build ${{ count: entries.length }} slices in parallel`}
+          </Button>
+        )}
         {editor.canEdit && (
           <Button
             size="xs"
@@ -437,6 +449,8 @@ export function LivingSpecPanel({
     const result = await editor.change({ patch: { kind: "export_markdown" } });
     if (result.ok && result.value.markdown) copyToClipboard(result.value.markdown);
   };
+  const slices = specSlices(blocks);
+  const builds = snapshot?.waves.filter((w) => w.build) ?? [];
   const councils = snapshot?.waves.filter((w) => w.kind === "council") ?? [];
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-sm">
@@ -498,67 +512,76 @@ export function LivingSpecPanel({
           {copyError ?? editor.error}
         </p>
       )}
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        <EditableSection editor={editor} blocks={blocks} kind="goal" />
-        <section className="space-y-2">
-          <h3 className="flex items-center gap-1.5 font-medium">
-            <ScaleIcon className="size-3.5 text-muted-foreground" />
-            {gt`Locked decisions`}
-          </h3>
-          {blocks
-            .filter((b) => b.kind === "decision")
-            .map((block) => {
-              const model = sourceModel(snapshot, block);
-              return (
-                <div key={block.blockId} className="border-s-2 border-success/60 ps-2 text-xs">
-                  <div className="flex items-start gap-1">
-                    <details className="group min-w-0 flex-1 py-1">
-                      <summary className="cursor-pointer truncate group-open:whitespace-normal">
-                        {block.content.conclusion}
-                      </summary>
-                      <p className="mt-1 whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-                        {block.content.rationale}
-                      </p>
-                    </details>
-                    {model && (
-                      <SharedTooltipTrigger
-                        label={model}
-                        render={
-                          <span className="max-w-24 truncate rounded bg-muted px-1.5 py-1 text-2xs" />
-                        }
-                      >
-                        {model}
-                      </SharedTooltipTrigger>
-                    )}
-                    <BlockActions editor={editor} block={block} />
+      <BuildStudio thread={thread} editor={editor} waves={builds}>
+        <div className="min-h-0 space-y-5 px-3 py-4">
+          <EditableSection editor={editor} blocks={blocks} kind="goal" />
+          <section className="space-y-2">
+            <h3 className="flex items-center gap-1.5 font-medium">
+              <ScaleIcon className="size-3.5 text-muted-foreground" />
+              {gt`Locked decisions`}
+            </h3>
+            {blocks
+              .filter((b) => b.kind === "decision")
+              .map((block) => {
+                const model = sourceModel(snapshot, block);
+                return (
+                  <div key={block.blockId} className="border-s-2 border-success/60 ps-2 text-xs">
+                    <div className="flex items-start gap-1">
+                      <details className="group min-w-0 flex-1 py-1">
+                        <summary className="cursor-pointer truncate group-open:whitespace-normal">
+                          {block.content.conclusion}
+                        </summary>
+                        <p className="mt-1 whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+                          {block.content.rationale}
+                        </p>
+                      </details>
+                      {model && (
+                        <SharedTooltipTrigger
+                          label={model}
+                          render={
+                            <span className="max-w-24 truncate rounded bg-muted px-1.5 py-1 text-2xs" />
+                          }
+                        >
+                          {model}
+                        </SharedTooltipTrigger>
+                      )}
+                      <BlockActions editor={editor} block={block} />
+                    </div>
+                    {snapshot?.proposals
+                      .filter((p) => p.blockId === block.blockId && p.status === "pending")
+                      .map((p) => (
+                        <Proposal key={p.proposalId} proposal={p} editor={editor} />
+                      ))}
                   </div>
-                  {snapshot?.proposals
-                    .filter((p) => p.blockId === block.blockId && p.status === "pending")
-                    .map((p) => (
-                      <Proposal key={p.proposalId} proposal={p} editor={editor} />
-                    ))}
-                </div>
-              );
-            })}
-          {councils.map((wave) => (
-            <button
-              key={wave.id}
-              type="button"
-              onClick={() => showWave(thread, wave.id, view)}
-              className="flex w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <LandmarkIcon className="size-3 shrink-0" />
-              <span className="truncate">{wave.intent}</span>
-              <ArrowUpRightIcon className="ms-auto size-3 shrink-0" />
-            </button>
-          ))}
-        </section>
-        <EvidencePins
-          thread={thread}
-          items={blocks.filter((b) => b.kind === "evidence").map((b) => b.content)}
-        />
-        <EditableSection editor={editor} blocks={blocks} kind="slice" />
-      </div>
+                );
+              })}
+            {councils.map((wave) => (
+              <button
+                key={wave.id}
+                type="button"
+                onClick={() => showWave(thread, wave.id, view)}
+                className="flex w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <LandmarkIcon className="size-3 shrink-0" />
+                <span className="truncate">{wave.intent}</span>
+                <ArrowUpRightIcon className="ms-auto size-3 shrink-0" />
+              </button>
+            ))}
+          </section>
+          <EvidencePins
+            thread={thread}
+            items={blocks.filter((b) => b.kind === "evidence").map((b) => b.content)}
+          />
+          <EditableSection
+            editor={editor}
+            blocks={blocks}
+            kind="slice"
+            onBuild={() =>
+              armBuild(thread, { fromSpec: true, slices, intent: displayTitle, execute: null })
+            }
+          />
+        </div>
+      </BuildStudio>
     </div>
   );
 }

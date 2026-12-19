@@ -64,7 +64,7 @@ export const prepareIntegration = Effect.fn("TeamMergeService.prepareIntegration
   },
 );
 
-export const writePatch = Effect.fn("TeamMergeService.writePatch")(function* (
+const writePatch = Effect.fn("TeamMergeService.writePatch")(function* (
   artifacts: TeamArtifacts["Service"],
   teamId: string,
   integration: TeamIntegrationState,

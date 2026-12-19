@@ -54,7 +54,7 @@ const sameFile = (a: FileSystem.File.Info, b: FileSystem.File.Info) =>
 const artifactError = (cause: unknown) =>
   isArtifactError(cause) ? cause : new TeamArtifactError({ reason: "io", cause });
 
-const make = Effect.gen(function* () {
+export const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

@@ -2654,7 +2654,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (
-        (item.command === "council" || item.command === "probe" || item.command === "spec") &&
+        (item.command === "council" ||
+          item.command === "probe" ||
+          item.command === "build" ||
+          item.command === "spec") &&
         props.workbenchAvailable
       ) {
         if (
@@ -5290,17 +5293,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
             {/* A persisted choice must remain removable if the server loses support. */}
-            {waveDraft && !isEditingQueuedMessage && (
-              <Suspense fallback={null}>
-                <WaveChip
-                  environmentId={environmentId}
-                  projectId={activeProjectId}
-                  wave={waveDraft}
-                  disabled={!props.workbenchAvailable}
-                  onChange={(next) => setWaveDraft(composerDraftTarget, next)}
-                />
-              </Suspense>
-            )}
+            {waveDraft &&
+              (!waveDraft.launch || !props.workbenchAvailable) &&
+              !isEditingQueuedMessage && (
+                <Suspense fallback={null}>
+                  <WaveChip
+                    environmentId={environmentId}
+                    projectId={activeProjectId}
+                    wave={waveDraft}
+                    disabled={!props.workbenchAvailable}
+                    onChange={(next) => setWaveDraft(composerDraftTarget, next)}
+                  />
+                </Suspense>
+              )}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />

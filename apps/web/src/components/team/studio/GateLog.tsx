@@ -13,21 +13,23 @@ export function GateLog({
   environmentId,
   threadId,
   gate,
+  complete = false,
 }: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
   gate: NonNullable<TeamNodeState["gate"]>;
+  complete?: boolean;
 }) {
   const gt = useGT();
   const read = useStableCallback(
     useAtomCommand(serverEnvironment.workbench.readArtifact, { reportFailure: false }),
   );
-  const [log, setLog] = useState({ text: "", nextByteOffset: 0 });
+  const [log, setLog] = useState({ text: "", nextByteOffset: 0, eof: false });
   const [failed, setFailed] = useState(false);
   const { visible, observe } = useTeamVisibility();
   const { artifactId } = gate;
   const { nextByteOffset } = log;
-  const needsPage = !failed && nextByteOffset < gate.outputBytes;
+  const needsPage = !failed && (complete ? !log.eof : nextByteOffset < gate.outputBytes);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume the server's byte cursor only while the gate log is visible
   useEffect(() => {
     if (!visible || !needsPage) return;
@@ -46,7 +48,10 @@ export function GateLog({
       { signal: controller.signal },
     ).then((result) => {
       if (controller.signal.aborted) return;
-      if (result._tag === "Failure" || result.value.nextByteOffset <= nextByteOffset) {
+      if (
+        result._tag === "Failure" ||
+        (!result.value.eof && result.value.nextByteOffset <= nextByteOffset)
+      ) {
         setFailed(true);
       } else {
         setLog((previous) =>
@@ -54,6 +59,7 @@ export function GateLog({
             ? {
                 text: previous.text + result.value.text,
                 nextByteOffset: result.value.nextByteOffset,
+                eof: result.value.eof,
               }
             : previous,
         );
@@ -68,7 +74,7 @@ export function GateLog({
     >
       <CommandOutputPanel
         output={normalizeTerminalOutput(log.text, Math.max(log.text.length, 1))}
-        running={gate.exitCode === undefined || needsPage}
+        running={(!complete && gate.exitCode === undefined) || needsPage}
       />
       {failed ? (
         <InlineButton onClick={() => setFailed(false)}>{gt`Retry loading output`}</InlineButton>

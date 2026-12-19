@@ -128,7 +128,16 @@ export const WorkbenchControlInput = Schema.Struct({
   ...Request,
   waveId: Id,
   expectedRevision: PositiveInt,
-  command: Schema.Literals(["pause", "resume", "cancel", "retry", "next_round"]),
+  command: Schema.Literals([
+    "pause",
+    "resume",
+    "cancel",
+    "retry",
+    "next_round",
+    "resolve_conflict",
+    "check_resolution",
+    "cleanup",
+  ]),
   slotId: Schema.optionalKey(Id),
 });
 export type WorkbenchControlInput = typeof WorkbenchControlInput.Type;
@@ -156,6 +165,7 @@ export const WorkbenchArtifactKind = Schema.Literals([
   "audit",
   "gate_log",
   "diff",
+  "candidate_diff",
 ]);
 export type WorkbenchArtifactKind = typeof WorkbenchArtifactKind.Type;
 export const WorkbenchReadArtifactInput = Schema.Struct({

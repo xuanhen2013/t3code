@@ -287,7 +287,45 @@ interface DiffPanelProps {
   visible: boolean;
 }
 
-export default function DiffPanel({
+type FrozenPatch = { mode: "embedded"; patch: string; baseSha: string; sealedSha: string };
+export default function DiffPanel(props: DiffPanelProps | FrozenPatch) {
+  if ("patch" in props)
+    return (
+      <DiffPanelShell
+        mode="embedded"
+        header={
+          <code dir="ltr" className="text-xs">
+            {props.baseSha.slice(0, 10)} → {props.sealedSha.slice(0, 10)}
+          </code>
+        }
+      >
+        <pre
+          className="min-h-0 flex-1 overflow-auto overscroll-contain p-2 font-mono text-xs select-text"
+          dir="ltr"
+        >
+          {props.patch.split("\n").map((line, index) => (
+            <span
+              // oxlint-disable-next-line react/no-array-index-key -- a frozen patch never changes line order
+              key={index}
+              className={
+                line.startsWith("+")
+                  ? "block w-fit min-w-full bg-success/10 text-success-foreground"
+                  : line.startsWith("-")
+                    ? "block w-fit min-w-full bg-destructive/10 text-destructive-foreground"
+                    : line.startsWith("@@")
+                      ? "block bg-info/10 text-info-foreground"
+                      : "block"
+              }
+            >
+              {line || " "}
+            </span>
+          ))}
+        </pre>
+      </DiffPanelShell>
+    );
+  return <WorkspaceDiffPanel {...props} />;
+}
+function WorkspaceDiffPanel({
   mode = "inline",
   threadRef,
   composerDraftTarget,

@@ -155,6 +155,7 @@ type PreparationInput = Pick<
   | "initialMessage"
   | "linkOrigin"
   | "projectCheckStartedAt"
+  | "workbenchCoordinatorId"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -1199,7 +1200,9 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
-        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+        input.workbenchCoordinatorId !== undefined ||
+        worktreePath === null ||
+        (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1992,6 +1995,9 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
+        ...(thread.lineage.workbenchWorker && thread.lineage.parentThreadId
+          ? { workbenchCoordinatorId: thread.lineage.parentThreadId }
+          : {}),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}

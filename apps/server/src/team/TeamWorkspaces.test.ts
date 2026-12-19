@@ -46,14 +46,30 @@ const fixture = Effect.gen(function* () {
   git(repo, "commit", "-qm", "base");
   const state: {
     failure: string | null;
+    busy: boolean;
     extras: Array<{ path: string; isGitRepository: boolean }>;
   } = {
     failure: null,
+    busy: false,
     extras: [],
   };
   const threads = {
     getThreadRecords: () => Effect.succeed({ thread: { projectId, worktreePath: null }, runs: [] }),
-    getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] }),
+    getShellSnapshot: () =>
+      Effect.succeed({
+        threads: state.busy
+          ? [
+              {
+                id: threadId,
+                title: "Busy",
+                projectId,
+                worktreePath: repo,
+                activityRunStatus: "running",
+              },
+            ]
+          : [],
+        archivedThreads: [],
+      }),
   } as unknown as ThreadManagement.ThreadManagementService["Service"];
   const tracker = {
     awaitWorkspaceRelease: () => Effect.void,
@@ -247,5 +263,271 @@ it.live("rejects a traversal team ID before creating a directory outside the own
     yield* f.workspaces.prepare("../../escaped-team", context).pipe(Effect.flip);
     expect(NodeFS.existsSync(outside)).toBe(false);
     expect(git(f.repo, "status", "--porcelain=v1")).toBe("");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("keeps sealed work and parent edits when publication is busy, dirty or out of date", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const waveId = "wave-publish";
+    const attemptId = "attempt-slice";
+    const worker = yield* candidates.prepareTree(checkout, waveId, attemptId, checkout.baseHeadSha);
+    NodeFS.writeFileSync(NodePath.join(worker, "result.txt"), "sealed result\n");
+    const sealed = yield* candidates.seal(checkout, waveId, attemptId, checkout.baseHeadSha, []);
+    const candidate = sealed.candidate;
+    const ref = candidate.repositories[0]!;
+    expect(git(f.repo, "show", `${ref.sealedSha}:result.txt`)).toBe("sealed result");
+
+    let intents = 0;
+    const outcomes: string[] = [];
+    const publish = () =>
+      candidates.publish(
+        checkout,
+        candidate,
+        Effect.sync(() => {
+          intents++;
+          return true;
+        }),
+        (status) => Effect.sync(() => void outcomes.push(status)),
+        false,
+      );
+    f.state.busy = true;
+    yield* publish();
+    expect(outcomes.at(-1)).toBe("parent_busy");
+    expect(intents).toBe(0);
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+    f.state.busy = false;
+
+    NodeFS.writeFileSync(NodePath.join(f.repo, "tracked.txt"), "staged parent edit\n");
+    git(f.repo, "add", "tracked.txt");
+    NodeFS.writeFileSync(NodePath.join(f.repo, "tracked.txt"), "unstaged parent edit\n");
+    NodeFS.writeFileSync(NodePath.join(f.repo, "untracked.txt"), "keep me\n");
+    const index = git(f.repo, "write-tree");
+    const status = git(f.repo, "status", "--porcelain=v1", "--untracked-files=all");
+    yield* publish();
+    expect(outcomes.at(-1)).toBe("patch_kept");
+    expect(intents).toBe(0);
+    expect(git(f.repo, "write-tree")).toBe(index);
+    expect(git(f.repo, "status", "--porcelain=v1", "--untracked-files=all")).toBe(status);
+    expect(NodeFS.readFileSync(NodePath.join(f.repo, "untracked.txt"), "utf8")).toBe("keep me\n");
+    expect(NodeFS.existsSync(NodePath.join(f.repo, "result.txt"))).toBe(false);
+
+    git(f.repo, "restore", "--staged", "--worktree", "tracked.txt");
+    NodeFS.rmSync(NodePath.join(f.repo, "untracked.txt"));
+    NodeFS.writeFileSync(NodePath.join(f.repo, "parent.txt"), "advanced parent\n");
+    git(f.repo, "add", "parent.txt");
+    git(f.repo, "commit", "-qm", "advance parent");
+    const advanced = git(f.repo, "rev-parse", "HEAD");
+    yield* publish();
+    expect(outcomes.at(-1)).toBe("parent_changed");
+    expect(intents).toBe(0);
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(advanced);
+    expect(git(f.repo, "status", "--porcelain=v1")).toBe("");
+    expect(NodeFS.existsSync(NodePath.join(f.repo, "result.txt"))).toBe(false);
+
+    const unknown = NodePath.join(worker, "unknown.txt");
+    NodeFS.writeFileSync(unknown, "written after sealing\n");
+    expect(yield* candidates.dispose(checkout, waveId, worker, sealed.stamp)).toBe(false);
+    expect(NodeFS.readFileSync(unknown, "utf8")).toBe("written after sealing\n");
+    expect(git(f.repo, "rev-parse", ref.ref)).toBe(ref.sealedSha);
+    NodeFS.rmSync(unknown);
+    expect(yield* candidates.dispose(checkout, waveId, worker, sealed.stamp)).toBe(true);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("rejects symlinks in the candidate worktree root", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const outside = NodePath.join(f.baseDir, "outside-candidates");
+    NodeFS.mkdirSync(outside);
+    NodeFS.writeFileSync(NodePath.join(outside, "keep.txt"), "untouched");
+    NodeFS.mkdirSync(NodePath.join(f.stateDir, "workbench"), { recursive: true });
+    NodeFS.symlinkSync(outside, NodePath.join(f.stateDir, "workbench", "worktrees"), "dir");
+    const error = yield* candidates
+      .prepareTree(checkout, "wave-symlink", "attempt", checkout.baseHeadSha)
+      .pipe(Effect.flip);
+    expect(error).toMatchObject({ code: "invalid_request" });
+    expect(NodeFS.readdirSync(outside)).toEqual(["keep.txt"]);
+    expect(NodeFS.readFileSync(NodePath.join(outside, "keep.txt"), "utf8")).toBe("untouched");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("reconciles an interrupted publication without replaying an ambiguous intent", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const waveId = "wave-recover";
+    const worker = yield* candidates.prepareTree(checkout, waveId, "slice", checkout.baseHeadSha);
+    NodeFS.writeFileSync(NodePath.join(worker, "result.txt"), "sealed\n");
+    const { candidate } = yield* candidates.seal(
+      checkout,
+      waveId,
+      "slice",
+      checkout.baseHeadSha,
+      [],
+    );
+    const sha = candidate.repositories[0]!.sealedSha;
+    let intents = 0;
+    const outcomes: string[] = [];
+    const recover = () =>
+      candidates.publish(
+        checkout,
+        candidate,
+        Effect.sync(() => {
+          intents++;
+          return true;
+        }),
+        (status) => Effect.sync(() => void outcomes.push(status)),
+        true,
+      );
+
+    yield* recover();
+    expect(outcomes.at(-1)).toBe("patch_kept");
+    expect(intents).toBe(0);
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+    expect(NodeFS.existsSync(NodePath.join(f.repo, "result.txt"))).toBe(false);
+
+    git(f.repo, "merge", "-q", "--ff-only", sha);
+    yield* recover();
+    expect(outcomes.at(-1)).toBe("published");
+    expect(intents).toBe(0);
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(sha);
+    expect(NodeFS.readFileSync(NodePath.join(f.repo, "result.txt"), "utf8")).toBe("sealed\n");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("composes sealed candidates, retains a conflict, and validates the human resolution", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const waveId = "wave-conflict";
+    const first = yield* candidates.prepareTree(checkout, waveId, "first", checkout.baseHeadSha);
+    const second = yield* candidates.prepareTree(checkout, waveId, "second", checkout.baseHeadSha);
+    NodeFS.writeFileSync(NodePath.join(first, "tracked.txt"), "first version\n");
+    NodeFS.writeFileSync(NodePath.join(second, "tracked.txt"), "second version\n");
+    const candidateA = yield* candidates.seal(checkout, waveId, "first", checkout.baseHeadSha, []);
+    const candidateB = yield* candidates.seal(checkout, waveId, "second", checkout.baseHeadSha, []);
+    const ordered = [candidateA.candidate, candidateB.candidate];
+    const one = yield* candidates.compose(checkout, waveId, "composition", ordered);
+    if (one.kind !== "progress") throw new Error("Expected the first candidate to compose");
+    const conflict = yield* candidates.compose(checkout, waveId, "composition", ordered, {
+      integration: one.integration,
+      index: one.index,
+    });
+    if (conflict.kind !== "conflict") throw new Error("Expected a retained conflict");
+    expect(conflict.integration.conflictedFiles).toContain("tracked.txt");
+    expect(git(conflict.integration.worktreePath, "diff", "--name-only", "--diff-filter=U")).toBe(
+      "tracked.txt",
+    );
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+    expect(NodeFS.readFileSync(NodePath.join(f.repo, "tracked.txt"), "utf8")).toBe("base\n");
+    const cursor = { integration: conflict.integration, index: conflict.index };
+    expect(
+      yield* candidates.compose(checkout, waveId, "composition", ordered, cursor).pipe(Effect.flip),
+    ).toMatchObject({ operation: "unresolved conflicts" });
+
+    NodeFS.writeFileSync(
+      NodePath.join(conflict.integration.worktreePath, "tracked.txt"),
+      "resolved\n",
+    );
+    git(conflict.integration.worktreePath, "add", "tracked.txt");
+    const resolved = yield* candidates.compose(checkout, waveId, "composition", ordered, cursor);
+    if (resolved.kind !== "sealed") throw new Error("Expected a sealed resolution");
+    const sha = resolved.candidate.repositories[0]!.sealedSha;
+    expect(git(f.repo, "show", `${sha}:tracked.txt`)).toBe("resolved");
+    expect(git(conflict.integration.worktreePath, "show", "-s", "--format=%P", sha)).toBe(
+      `${one.integration.integratedSha} ${candidateB.candidate.repositories[0]!.sealedSha}`,
+    );
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("does not seal an isolated candidate that writes outside its allowed paths", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const worker = yield* candidates.prepareTree(
+      checkout,
+      "wave-paths",
+      "restricted",
+      checkout.baseHeadSha,
+    );
+    NodeFS.mkdirSync(NodePath.join(worker, "src"));
+    NodeFS.writeFileSync(NodePath.join(worker, "src", "allowed.txt"), "allowed\n");
+    NodeFS.writeFileSync(NodePath.join(worker, "outside.txt"), "out of scope\n");
+    const rejected = yield* candidates
+      .seal(checkout, "wave-paths", "restricted", checkout.baseHeadSha, ["src/**"])
+      .pipe(Effect.flip);
+    expect(rejected).toMatchObject({ operation: "allowedPaths" });
+    expect(NodeFS.readFileSync(NodePath.join(worker, "outside.txt"), "utf8")).toBe(
+      "out of scope\n",
+    );
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+    expect(git(f.repo, "status", "--porcelain=v1")).toBe("");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("includes a force-added ignored file in the sealed candidate", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    NodeFS.writeFileSync(NodePath.join(f.repo, ".gitignore"), "ignored/\n");
+    git(f.repo, "add", ".gitignore");
+    git(f.repo, "commit", "-qm", "ignore generated files");
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const worker = yield* candidates.prepareTree(
+      checkout,
+      "wave-force-added",
+      "slice",
+      checkout.baseHeadSha,
+    );
+    NodeFS.mkdirSync(NodePath.join(worker, "ignored"));
+    NodeFS.writeFileSync(NodePath.join(worker, "ignored", "staged.txt"), "deliberately added\n");
+    NodeFS.writeFileSync(NodePath.join(worker, "ignored", "untracked.txt"), "private output\n");
+    git(worker, "add", "-f", "ignored/staged.txt");
+    const { candidate } = yield* candidates.seal(
+      checkout,
+      "wave-force-added",
+      "slice",
+      checkout.baseHeadSha,
+      [],
+    );
+    const sha = candidate.repositories[0]!.sealedSha;
+    expect(git(f.repo, "show", `${sha}:ignored/staged.txt`)).toBe("deliberately added");
+    expect(
+      NodeChildProcess.spawnSync("git", ["cat-file", "-e", `${sha}:ignored/untracked.txt`], {
+        cwd: f.repo,
+        stdio: "ignore",
+      }).status,
+    ).not.toBe(0);
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("retains an untracked ignored file when disposing a sealed worktree", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    NodeFS.writeFileSync(NodePath.join(f.repo, ".gitignore"), "ignored/\n");
+    git(f.repo, "add", ".gitignore");
+    git(f.repo, "commit", "-qm", "ignore generated files");
+    const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.provide(f.services));
+    const checkout = yield* candidates.freeze(f.repo);
+    const waveId = "wave-ignored-cleanup";
+    const worker = yield* candidates.prepareTree(checkout, waveId, "slice", checkout.baseHeadSha);
+    NodeFS.writeFileSync(NodePath.join(worker, "tracked.txt"), "candidate\n");
+    NodeFS.mkdirSync(NodePath.join(worker, "ignored"));
+    const unknown = NodePath.join(worker, "ignored", "untracked.txt");
+    NodeFS.writeFileSync(unknown, "private output\n");
+    const sealed = yield* candidates.seal(checkout, waveId, "slice", checkout.baseHeadSha, []);
+    expect(yield* candidates.dispose(checkout, waveId, worker, sealed.stamp)).toBe(false);
+    expect(NodeFS.readFileSync(unknown, "utf8")).toBe("private output\n");
+    expect(git(f.repo, "rev-parse", "HEAD")).toBe(checkout.baseHeadSha);
   }).pipe(Effect.provide(layerTest)),
 );

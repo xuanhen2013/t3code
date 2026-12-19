@@ -131,19 +131,29 @@ describe("TeamGateRunner", () => {
         executable: process.execPath,
         args: [
           "-e",
-          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran"); process.stderr.write("failed\\n"); process.exitCode = 7;`,
+          `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n"); process.stderr.write("failed\\n"); process.exitCode = 7;`,
         ],
         cwd: "integration" as const,
       };
       const nodeId = "failure";
-      const digest = TeamGateRunner.gateDigest({ teamId, nodeId, command, cwd });
+      const sourceSha = "a".repeat(40);
+      const digest = TeamGateRunner.gateDigest({ teamId, nodeId, command, cwd, sourceSha });
+      const changedSourceDigest = TeamGateRunner.gateDigest({
+        teamId,
+        nodeId,
+        command,
+        cwd,
+        sourceSha: "b".repeat(40),
+      });
       const otherDigest = TeamGateRunner.gateDigest({
         teamId,
         nodeId,
         command,
         cwd: NodePath.join(baseDir, "other"),
+        sourceSha,
       });
       assert.notEqual(digest, otherDigest);
+      assert.notEqual(digest, changedSourceDigest);
       const run = (grants: ReadonlyArray<{ kind: "gate_command"; digest: string }>) =>
         TeamGateRunner.runGate({
           teamId,
@@ -151,6 +161,7 @@ describe("TeamGateRunner", () => {
           attempt: 1,
           command,
           cwd,
+          sourceSha,
           grants,
           artifacts,
           onProgress: () => Effect.void,
@@ -158,14 +169,21 @@ describe("TeamGateRunner", () => {
 
       yield* run([]).pipe(Effect.flip);
       yield* run([{ kind: "gate_command", digest: otherDigest }]).pipe(Effect.flip);
+      yield* run([{ kind: "gate_command", digest: changedSourceDigest }]).pipe(Effect.flip);
       assert.isFalse(NodeFS.existsSync(marker));
       const gate = yield* run([{ kind: "gate_command", digest }]);
-      assert.equal(NodeFS.readFileSync(marker, "utf8"), "ran");
+      assert.equal(NodeFS.readFileSync(marker, "utf8"), "ran\n");
       assert.equal(gate.exitCode, 7);
       assert.include(gate.tailPreview, "failed\n");
       const artifact = yield* artifacts.read({ teamId, artifactId: gate.artifactId });
       assert.equal(artifact.text, "failed\n");
       assert.equal(gate.outputBytes, Buffer.byteLength(artifact.text));
+      yield* run([{ kind: "gate_command", digest }]).pipe(Effect.flip);
+      assert.equal(NodeFS.readFileSync(marker, "utf8"), "ran\n");
+      assert.equal(
+        (yield* artifacts.read({ teamId, artifactId: gate.artifactId })).text,
+        "failed\n",
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 

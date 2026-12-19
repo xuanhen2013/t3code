@@ -1,4 +1,14 @@
-import { AuthTerminalReadScope, type TeamDagNode } from "@t3tools/contracts";
+import { Button } from "../../ui/button";
+import type { useWorkbench } from "../../workbench/useWorkbench";
+import {
+  AuthTerminalOperateScope,
+  AuthSourceControlWriteScope,
+  type ScopedThreadRef,
+  type WaveSummary,
+  type WorkbenchControlInput,
+  AuthTerminalReadScope,
+  type TeamDagNode,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { MergeIcon, PackageCheckIcon, ShieldCheckIcon } from "lucide-react";
 import { useEnvironmentScope } from "../../../state/session";
@@ -131,5 +141,188 @@ export function TeamConvergenceSpine({ studio }: { studio: Studio }) {
         </div>
       )}
     </div>
+  );
+}
+
+export function BuildConvergence({
+  thread,
+  editor,
+  wave,
+  onInspect,
+}: {
+  thread: ScopedThreadRef;
+  editor: ReturnType<typeof useWorkbench>;
+  wave: WaveSummary;
+  onInspect: (tab: "diff" | "audit" | "gate") => void;
+}) {
+  const gt = useGT();
+  const canRun = useEnvironmentScope(thread.environmentId, AuthTerminalOperateScope);
+  const canMerge = useEnvironmentScope(thread.environmentId, AuthSourceControlWriteScope);
+  const build = wave.build!;
+  const { gate, audit, conflict } = build;
+  const candidate = build.candidates.find((c) => c.id === build.candidateId);
+  const repo = candidate?.repositories[0];
+  const action = editor.snapshot?.actions.find((a) => a.waveId === wave.id);
+  const resolve = (decision: "accept" | "reject") =>
+    action && void editor.change({ resolve: { ...action, decision } });
+  const control = (command: WorkbenchControlInput["command"]) =>
+    void editor.change({ control: { waveId: wave.id, expectedRevision: wave.revision, command } });
+  const disabled = editor.pending || !editor.canControl;
+  const cannotApprove =
+    editor.pending ||
+    (action?.kind === "execute_gate" && !canRun) ||
+    (action?.kind === "publish_checkout" && !canMerge);
+  const retryMerge =
+    wave.publishOutcome === "patch_kept" || wave.waitReasons.includes("parent_busy");
+  return (
+    <section className="space-y-2 rounded-xl border bg-muted/20 p-3 text-xs wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+        <MergeIcon className="size-3.5 shrink-0" />
+        <span className="me-auto">
+          {build.slices.length > 1 ? gt`Combined changes` : gt`Changes`}
+        </span>
+        {repo && (
+          <Button variant="ghost-muted" size="xs" onClick={() => onInspect("diff")}>
+            <RevisionPair baseHeadSha={repo.baseSha} integratedSha={repo.sealedSha} />
+          </Button>
+        )}
+      </div>
+      {conflict && (
+        <div className="space-y-2 border-s-2 border-warning ps-2">
+          <strong>{gt`Merge conflict`}</strong>
+          <code className="block select-text">{conflict.worktreePath}</code>
+          {conflict.files.map((file) => (
+            <code className="block" key={file}>
+              {file}
+            </code>
+          ))}
+          {wave.status === "waiting" && (
+            <div className="flex flex-wrap gap-1">
+              <Button
+                size="xs"
+                disabled={disabled}
+                onClick={() => control("resolve_conflict")}
+              >{gt`Auto-fix conflicts`}</Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={disabled}
+                onClick={() => control("check_resolution")}
+              >{gt`Check resolution`}</Button>
+            </div>
+          )}
+        </div>
+      )}
+      {gate.sha && (
+        <ShellCommandBlock
+          command={formatGateCommand(gate.command)}
+          status={
+            gate.status === "passed" ? (
+              <ShieldCheckIcon className="size-3.5 text-success-foreground" />
+            ) : null
+          }
+        >
+          <div className="space-y-1 px-3 py-2 text-2xs text-muted-foreground">
+            <code className="block select-text">{gate.cwd}</code>
+            {gate.artifactId && (
+              <Button
+                variant="ghost-muted"
+                size="xs"
+                onClick={() => onInspect("gate")}
+              >{gt`Gate log`}</Button>
+            )}
+            {gate.status === "unknown"
+              ? gt`Gate interrupted. Approve a new run to retry.`
+              : gate.exitCode !== undefined
+                ? gt`Exit code ${{ code: gate.exitCode }}`
+                : null}
+          </div>
+        </ShellCommandBlock>
+      )}
+      {audit && (
+        <p className="text-muted-foreground">
+          {gt`Audit`}
+          {build.fixRound > 0 && (
+            <> · {gt`Rework ${{ round: build.fixRound }}/${{ max: build.maxAutoFixRounds }}`}</>
+          )}
+        </p>
+      )}
+      {audit && (
+        <button
+          type="button"
+          onClick={() => onInspect("audit")}
+          className="flex w-full cursor-pointer flex-wrap items-center gap-1.5 text-start"
+        >
+          <ShieldCheckIcon className="size-3.5" />
+          {build.challenge.model} ·{" "}
+          {audit.blocking
+            ? gt`${{ count: audit.blocking }} unresolved P0/P1`
+            : gt`No blocking findings`}
+        </button>
+      )}
+      {build.error && (
+        <p role="alert" className="text-destructive-foreground">
+          {build.error}
+        </p>
+      )}
+      {wave.waitReasons.includes("input_changed") && <p>{gt`Spec changed`}</p>}
+      {wave.waitReasons.includes("parent_busy") && (
+        <p>{gt`Another conversation is using this checkout.`}</p>
+      )}
+      {wave.publishOutcome === "patch_kept" && (
+        <p>{gt`Patch kept. Review your local changes before merging.`}</p>
+      )}
+      {wave.publishOutcome === "published" && (
+        <span className="text-success-foreground">{gt`Merged`}</span>
+      )}
+      {build.cleanupPending?.length ? (
+        <details>
+          <summary className="cursor-pointer">{gt`Cleanup pending`}</summary>
+          {build.cleanupPending.map((path) => (
+            <code className="block select-text" key={path}>
+              {path}
+            </code>
+          ))}
+          <Button
+            size="xs"
+            disabled={disabled}
+            variant="outline"
+            onClick={() => control("cleanup")}
+          >{gt`Retry`}</Button>
+        </details>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {action && action.kind !== "request_capability" && editor.canResolve && (
+          <>
+            <Button size="xs" disabled={cannotApprove} onClick={() => resolve("accept")}>
+              {action.kind === "execute_gate"
+                ? gt`Approve gate`
+                : action.kind === "publish_checkout"
+                  ? gt`Merge into current workspace`
+                  : gt`Continue with unresolved findings`}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={cannotApprove}
+              onClick={() => resolve("reject")}
+            >{gt`Reject`}</Button>
+          </>
+        )}
+        {!action && wave.status === "waiting" && !conflict && (
+          <Button size="xs" variant="outline" disabled={disabled} onClick={() => control("retry")}>
+            {retryMerge ? gt`Retry merge` : gt`Retry`}
+          </Button>
+        )}
+        {!action && !wave.completedAt && (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={disabled}
+            onClick={() => control("cancel")}
+          >{gt`Cancel`}</Button>
+        )}
+      </div>
+    </section>
   );
 }

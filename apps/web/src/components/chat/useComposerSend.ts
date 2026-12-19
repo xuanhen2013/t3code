@@ -1,3 +1,4 @@
+import { armBuild, specSlices, type BuildLaunch } from "../workbench/BuildLaunch";
 import { councilLead } from "@t3tools/shared/workbench";
 import { readyModels, isReadOnlyModel } from "../workbench/modelPool";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -39,6 +40,7 @@ import {
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
+  type Spec,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
@@ -243,6 +245,7 @@ type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
   readonly workbenchEnabled: boolean;
+  readonly workbenchSpec?: Spec | null | undefined;
   readonly workerManaged: boolean;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
@@ -534,6 +537,41 @@ export function useComposerSend(input: ComposerSendInput) {
       if (ref) useRightPanelStore.getState().open(ref, "spec");
       return ref;
     });
+  const startBuild = useStableCallback(async (launch: BuildLaunch) => {
+    if (!activeThread || !input.workbenchEnabled || sendInFlightRef.current) return false;
+    const selection =
+      composerRef.current?.getSendContext()?.selectedModelSelection ?? activeThread.modelSelection;
+    return withWorkbenchSend(async () => {
+      const ref = await ensureWorkbenchThread(selection, launch.intent);
+      if (!ref) return false;
+      const result = await startWave({
+        environmentId,
+        input: {
+          threadId: ref.threadId,
+          requestId: newMessageId(),
+          kind: "build",
+          intent: launch.intent,
+          ...(launch.fromSpec ? { target: { kind: "spec" as const } } : {}),
+          overrides: {
+            slices: launch.slices,
+            gate: launch.gate,
+            ...(launch.execute ? { participants: [launch.execute] } : {}),
+            ...(launch.challenge ? { challenge: launch.challenge } : {}),
+          },
+        },
+      });
+      if (result._tag === "Failure") {
+        setThreadError(
+          ref.threadId,
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+            m(msg("Could not start build.")),
+        );
+        return false;
+      }
+      acknowledgeActiveThreadWoke();
+      return true;
+    });
+  });
   const openSpec = useStableCallback(async () => {
     if (!activeThread || !input.workbenchEnabled) return;
     if (!isLocalDraftThread) {
@@ -570,10 +608,11 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
-    const waveDraft =
+    const storedWave =
       !queuedRunEdit.isEditing && !directAnnotation
         ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.waveDraft
         : undefined;
+    const waveDraft = storedWave?.launch ? undefined : storedWave;
     let slash = directAnnotation ? null : parseWorkbenchSlashCommand(promptAtSend);
     if ((!input.workbenchEnabled || queuedRunEdit.isEditing) && (slash || waveDraft)) {
       workbenchUnavailable();
@@ -951,6 +990,20 @@ export function useComposerSend(input: ComposerSendInput) {
       if (!kind) return;
       const intent = slash?.intent ?? promptAtSend.trim();
       if (!intent) {
+        const spec = input.workbenchSpec;
+        if (kind === "build" && spec) {
+          const slices = specSlices(spec.blocks);
+          if (slices.length) {
+            armBuild(composerDraftTarget, {
+              fromSpec: true,
+              slices,
+              intent: spec.title,
+              execute: waveDraft?.model ?? null,
+            });
+            clearPrompt(composerDraftTarget);
+            return;
+          }
+        }
         drafts.setWaveDraft(composerDraftTarget, { kind });
         clearPrompt(composerDraftTarget);
         return;
@@ -966,6 +1019,15 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
       const model = waveDraft?.kind === kind ? waveDraft.model : undefined;
+      if (kind === "build") {
+        armBuild(composerDraftTarget, {
+          intent,
+          slices: [{ id: "task", title: intent.slice(0, 240).trim(), task: intent, dependsOn: [] }],
+          execute: model ?? null,
+        });
+        clearPrompt(composerDraftTarget);
+        return;
+      }
       let participants: ModelSelection[] | undefined;
       if (model && kind === "council") {
         const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
@@ -2249,5 +2311,5 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend, openSpec };
+  return { onSend: onSendWithRouting, captureDetachedSend, openSpec, startBuild };
 }

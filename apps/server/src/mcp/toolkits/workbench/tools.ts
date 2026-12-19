@@ -37,7 +37,7 @@ const propose = Tool.make("t3_spec_propose", {
 const wave = Tool.make("t3_wave", {
   ...common,
   description:
-    "Inspect, start {requestId,kind:probe|council,intent,target?,overrides?} or control {requestId,waveId,expectedRevision,command:pause|resume|cancel|retry|next_round}.",
+    "Inspect, start {requestId,kind:probe|council|build,intent,target?,overrides?}, control {requestId,waveId,expectedRevision,command}. Build overrides: slices[], gate.",
   parameters: Schema.Struct({
     request: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   }),

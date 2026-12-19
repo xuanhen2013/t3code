@@ -1,5 +1,6 @@
 import {
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   type AttemptSummary,
   type WaveSummary,
@@ -64,6 +65,62 @@ const state: WorkbenchGetResult = {
 };
 
 describe("workbench projections", () => {
+  it("projects a build gate approval and its resolution without losing other waves", () => {
+    const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    const build: WaveSummary = {
+      ...wave("wave-build"),
+      kind: "build",
+      build: {
+        slices: [{ id: "api", title: "Implement API", dependsOn: [], model }],
+        challenge: { instanceId: ProviderInstanceId.make("claude"), model: "sonnet" },
+        candidates: [],
+        gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
+        fixRound: 0,
+        maxAutoFixRounds: 2,
+      },
+    };
+    const original = { ...state, waves: [...state.waves, build] };
+    const pending = {
+      actionId: "gate-approval",
+      kind: "execute_gate" as const,
+      waveId: build.id,
+      digest: "a".repeat(64),
+    };
+    const approval: WaveSummary = {
+      ...build,
+      revision: 2,
+      status: "waiting",
+      waitReasons: ["approval"],
+      build: {
+        ...build.build!,
+        gate: { ...build.build!.gate, status: "approval", digest: pending.digest },
+      },
+    };
+    const waiting = foldWorkbenchFrame(
+      original,
+      { type: "delta", threadId, seq: 11, wave: approval, actions: [pending] },
+      threadId,
+    );
+    expect(waiting?.waves).toEqual([...state.waves, approval]);
+    expect(waiting?.actions).toEqual([pending]);
+    expect(waiting?.attempts).toEqual(state.attempts);
+
+    const running: WaveSummary = {
+      ...approval,
+      revision: 3,
+      status: "running",
+      waitReasons: [],
+      build: { ...approval.build!, gate: { ...approval.build!.gate, status: "running" } },
+    };
+    const resolved = foldWorkbenchFrame(
+      waiting,
+      { type: "delta", threadId, seq: 12, wave: running, actions: [] },
+      threadId,
+    );
+    expect(resolved?.waves).toEqual([...state.waves, running]);
+    expect(resolved?.actions).toEqual([]);
+  });
+
   it("merges out-of-order wave completions while keeping unrelated attempts and rejects a sequence gap", () => {
     const current = foldWorkbenchFrame(null, { type: "snapshot", state }, threadId);
     const next = foldWorkbenchFrame(

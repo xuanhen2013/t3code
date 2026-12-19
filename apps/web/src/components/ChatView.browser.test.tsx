@@ -14,6 +14,7 @@ import {
   type WorkbenchFrame,
   type WorkbenchGetResult,
   type WorkbenchSubscribeInput,
+  type WorkbenchResolveActionInput,
   type WorkbenchStartWaveInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -28,7 +29,12 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
+import {
+  DraftId,
+  partializeComposerDraftStoreState,
+  readComposerDraftPrompt,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
@@ -48,7 +54,13 @@ import {
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../test/render";
-import { workbenchSnapshot, workbenchTime, workbenchWave } from "../../test/workbenchFixtures";
+import {
+  workbenchBuildAttempts,
+  workbenchBuildState,
+  workbenchSnapshot,
+  workbenchTime,
+  workbenchWave,
+} from "../../test/workbenchFixtures";
 
 const PNG = Uint8Array.from(
   atob(
@@ -84,6 +96,16 @@ function acceptAttachmentUploads(): Disposable {
 
 // One input event, where typing a key at a time takes seconds on a loaded CI runner.
 const insertText = (text: string) => cdp().send("Input.insertText", { text });
+
+function runningSliceAttempts() {
+  return workbenchBuildAttempts()
+    .filter((attempt) => attempt.stage === "slice")
+    .map((attempt) => {
+      if (attempt.slotId !== "slice-ui") return attempt;
+      const { completedAt: _completedAt, ...running } = attempt;
+      return { ...running, status: "running" as const };
+    });
+}
 
 /** Holds every call to `method` until `release`, then ends it with `end`, until disposed. */
 class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", {}) {}
@@ -606,11 +628,14 @@ it("keeps ordinary chat free of Spec reads, creation, and an automatic panel", a
   await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
   const editor = page.getByTestId("composer-editor");
   await userEvent.click(editor);
-  await insertText("Continue normally");
+  await insertText("Inspect /build.sh before changing it");
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
     expect(dispatchedCommands()).toContainEqual(
-      expect.objectContaining({ type: "message.dispatch", text: "Continue normally" }),
+      expect.objectContaining({
+        type: "message.dispatch",
+        text: "Inspect /build.sh before changing it",
+      }),
     ),
   );
   expect(subscriptions.filter((input) => input.threadId)).toEqual([]);
@@ -623,68 +648,103 @@ it("keeps ordinary chat free of Spec reads, creation, and an automatic panel", a
   expect(panel.surfaces.some((surface) => surface.kind === "spec")).toBe(false);
 });
 
-it("sends a normal chat message while a Council wave is running", async () => {
-  const thread = threadWithHistory("workbench-running", 1);
-  using _environment = installFakeEnvironment([thread], {
-    workbenchProtocolVersion: 1,
-    acceptCommands: true,
-  });
-  const base = workbenchSnapshot(thread.id);
-  const snapshot = workbenchSnapshot(thread.id, {
-    spec: { ...base.spec!, projectId: PROJECT_ID },
-    waves: [workbenchWave(thread.id)],
-  });
-  const subscriptions: WorkbenchSubscribeInput[] = [];
-  using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
-  const waveCommands: string[] = [];
-  using _control = answerRpc(WS_METHODS.workbenchControl, () => {
-    waveCommands.push("control");
-    return Effect.never;
-  });
-  using _start = answerRpc(WS_METHODS.workbenchStartWave, () => {
-    waveCommands.push("start");
-    return Effect.never;
-  });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  await vi.waitFor(() =>
-    expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
-  );
-  const editor = page.getByTestId("composer-editor");
-  await userEvent.click(editor);
-  await insertText("Keep the chat moving");
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() =>
-    expect(dispatchedCommands()).toContainEqual(
-      expect.objectContaining({ type: "message.dispatch", text: "Keep the chat moving" }),
-    ),
-  );
-  expect(waveCommands).toEqual([]);
-});
+it.each(["council", "build"] as const)(
+  "sends a normal chat message while a %s wave is running",
+  async (kind) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = threadWithHistory("workbench-running-" + kind, 1);
+    using _environment = installFakeEnvironment([thread], {
+      workbenchProtocolVersion: 1,
+      acceptCommands: true,
+    });
+    const base = workbenchSnapshot(thread.id);
+    const {
+      audit: _audit,
+      candidateId: _candidateId,
+      ...building
+    } = workbenchBuildState({
+      candidates: [],
+      gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
+      fixRound: 0,
+    });
+    const snapshot = workbenchSnapshot(thread.id, {
+      spec: { ...base.spec!, projectId: PROJECT_ID },
+      waves: [workbenchWave(thread.id, kind === "build" ? { kind, build: building } : { kind })],
+      attempts: kind === "build" ? runningSliceAttempts() : [],
+    });
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
+    const waveCommands: string[] = [];
+    using _control = answerRpc(WS_METHODS.workbenchControl, () => {
+      waveCommands.push("control");
+      return Effect.never;
+    });
+    using _start = answerRpc(WS_METHODS.workbenchStartWave, () => {
+      waveCommands.push("start");
+      return Effect.never;
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await vi.waitFor(() =>
+      expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
+    );
+    if (kind === "build") {
+      const line = await vi.waitFor(() => {
+        const found = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-thread-now-line]"),
+        ).find((element) => /build/i.test(element.textContent ?? ""));
+        expect(found).toBeDefined();
+        expect(found?.textContent).toMatch(/1\s*\/\s*2|1 of 2/i);
+        return found!;
+      });
+      await page
+        .elementLocator(line)
+        .getByRole("button", { name: /view|inspect|open/i })
+        .click();
+      await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
+    }
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await insertText("Keep the chat moving");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({ type: "message.dispatch", text: "Keep the chat moving" }),
+      ),
+    );
+    expect(waveCommands).toEqual([]);
+  },
+);
 
-it("opens the Spec sheet on a phone only from the header pill", async () => {
+it("opens a slice worker in the side pane and returns to its Spec", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(390, 844);
+  await page.viewport(1400, 900);
   await using _viewport = {
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
   };
-  const thread = threadWithHistory("workbench-phone", 1);
-  using _environment = installFakeEnvironment([thread], { workbenchProtocolVersion: 1 });
+  const thread = threadWithHistory("build-worker-parent", 1);
+  const worker = { ...threadWithHistory("thread-slice-api", 1), workbenchWorkerOf: thread.id };
+  using _environment = installFakeEnvironment([thread, worker], { workbenchProtocolVersion: 1 });
   const base = workbenchSnapshot(thread.id);
   const snapshot = workbenchSnapshot(thread.id, {
     spec: { ...base.spec!, projectId: PROJECT_ID },
-    waves: [workbenchWave(thread.id)],
+    waves: [workbenchWave(thread.id, { kind: "build", build: workbenchBuildState() })],
+    attempts: workbenchBuildAttempts(),
   });
   const subscriptions: WorkbenchSubscribeInput[] = [];
   using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
@@ -696,26 +756,122 @@ it("opens the Spec sheet on a phone only from the header pill", async () => {
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
   await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   await vi.waitFor(() =>
     expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
   );
-  expect(page.getByRole("dialog").query()).toBeNull();
-  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(
-    false,
-  );
-  await page.getByRole("button", { name: /(?:living )?spec/i }).click();
-  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "View", exact: true }).click();
+  await page
+    .getByRole("button", { name: /Implement API/i })
+    .first()
+    .click();
+  await page
+    .getByRole("complementary", { name: /slice details/i })
+    .getByRole("button", { name: /open child thread/i })
+    .click();
+  const side = page.getByTestId("side-thread-pane");
+  await expect.element(side).toBeVisible();
+  await expect.element(side.getByText(`Answer 0 for ${worker.id}.`)).toBeVisible();
+  await side.getByRole("button", { name: /living spec/i }).click();
   await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
   expect(
-    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId,
+    selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      scopeThreadRef(ENVIRONMENT_ID, thread.id),
+    ).activeSurfaceId,
   ).toBe("spec");
 });
+
+it.each(["council", "build"] as const)(
+  "opens the Spec sheet on a phone with a %s wave",
+  async (kind) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(390, 844);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = threadWithHistory("workbench-phone-" + kind, 1);
+    using _environment = installFakeEnvironment([thread], { workbenchProtocolVersion: 1 });
+    const base = workbenchSnapshot(thread.id);
+    const build = workbenchBuildState();
+    const ready = {
+      ...build,
+      gate: { ...build.gate, status: "passed" as const, exitCode: 0 },
+      audit: { ...build.audit!, blocking: 0 },
+    };
+    const snapshot = workbenchSnapshot(thread.id, {
+      spec: { ...base.spec!, projectId: PROJECT_ID },
+      waves: [
+        workbenchWave(
+          thread.id,
+          kind === "build"
+            ? { kind, build: ready, status: "waiting", waitReasons: ["approval"] }
+            : { kind },
+        ),
+      ],
+      attempts: kind === "build" ? workbenchBuildAttempts() : [],
+      actions:
+        kind === "build"
+          ? [
+              {
+                actionId: "phone-publish",
+                kind: "publish_checkout",
+                waveId: "wave-1",
+                digest: "f".repeat(64),
+              },
+            ]
+          : [],
+    });
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await vi.waitFor(() =>
+      expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
+    );
+    if (kind === "build") {
+      const line = await vi.waitFor(() => {
+        const found = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-thread-now-line]"),
+        ).find((element) => /build/i.test(element.textContent ?? ""));
+        expect(found).toBeDefined();
+        return found!;
+      });
+      expect(line.textContent).toMatch(/ready to merge/i);
+      expect(line.textContent).toMatch(/\+14/);
+      expect(line.textContent).toMatch(/[-−]3/);
+      const action = page.elementLocator(line).getByRole("button", { name: /view and merge/i });
+      await expect.element(action).toBeVisible();
+      const bounds = action.element().getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeLessThanOrEqual(390);
+    }
+    expect(page.getByRole("dialog").query()).toBeNull();
+    const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(
+      false,
+    );
+    if (kind === "build") await page.getByRole("button", { name: /view and merge/i }).click();
+    else await page.getByRole("button", { name: /(?:living )?spec/i }).click();
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect.element(page.getByText("Ship the feature safely")).toBeVisible();
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId,
+    ).toBe("spec");
+  },
+);
 
 it("keeps editor focus and the active Diff when a Spec arrives", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
@@ -866,7 +1022,274 @@ it.each(["council", "probe", "spec"] as const)(
   },
 );
 
-it.each(["council", "probe", "spec", "saved choice"])(
+it("prepares /build on a project draft and starts it only after confirmation", async () => {
+  using _environment = installFakeEnvironment([], {
+    workbenchProtocolVersion: 1,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+    acceptCommands: true,
+  });
+  const draftId = DraftId.make("draft-workbench-build");
+  const threadId = ThreadId.make("thread-workbench-build");
+  const ref = scopeThreadRef(ENVIRONMENT_ID, threadId);
+  const subscriptions: WorkbenchSubscribeInput[] = [];
+  using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
+  const starts: WorkbenchStartWaveInput[] = [];
+  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+    starts.push(input);
+    return Effect.succeed({ seq: 1, specRevision: 1 });
+  });
+  using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+    ORCHESTRATION_V2_WS_METHODS.launchThread,
+    Effect.fail(new LaunchRefused()),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, { threadId });
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/build Ship the login flow");
+  await userEvent.keyboard("{Enter}");
+
+  const start = page.getByRole("button", { name: /start.*build|start.*↵|start now|run build/i });
+  await expect.element(start).toBeVisible();
+  expect(starts).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+  expect(
+    JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+  ).toContain("Ship the login flow");
+  await userEvent.click(editor);
+  await insertText("Can we review this?");
+  await expect.element(editor).toHaveTextContent("Can we review this?");
+  await expect.element(editor).toHaveFocus();
+  await start.click();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]).toMatchObject({
+    threadId,
+    requestId: expect.any(String),
+    kind: "build",
+    intent: "Ship the login flow",
+    overrides: {
+      slices: [{ title: expect.any(String), task: "Ship the login flow", dependsOn: [] }],
+      gate: { executable: expect.any(String), args: expect.any(Array) },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(ref),
+  );
+  await vi.waitFor(() => expect(readComposerDraftPrompt(ref)).toBe("Can we review this?"));
+  expect(dispatchedCommands().filter((command) => command.type === "thread.create")).toMatchObject([
+    { threadId, projectId: PROJECT_ID },
+  ]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+  expect(launch.calls).toEqual([]);
+});
+
+it("requires confirmation of an agent-proposed build before accepting its capability request", async () => {
+  const thread = threadWithHistory("proposed-build", 1);
+  using _environment = installFakeEnvironment([thread], {
+    workbenchProtocolVersion: 1,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+    acceptCommands: true,
+  });
+  const base = workbenchSnapshot(thread.id);
+  const {
+    audit: _audit,
+    candidateId: _candidateId,
+    ...build
+  } = workbenchBuildState({
+    candidates: [],
+    gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
+    fixRound: 0,
+  });
+  const wave = workbenchWave(thread.id, {
+    kind: "build",
+    status: "waiting",
+    waitReasons: ["approval"],
+    build,
+  });
+  const action = {
+    actionId: "proposed-build-approval",
+    waveId: wave.id,
+    kind: "request_capability" as const,
+    digest: "e".repeat(64),
+  };
+  const snapshot = workbenchSnapshot(thread.id, {
+    spec: { ...base.spec!, projectId: PROJECT_ID },
+    waves: [wave],
+    actions: [action],
+  });
+  const subscriptions: WorkbenchSubscribeInput[] = [];
+  using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
+  const resolutions: WorkbenchResolveActionInput[] = [];
+  using _resolve = answerRpc(
+    WS_METHODS.workbenchResolveAction,
+    (input: WorkbenchResolveActionInput) => {
+      resolutions.push(input);
+      return Effect.succeed({ seq: 2, specRevision: 2 });
+    },
+  );
+  const starts: WorkbenchStartWaveInput[] = [];
+  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+    starts.push(input);
+    return Effect.succeed({ seq: 2, specRevision: 2 });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await vi.waitFor(() =>
+    expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
+  );
+  const confirm = page.getByRole("button", {
+    name: /start.*build|start.*↵|start now|run build/i,
+  });
+  await expect.element(confirm).toBeVisible();
+  expect(resolutions).toEqual([]);
+  expect(starts).toEqual([]);
+  await confirm.click();
+  await vi.waitFor(() => expect(resolutions).toHaveLength(1));
+  expect(resolutions[0]).toMatchObject({
+    threadId: thread.id,
+    requestId: expect.any(String),
+    ...action,
+    decision: "accept",
+  });
+  expect(starts).toEqual([]);
+  expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual([]);
+});
+
+it.each(["Spec button", "empty /build"])(
+  "prepares a parallel build from Spec slices via %s",
+  async (entry) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = threadWithHistory(`spec-build-${entry.replaceAll(/\W+/g, "-")}`, 1);
+    using _environment = installFakeEnvironment([thread], {
+      workbenchProtocolVersion: 1,
+      providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+      acceptCommands: true,
+    });
+    const base = workbenchSnapshot(thread.id);
+    const snapshot = workbenchSnapshot(thread.id, {
+      spec: {
+        ...base.spec!,
+        projectId: PROJECT_ID,
+        blocks: [
+          ...base.spec!.blocks,
+          {
+            kind: "slice",
+            blockId: "slice-api",
+            blockVersion: 1,
+            lockedByHuman: false,
+            order: 1,
+            createdAt: workbenchTime,
+            updatedAt: workbenchTime,
+            content: {
+              title: "Implement API",
+              task: "Build the API",
+              dependsOn: [],
+              allowedPaths: ["apps/server/**"],
+            },
+          },
+          {
+            kind: "slice",
+            blockId: "slice-ui",
+            blockVersion: 1,
+            lockedByHuman: false,
+            order: 2,
+            createdAt: workbenchTime,
+            updatedAt: workbenchTime,
+            content: { title: "Build interface", task: "Use the API", dependsOn: ["slice-api"] },
+          },
+        ],
+      },
+    });
+    const subscriptions: WorkbenchSubscribeInput[] = [];
+    using _subscriptions = answerWorkbenchSubscriptions(snapshot, subscriptions);
+    const starts: WorkbenchStartWaveInput[] = [];
+    using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+      starts.push(input);
+      return Effect.succeed({ seq: 2, specRevision: 2 });
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    await vi.waitFor(() =>
+      expect(subscriptions.some((input) => input.threadId === thread.id)).toBe(true),
+    );
+    if (entry === "Spec button") {
+      await page
+        .getByRole("button", { name: /(?:living )?spec/i })
+        .first()
+        .click();
+      await page.getByRole("button", { name: /build.*2|build.*parallel|build slices/i }).click();
+    } else {
+      const editor = page.getByTestId("composer-editor");
+      await userEvent.click(editor);
+      await insertText("/build ");
+      await userEvent.keyboard("{Enter}");
+    }
+    const start = page.getByRole("button", { name: /start.*build|start.*↵|start now|run build/i });
+    await expect.element(start).toBeVisible();
+    expect(starts).toEqual([]);
+    await start.click();
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]).toMatchObject({
+      threadId: thread.id,
+      kind: "build",
+      intent: "Feature plan",
+      target: { kind: "spec" },
+      overrides: {
+        slices: [
+          {
+            id: "slice-api",
+            title: "Implement API",
+            task: "Build the API",
+            dependsOn: [],
+            allowedPaths: ["apps/server/**"],
+          },
+          {
+            id: "slice-ui",
+            title: "Build interface",
+            task: "Use the API",
+            dependsOn: ["slice-api"],
+          },
+        ],
+        gate: { executable: expect.any(String), args: expect.any(Array) },
+      },
+    });
+    expect(dispatchedCommands().filter((command) => command.type === "message.dispatch")).toEqual(
+      [],
+    );
+  },
+);
+
+it.each(["council", "probe", "build", "spec", "saved choice"])(
   "intercepts %s when the server lacks workbench support",
   async (command) => {
     const thread = threadWithHistory("unavailable-" + command.replaceAll(" ", "-"), 1);
@@ -965,6 +1388,7 @@ it.each(["codex", "pi"])(
       await expect.element(option).toBeVisible();
       expect(option.element().querySelector(`svg.lucide-${icon}`)).not.toBeNull();
     }
+    await expect.element(page.getByRole("option", { name: /\/build/ })).toBeVisible();
     await page.getByRole("option", { name: /\/council/ }).click();
     const choice = page.getByRole("combobox", { name: "Challenge model" });
     await expect.element(choice).toBeVisible();
@@ -992,6 +1416,67 @@ it.each(["codex", "pi"])(
     await expect.element(choice).not.toBeInTheDocument();
   },
 );
+
+it("allows a build-only model for execution but not for the independent audit", async () => {
+  const buildOnly = { instanceId: ProviderInstanceId.make("pi"), model: "build-model" };
+  const thread = threadWithHistory("build-model-choice", 1);
+  using _environment = installFakeEnvironment([thread], {
+    workbenchProtocolVersion: 1,
+    settings: { providerInstances: { pi: { driver: "pi", enabled: true } } },
+    providers: [
+      CODEX_PROVIDER,
+      CLAUDE_PROVIDER,
+      {
+        ...CODEX_PROVIDER,
+        instanceId: buildOnly.instanceId,
+        driver: "pi",
+        models: [
+          { slug: buildOnly.model, name: buildOnly.model, isCustom: false, capabilities: null },
+        ],
+      },
+    ],
+    acceptCommands: true,
+  });
+  const subscriptions: WorkbenchSubscribeInput[] = [];
+  using _subscriptions = answerWorkbenchSubscriptions(null, subscriptions);
+  const starts: WorkbenchStartWaveInput[] = [];
+  using _start = answerRpc(WS_METHODS.workbenchStartWave, (input: WorkbenchStartWaveInput) => {
+    starts.push(input);
+    return Effect.succeed({ seq: 1, specRevision: 1 });
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await vi.waitFor(() => expect(subscriptions.some((input) => !input.threadId)).toBe(true));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("/build");
+  await page.getByRole("option", { name: /\/build/ }).click();
+  const execution = page.getByRole("combobox", { name: "Execution model" });
+  await execution.click();
+  await page.getByRole("option", { name: /build-model/ }).click();
+  await userEvent.click(editor);
+  await insertText("Implement the login flow");
+  await userEvent.keyboard("{Enter}");
+
+  const audit = page.getByRole("combobox", { name: "Audit model" });
+  await audit.click();
+  await expect.element(page.getByRole("option", { name: /build-model/ })).not.toBeInTheDocument();
+  await page.getByRole("option", { name: /claude-opus-4-6/ }).click();
+  await page.getByRole("button", { name: "Start build" }).click();
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0]?.overrides).toMatchObject({
+    participants: [buildOnly],
+    challenge: { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" },
+  });
+});
 
 it("keeps a Council draft and its model override when starting the wave fails", async () => {
   const thread = threadWithHistory("council-retry", 1);

@@ -219,6 +219,33 @@ it.effect("refuses a worker's own mode selection and retains managed and dispatc
       },
     ]);
     expect(council.diversityUnverified).toBeUndefined();
+
+    const slice = { id: "one", title: "One", task: "Implement", dependsOn: [], model };
+    const build = {
+      ...input,
+      kind: "build" as const,
+      overrides: { challenge: { instanceId: google.instanceId, model: "gemini-4-carbon" } },
+    };
+    const editingLimit = { runtimeMode: "auto" as const, interactionMode: "default" as const };
+    const prepared = yield* workers
+      .prepareBuild(parent, build, true, [slice])
+      .pipe(Effect.provideService(DispatchModeLimit, editingLimit));
+    expect(prepared.participants).toMatchObject([
+      { model, modelIdentity: { publisher: "openai" }, readOnly: "isolated" },
+    ]);
+    expect(prepared.reviewer).toMatchObject({
+      model: build.overrides.challenge,
+      modelIdentity: { publisher: "google" },
+      readOnly: "acp_readonly",
+    });
+    const sameModel = yield* workers
+      .prepareBuild(parent, { ...build, overrides: { challenge: model } }, true, [slice])
+      .pipe(Effect.provideService(DispatchModeLimit, editingLimit), Effect.flip);
+    expect(sameModel).toMatchObject({ code: "unavailable" });
+    const planOnly = yield* workers
+      .prepareBuild(parent, build, true, [slice])
+      .pipe(Effect.provideService(DispatchModeLimit, limit), Effect.flip);
+    expect(planOnly).toMatchObject({ code: "forbidden" });
   }),
 );
 

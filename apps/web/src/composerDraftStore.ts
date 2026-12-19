@@ -23,6 +23,8 @@ import {
   defaultInstanceIdForDriver,
   EnvironmentId,
   ModelSelection,
+  BuildSlice,
+  BuildGate,
   ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
@@ -410,7 +412,17 @@ const PersistedTerminalContextDraft = Schema.Struct({
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const WaveDraft = Schema.Struct({
-  kind: Schema.Literals(["council", "probe"]),
+  launch: Schema.optionalKey(
+    Schema.Struct({
+      intent: Schema.String,
+      slices: Schema.Array(BuildSlice),
+      gate: BuildGate,
+      fromSpec: Schema.optionalKey(Schema.Boolean),
+      execute: Schema.NullOr(ModelSelection),
+      challenge: Schema.NullOr(ModelSelection),
+    }),
+  ),
+  kind: Schema.Literals(["council", "probe", "build"]),
   model: Schema.optionalKey(
     Schema.Struct({ instanceId: ProviderInstanceId, model: Schema.String }),
   ),
@@ -2478,7 +2490,9 @@ function normalizePersistedDraftsByThreadId(
             ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
-      ...(draftCandidate.waveDraft ? { waveDraft: draftCandidate.waveDraft } : {}),
+      ...(draftCandidate.waveDraft
+        ? { waveDraft: structuredClone(draftCandidate.waveDraft) as DeepMutable<WaveDraft> }
+        : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
     };
@@ -2685,7 +2699,9 @@ export function partializeComposerDraftStoreState(
             ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
         : {}),
-      ...(draft.waveDraft ? { waveDraft: draft.waveDraft } : {}),
+      ...(draft.waveDraft
+        ? { waveDraft: structuredClone(draft.waveDraft) as DeepMutable<WaveDraft> }
+        : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
     };

@@ -8,6 +8,7 @@ import {
   type WorkbenchResolveActionInput,
   type WorkbenchStartWaveInput,
   type WorkbenchSubscribeInput,
+  type WorkbenchReadArtifactInput,
 } from "@t3tools/contracts";
 import { specMarkdown } from "@t3tools/shared/workbench";
 import * as Context from "effect/Context";
@@ -15,8 +16,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import type * as FileSystem from "effect/FileSystem";
+import type * as Path from "effect/Path";
+import * as Build from "./BuildReducer.ts";
+import { buildPacket } from "./BuildRunner.ts";
 import * as Engine from "./WorkbenchEngine.ts";
 import * as Store from "./WorkbenchStore.ts";
+import { matchesWorker } from "./WorkbenchToolPolicy.ts";
 import { invalid, readDiff, refused } from "./WorkbenchWorkers.ts";
 
 type Request =
@@ -43,118 +49,131 @@ const make = Effect.gen(function* () {
   const store = yield* Store.WorkbenchStore;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const engine = yield* Engine.make;
-  const { workers, environmentId } = engine;
-  const io = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
-  const safe = <A, E>(op: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner>) =>
-    op.pipe(Effect.provide(io), Effect.mapError(Store.failure));
-  const patchSpec = Effect.fn("WorkbenchService.patchSpec")(function* (
-    input: WorkbenchPatchSpecInput,
-    human = true,
-  ) {
-    const { threadId, patch } = input;
-    const request = receipt(input, "patch", human);
-    const thread = yield* workers.parent(threadId);
-    const prior = yield* store.receipt(request);
-    if (prior) return prior;
-    const resource = { threadId, request, projectId: thread.projectId };
-    if ("kind" in patch) {
-      if (!human) return yield* refused("This edit requires a user.");
-      if (patch.kind === "rename")
+  const { workers, environmentId, candidates } = engine;
+  const io = yield* Effect.context<
+    ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  >();
+  const safe = <A, E>(
+    op: Effect.Effect<
+      A,
+      E,
+      ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+    >,
+  ) => op.pipe(Effect.provide(io), Effect.mapError(Store.failure));
+  const patchSpec = Effect.fn("WorkbenchService.patchSpec")(
+    function* (input: WorkbenchPatchSpecInput, human = true) {
+      const { threadId, patch } = input;
+      const request = receipt(input, "patch", human);
+      const thread = yield* workers.parent(threadId);
+      const prior = yield* store.receipt(request);
+      if (prior) return prior;
+      const resource = { threadId, request, projectId: thread.projectId };
+      if ("kind" in patch) {
+        if (!human) return yield* refused("This edit requires a user.");
+        if (patch.kind === "rename")
+          return required(
+            yield* store.transact(resource, ({ spec }) => {
+              if (patch.expectedTitle !== spec.title)
+                throw new WorkbenchRpcError({
+                  code: "revision_conflict",
+                  message: "The spec title has changed.",
+                });
+              return { edits: [{ spec: { ...spec, title: patch.title } }] };
+            }),
+          );
+        if (patch.kind === "delete")
+          return required(
+            yield* store.transact(
+              { ...resource, block: patch },
+              ({ spec, base, at, proposals }) => {
+                const removed = spec.blocks.find((b) => b.blockId === patch.blockId);
+                if (!removed || removed.blockVersion !== patch.expectedBlockVersion)
+                  throw new WorkbenchRpcError({
+                    code: "revision_conflict",
+                    message: "This block has changed.",
+                    conflict: {
+                      base,
+                      current: removed ?? null,
+                      proposed: {
+                        blockId: patch.blockId,
+                        expectedBlockVersion: patch.expectedBlockVersion,
+                      },
+                    },
+                  });
+                if (removed.kind !== "goal" && removed.kind !== "slice")
+                  throw invalid("Only goals and slices can be removed.");
+                if (proposals.some((p) => p.blockId === patch.blockId))
+                  throw invalid("Resolve pending proposals before removing this block.");
+                const blocks = spec.blocks.filter((b) => b !== removed);
+                if (
+                  blocks.some(
+                    (b) => b.kind === "slice" && b.content.dependsOn.includes(patch.blockId),
+                  )
+                )
+                  throw invalid("Another slice depends on this one.");
+                const toRevision = spec.specRevision + 1;
+                return {
+                  edits: [
+                    {
+                      spec: { ...spec, blocks, specRevision: toRevision },
+                      removed,
+                      change: {
+                        specId: spec.id,
+                        author: "human",
+                        fromRevision: spec.specRevision,
+                        toRevision,
+                        changedBlockIds: [removed.blockId],
+                        at,
+                      },
+                    },
+                  ],
+                };
+              },
+            ),
+          );
+        const view = yield* store.get(threadId);
+        if (!view.spec) return yield* invalid("No spec to export.");
         return required(
-          yield* store.transact(resource, ({ spec }) => {
-            if (patch.expectedTitle !== spec.title)
-              throw new WorkbenchRpcError({
-                code: "revision_conflict",
-                message: "The spec title has changed.",
-              });
-            return { edits: [{ spec: { ...spec, title: patch.title } }] };
-          }),
+          yield* store.transact(resource, (state) => ({ markdown: specMarkdown(state.spec) })),
         );
-      if (patch.kind === "delete")
-        return required(
-          yield* store.transact({ ...resource, block: patch }, ({ spec, base, at, proposals }) => {
-            const removed = spec.blocks.find((b) => b.blockId === patch.blockId);
-            if (!removed || removed.blockVersion !== patch.expectedBlockVersion)
-              throw new WorkbenchRpcError({
-                code: "revision_conflict",
-                message: "This block has changed.",
-                conflict: {
-                  base,
-                  current: removed ?? null,
-                  proposed: {
-                    blockId: patch.blockId,
-                    expectedBlockVersion: patch.expectedBlockVersion,
-                  },
-                },
-              });
-            if (removed.kind !== "goal" && removed.kind !== "slice")
-              throw invalid("Only goals and slices can be removed.");
-            if (proposals.some((p) => p.blockId === patch.blockId))
-              throw invalid("Resolve pending proposals before removing this block.");
-            const blocks = spec.blocks.filter((b) => b !== removed);
-            if (
-              blocks.some((b) => b.kind === "slice" && b.content.dependsOn.includes(patch.blockId))
-            )
-              throw invalid("Another slice depends on this one.");
-            const toRevision = spec.specRevision + 1;
-            return {
-              edits: [
-                {
-                  spec: { ...spec, blocks, specRevision: toRevision },
-                  removed,
-                  change: {
-                    specId: spec.id,
-                    author: "human",
-                    fromRevision: spec.specRevision,
-                    toRevision,
-                    changedBlockIds: [removed.blockId],
-                    at,
-                  },
-                },
-              ],
-            };
-          }),
-        );
-      const view = yield* store.get(threadId);
-      if (!view.spec) return yield* invalid("No spec to export.");
+      }
+      const { value, ...fields } = patch;
+      if (value?.kind === "evidence") {
+        yield* workers.validateSources(threadId, yield* workers.workspace(thread), [
+          value.content.source,
+        ]);
+      }
+      if (
+        value?.kind === "decision" &&
+        !human &&
+        (value.content.sourceWaveId || value.content.sourceRef)
+      )
+        return yield* refused("Only Council can attest to an agent decision.");
       return required(
-        yield* store.transact(resource, (state) => ({ markdown: specMarkdown(state.spec) })),
+        yield* store.transact({ ...resource, block: patch }, (state) => {
+          const stamped =
+            value?.kind === "evidence"
+              ? {
+                  kind: "evidence" as const,
+                  content: {
+                    ...value.content,
+                    attemptId: (human ? "human/" : "agent/") + state.id,
+                    observedAt: state.at,
+                  },
+                }
+              : value;
+          return Engine.patchSpec(
+            environmentId,
+            state,
+            stamped ? { ...fields, value: stamped } : fields,
+            human,
+          );
+        }),
       );
-    }
-    const { value, ...fields } = patch;
-    if (value?.kind === "evidence") {
-      yield* workers.validateSources(threadId, yield* workers.workspace(thread), [
-        value.content.source,
-      ]);
-    }
-    if (
-      value?.kind === "decision" &&
-      !human &&
-      (value.content.sourceWaveId || value.content.sourceRef)
-    )
-      return yield* refused("Only Council can attest to an agent decision.");
-    return required(
-      yield* store.transact({ ...resource, block: patch }, (state) => {
-        const stamped =
-          value?.kind === "evidence"
-            ? {
-                kind: "evidence" as const,
-                content: {
-                  ...value.content,
-                  attemptId: (human ? "human/" : "agent/") + state.id,
-                  observedAt: state.at,
-                },
-              }
-            : value;
-        return Engine.patchSpec(
-          environmentId,
-          state,
-          stamped ? { ...fields, value: stamped } : fields,
-          human,
-        );
-      }),
-    );
-  }, safe);
+    },
+    Effect.tap(() => engine.start()),
+    safe,
+  );
   const startWave = Effect.fn("WorkbenchService.startWave")(function* (
     input: WorkbenchStartWaveInput,
     human = true,
@@ -168,8 +187,33 @@ const make = Effect.gen(function* () {
       if (prior.wave) yield* engine.start(prior.wave.id);
       return prior;
     }
-    if (input.kind !== "probe" && input.kind !== "council")
-      return yield* invalid("Only Probe and Council are available.");
+    if (input.kind === "arena") return yield* invalid("Arena is not available yet.");
+    if (input.kind === "build") {
+      if (input.target?.kind === "diff")
+        return yield* invalid("Choose a spec or a slice to build.");
+      const checkout = yield* candidates.freeze(yield* workers.workspace(thread));
+      const view = yield* store.get(threadId);
+      const slices = yield* Effect.try({
+        try: () => Build.selectSlices(view.spec, input),
+        catch: Store.failure,
+      });
+      const prepared = yield* workers.prepareBuild(thread, input, human, slices);
+      const result = required(
+        yield* store.transact({ threadId, projectId: thread.projectId, request }, (state) =>
+          Build.startBuild(
+            environmentId,
+            state,
+            input,
+            prepared,
+            checkout,
+            slices,
+            candidates.location,
+          ),
+        ),
+      );
+      yield* engine.start(result.wave!.id);
+      return result;
+    }
     if (input.target?.kind === "diff" && input.kind !== "council")
       return yield* invalid("Diff review requires Council.");
     const prepared = yield* workers.prepare(thread, input, human);
@@ -195,7 +239,9 @@ const make = Effect.gen(function* () {
     const limit = yield* workers.dispatchLimit(thread);
     const result = required(
       yield* store.transact({ threadId, projectId: thread.projectId, request, waveId }, (state) =>
-        Engine.control(state, input, limit, human),
+        state.wave?.kind === "build"
+          ? Build.control(environmentId, state, input, limit, human, candidates.location)
+          : Engine.control(state, input, limit, human),
       ),
     );
     yield* engine.start(waveId);
@@ -219,9 +265,15 @@ const make = Effect.gen(function* () {
       ...(action?.waveId ? { waveId: action.waveId } : {}),
       ...(proposal ? { block: proposal } : {}),
     };
-    return required(
-      yield* store.transact(resource, (state) => Engine.resolveAction(environmentId, state, input)),
+    const result = required(
+      yield* store.transact(resource, (state) =>
+        state.wave?.kind === "build"
+          ? Build.authorize(environmentId, state, input, candidates.location)
+          : Engine.resolveAction(environmentId, state, input),
+      ),
     );
+    yield* engine.start();
+    return result;
   }, safe);
   const readForAgent = Effect.fn("WorkbenchService.readForAgent")(function* (
     threadId: ThreadId,
@@ -235,12 +287,17 @@ const make = Effect.gen(function* () {
       const active = yield* store.grant(threadId);
       if (
         !active ||
-        active.wave.parentThreadId !== shell.lineage.parentThreadId ||
+        !matchesWorker(shell, active) ||
         artifactId ||
         !active.context.grant.tools.includes("t3_spec_read")
       )
         return yield* refused("Only this attempt's frozen input is available.");
-      return { input: active.context.packet };
+      return {
+        input:
+          active.wave.kind === "build"
+            ? buildPacket(active.context, active.attempt, active.wave).packet
+            : active.context.packet,
+      };
     }
     yield* workers.parent(threadId);
     if (!artifactId) {
@@ -254,7 +311,12 @@ const make = Effect.gen(function* () {
       };
     }
     const artifact = yield* store.artifact(threadId, artifactId);
-    if (!artifact || artifact.kind === "gate_log" || artifact.kind === "diff")
+    if (
+      !artifact ||
+      artifact.kind === "gate_log" ||
+      artifact.kind === "candidate_diff" ||
+      artifact.kind === "diff"
+    )
       return yield* refused("Artifact not available.");
     return yield* store.readArtifact({
       threadId,
@@ -271,7 +333,25 @@ const make = Effect.gen(function* () {
     resolveAction,
     readForAgent,
     get: ({ threadId }: WorkbenchGetInput) => store.get(threadId),
-    readArtifact: store.readArtifact,
+    readArtifact: Effect.fn("WorkbenchService.readArtifact")(function* (
+      input: WorkbenchReadArtifactInput,
+    ) {
+      if (input.kind !== "gate_log") return yield* store.readArtifact(input);
+      const snapshot = yield* store.get(input.threadId);
+      const gate = snapshot.waves.find((w) => w.build?.gate.artifactId === input.artifactId);
+      const attempt = snapshot.attempts.find(
+        (a) => a.stage === "gate" && a.resultRef === input.artifactId,
+      );
+      const teamId = gate?.id ?? attempt?.waveId;
+      if (!teamId) return yield* refused("Unknown gate log.");
+      const {
+        teamId: _team,
+        kind,
+        ...page
+      } = yield* candidates.artifacts.read({ ...input, teamId });
+      if (kind !== "gates") return yield* refused("Unknown gate log.");
+      return { ...page, kind: "gate_log" as const };
+    }, Effect.mapError(Store.failure)),
     subscribe: ({ threadId }: WorkbenchSubscribeInput) => store.subscribe(threadId),
     recover: engine.start(),
   };

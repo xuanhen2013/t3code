@@ -4,14 +4,7 @@ import { useGT } from "gt-react";
 import { TerminalIcon } from "lucide-react";
 import { cn } from "../../../lib/utils";
 import { Badge } from "../../ui/badge";
-import {
-  Elapsed,
-  formatGateCommand,
-  ModelChip,
-  NodeStatus,
-  WorkerIcon,
-  WorkspaceBadge,
-} from "./BuildStatus";
+import { Elapsed, formatGateCommand, ModelChip, NodeStatus, WorkspaceBadge } from "./BuildStatus";
 import { useTeamVisibility } from "./BuildStatus";
 import { isNodeIsolated, linkRing, nodeInteraction, type Studio } from "./teamStudio";
 import { DiffTotals, LiveActivity, LiveDiff, useWorkerCheckout } from "./TeamWorkerActivity";
@@ -72,28 +65,13 @@ export function NodeCard({
         )}
       />
       <span className="flex w-full items-center gap-1.5">
-        {node.kind === "agent" ? (
-          <WorkerIcon />
-        ) : (
-          <span className="grid size-6 shrink-0 place-items-center rounded-lg bg-muted">
-            <TerminalIcon className="size-3.5" />
-          </span>
-        )}
-        <span className="me-auto truncate font-medium">
-          {node.kind === "agent"
-            ? (labels[node.capability] ?? node.capability)
-            : gt`Verification gate`}
-        </span>
+        {node.kind === "gate" && <TerminalIcon className="size-3.5" />}
+        <span className="me-auto truncate text-sm font-semibold">{node.title}</span>
         <NodeStatus status={status} />
       </span>
-      <span
-        className={cn(
-          "w-full font-semibold wrap-anywhere",
-          graph ? "truncate" : "line-clamp-2 text-sm",
-        )}
-      >
-        {node.title}
-      </span>
+      {!studio.build && node.kind === "agent" && (
+        <span className="truncate">{labels[node.capability]}</span>
+      )}
       {(state?.resolvedModel || state?.startedAt) && (
         <span className="flex w-full items-center justify-between gap-1.5">
           {state?.resolvedModel ? (
@@ -124,15 +102,41 @@ export function NodeCard({
           <DiffTotals {...stats} />
         ) : null}
       </span>
-      <span className="grid w-full min-w-0 border-t pt-1.5 text-muted-foreground">
-        {worker ? (
-          <LiveActivity environmentId={environmentId} threadId={worker} />
-        ) : (
-          <span className="truncate">
-            {(!selected && state?.output?.summary) || task || node.title}
+      {studio.build ? (
+        <span className="flex w-full items-center gap-1 overflow-hidden border-t pt-1.5 text-2xs text-muted-foreground">
+          <span className="min-w-0 truncate">{state?.resolvedModel?.model ?? node.title}</span> →
+          <span
+            className={cn(
+              "shrink-0",
+              studio.build.gate.status === "passed" && "text-success-foreground",
+              studio.build.gate.status === "failed" && "text-destructive-foreground",
+            )}
+          >{gt`CLI gate`}</span>{" "}
+          →
+          <span
+            className={cn(
+              "truncate",
+              studio.build.audit?.blocking === 0 && "text-success-foreground",
+            )}
+          >
+            {studio.build.fixRound > 0 &&
+            !studio.build.audit?.waived &&
+            studio.build.audit?.blocking
+              ? gt`Rework ${{ round: studio.build.fixRound }}/${{ max: studio.build.maxAutoFixRounds }}`
+              : gt`Audit` + " · " + studio.build.challenge.model}
           </span>
-        )}
-      </span>
+        </span>
+      ) : (
+        <span className="grid w-full min-w-0 border-t pt-1.5 text-muted-foreground">
+          {worker ? (
+            <LiveActivity environmentId={environmentId} threadId={worker} />
+          ) : (
+            <span className="truncate">
+              {(!selected && state?.output?.summary) || task || node.title}
+            </span>
+          )}
+        </span>
+      )}
     </button>
   );
 }

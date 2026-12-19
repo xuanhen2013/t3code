@@ -207,6 +207,84 @@ it.effect(
     }),
 );
 
+it.effect("revokes a Build worker's tool grant when it leaves its assigned worktree", () =>
+  Effect.gen(function* () {
+    const parent = ThreadId.make("thread:build-parent");
+    const worker = ThreadId.make("thread:build-slice-one");
+    const sibling = ThreadId.make("thread:build-slice-two");
+    const worktreePath = "/worktrees/build/slice-one";
+    let shell = {
+      ...McpToolAccessTestkit.liveThreadShell(worker),
+      worktreePath,
+      lineage: {
+        rootThreadId: parent,
+        parentThreadId: parent,
+        relationshipToParent: "subagent" as const,
+        workbenchWorker: true,
+      },
+    };
+    const modelSelection = shell.modelSelection;
+    const workbench = {
+      grant: (id: ThreadId) =>
+        Effect.succeed(
+          id === worker
+            ? {
+                wave: { kind: "build", parentThreadId: parent },
+                attempt: {
+                  childThreadId: worker,
+                  stage: "slice",
+                  readOnly: "isolated",
+                  worktreePath,
+                  model: modelSelection,
+                },
+                context: {
+                  cwd: "/project-root",
+                  build: {},
+                  grant: {
+                    runtimeMode: "full-access",
+                    interactionMode: "default",
+                    tools: ["t3_spec_read", "t3_submit_output"],
+                  },
+                },
+              }
+            : null,
+        ),
+    } as unknown as WorkbenchStore.WorkbenchStore["Service"];
+    const threads = {
+      getThreadShell: (id: ThreadId) =>
+        Effect.succeed(
+          id === worker
+            ? shell
+            : id === sibling
+              ? { ...shell, id: sibling, worktreePath: "/worktrees/build/slice-two" }
+              : id === parent
+                ? McpToolAccessTestkit.liveThreadShell(parent)
+                : null,
+        ),
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const policy = yield* TeamToolPolicy.make.pipe(
+      Effect.provideService(WorkbenchStore.WorkbenchStore, workbench),
+      Effect.provideService(ThreadManagement.ThreadManagementService, threads),
+    );
+    for (const request of directAndProxy("t3_spec_read")) {
+      expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(true);
+      expect(yield* policy(sibling, request.name, { arguments: request.payload })).toBe(false);
+    }
+    for (const [name, args] of [
+      ["workbench.resolveAction", {}],
+      ["t3_thread_read", { threadId: sibling }],
+    ] as const) {
+      for (const request of directAndProxy(name, args))
+        expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(false);
+    }
+    shell = { ...shell, modelSelection: { ...modelSelection, model: "different-model" } };
+    expect(yield* policy(worker, "t3_spec_read", { arguments: {} })).toBe(false);
+    shell = { ...shell, modelSelection, worktreePath: "/worktrees/build/slice-two" };
+    for (const request of directAndProxy("t3_spec_read"))
+      expect(yield* policy(worker, request.name, { arguments: request.payload })).toBe(false);
+  }),
+);
+
 it.effect("enforces workbench grants and fails closed for legacy workers over MCP", () =>
   Effect.gen(function* () {
     const parent = ThreadId.make("thread:coordinator");

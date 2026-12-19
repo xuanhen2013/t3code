@@ -56,7 +56,30 @@ export const ExecutionBudget = Schema.Struct({
   timeoutMs: PositiveInt.check(Schema.isLessThanOrEqualTo(3600000)),
 });
 export type ExecutionBudget = typeof ExecutionBudget.Type;
+export const BuildSlice = Schema.Struct({
+  id: Id,
+  title: Id,
+  task: Text,
+  dependsOn: Ids,
+  allowedPaths: Schema.optionalKey(Strings),
+  model: Schema.optionalKey(ModelSelection),
+  skillRefs: Schema.optionalKey(Schema.Array(SkillRef).check(Schema.isMaxLength(16))),
+});
+export type BuildSlice = typeof BuildSlice.Type;
+export const BuildGate = Schema.Struct({
+  executable: Text.check(Schema.isPattern(/^[^\x00\r\n]+$/)),
+  args: Schema.Array(
+    Schema.String.check(Schema.isMaxLength(8192), Schema.isPattern(/^[^\x00]*$/)),
+  ).check(Schema.isMaxLength(128)),
+});
+export type BuildGate = typeof BuildGate.Type;
 export const WaveOverrides = Schema.Struct({
+  slices: Schema.optionalKey(
+    Schema.Array(BuildSlice).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+  ),
+  gate: Schema.optionalKey(BuildGate),
+  challenge: Schema.optionalKey(ModelSelection),
+  maxAutoFixRounds: Schema.optionalKey(NonNegativeInt.check(Schema.isLessThanOrEqualTo(2))),
   participants: Schema.optionalKey(
     Schema.Array(ModelSelection).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   ),
@@ -231,12 +254,72 @@ export const WaitReason = Schema.Literals([
   "input_changed",
   "merge_conflict",
   "parent_busy",
+  "cleanup_pending",
   "parent_changed",
   "budget_exhausted",
   "paused",
 ]);
 export type WaitReason = typeof WaitReason.Type;
 const states = ["queued", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
+export const Candidate = Schema.Struct({
+  id: Id,
+  waveId: Id,
+  attemptId: Id,
+  repositories: Schema.Array(
+    Schema.Struct({ repoId: Id, baseSha: Sha, sealedSha: Sha, ref: Text }),
+  ),
+  diffStats: Schema.optionalKey(
+    Schema.Struct({
+      filesChanged: NonNegativeInt,
+      additions: NonNegativeInt,
+      deletions: NonNegativeInt,
+    }),
+  ),
+  patchArtifactId: Schema.optionalKey(Id),
+  gateSummary: Schema.optionalKey(Text),
+  auditSummary: Schema.optionalKey(Text),
+});
+export type Candidate = typeof Candidate.Type;
+export const AuditFinding = Schema.Struct({
+  severity: Schema.Literals(["p0", "p1", "p2"]),
+  file: Text,
+  line: Schema.optionalKey(PositiveInt),
+  title: Id,
+  evidence: Text,
+  suggestion: Text,
+  fingerprint: Id,
+});
+export type AuditFinding = typeof AuditFinding.Type;
+export const BuildState = Schema.Struct({
+  slices: Schema.Array(Schema.Struct({ id: Id, title: Id, dependsOn: Ids, model: ModelSelection })),
+  challenge: ModelSelection,
+  candidates: Schema.Array(Candidate),
+  candidateId: Schema.optionalKey(Id),
+  gate: Schema.Struct({
+    command: BuildGate,
+    status: Schema.Literals(["pending", "approval", "running", "passed", "failed", "unknown"]),
+    cwd: Schema.optionalKey(Text),
+    sha: Schema.optionalKey(Sha),
+    outputBytes: Schema.optionalKey(NonNegativeInt),
+    artifactId: Schema.optionalKey(Id),
+    exitCode: Schema.optionalKey(Schema.Int),
+    digest: Schema.optionalKey(Sha),
+  }),
+  audit: Schema.optionalKey(
+    Schema.Struct({
+      sha: Sha,
+      artifactId: Id,
+      blocking: NonNegativeInt,
+      waived: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  fixRound: NonNegativeInt,
+  maxAutoFixRounds: NonNegativeInt,
+  conflict: Schema.optionalKey(Schema.Struct({ worktreePath: Text, files: Strings })),
+  cleanupPending: Schema.optionalKey(Strings),
+  error: Schema.optionalKey(Text),
+});
+export type BuildState = typeof BuildState.Type;
 export const Wave = Schema.Struct({
   id: Id,
   specId: Id,
@@ -254,6 +337,7 @@ export const Wave = Schema.Struct({
   updatedAt: IsoDateTime,
   completedAt: Schema.optionalKey(IsoDateTime),
   summary: Schema.optionalKey(CouncilSummary),
+  build: Schema.optionalKey(BuildState),
   diversityUnverified: Schema.optionalKey(Schema.Boolean),
 });
 export type Wave = typeof Wave.Type;
@@ -271,24 +355,23 @@ export const Attempt = Schema.Struct({
   status: Schema.Literals([...states, "stale"]),
   resultRef: Schema.optionalKey(Id),
   candidateId: Schema.optionalKey(Id),
-  readOnly: Schema.Literals(["codex_sandbox", "claude_tools", "acp_readonly", "no_tools"]),
+  stage: Schema.optionalKey(
+    Schema.Literals(["slice", "compose", "resolve", "gate", "audit", "fix", "publish", "dispose"]),
+  ),
+  worktreePath: Schema.optionalKey(Text),
+  baseSha: Schema.optionalKey(Sha),
+  readOnly: Schema.Literals([
+    "isolated",
+    "codex_sandbox",
+    "claude_tools",
+    "acp_readonly",
+    "no_tools",
+  ]),
   error: Schema.optionalKey(Text),
   startedAt: Schema.optionalKey(IsoDateTime),
   completedAt: Schema.optionalKey(IsoDateTime),
 });
 export type Attempt = typeof Attempt.Type;
-export const Candidate = Schema.Struct({
-  id: Id,
-  waveId: Id,
-  attemptId: Id,
-  repositories: Schema.Array(
-    Schema.Struct({ repoId: Id, baseSha: Sha, sealedSha: Sha, ref: Text }),
-  ),
-  patchArtifactId: Schema.optionalKey(Id),
-  gateSummary: Schema.optionalKey(Text),
-  auditSummary: Schema.optionalKey(Text),
-});
-export type Candidate = typeof Candidate.Type;
 export const PendingAction = Schema.Struct({
   actionId: Id,
   kind: Schema.Literals([

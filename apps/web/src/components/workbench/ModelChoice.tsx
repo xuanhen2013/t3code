@@ -10,6 +10,7 @@ export function ModelChoice({
   disabled,
   onChange,
   compact = false,
+  autoLabel,
 }: {
   pool: Pool;
   value: ModelSelection | null;
@@ -17,6 +18,7 @@ export function ModelChoice({
   disabled: boolean;
   onChange: (next: ModelSelection | null) => void;
   compact?: boolean;
+  autoLabel?: string | undefined;
 }) {
   const gt = useGT();
   const index = pool.findIndex(
@@ -33,7 +35,7 @@ export function ModelChoice({
     >
       <SelectTrigger size="compact" variant={compact ? "ghost" : "default"} aria-label={label}>
         <span className="truncate">
-          {value?.model ?? (compact ? gt`Auto diversity` : gt`Auto`)}
+          {value?.model ?? autoLabel ?? (compact ? gt`Auto diversity` : gt`Auto`)}
         </span>
       </SelectTrigger>
       <SelectPopup align="end">

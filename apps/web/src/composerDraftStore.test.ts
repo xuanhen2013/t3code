@@ -1420,6 +1420,29 @@ describe("composerDraftStore draft promotion", () => {
 
   beforeEach(resetComposerDraftStore);
 
+  it("restores an armed Build command and model choice with the project draft", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "Implement the login flow");
+    const waveDraft = {
+      kind: "build" as const,
+      model: { instanceId: CODEX_INSTANCE, model: "gpt-5.4" },
+    };
+    store.setWaveDraft(draftId, waveDraft);
+
+    const saved = JSON.parse(
+      JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+    );
+    const restored = useComposerDraftStore.persist.getOptions().merge!(
+      saved,
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(restored.draftsByThreadKey[draftId]).toMatchObject({
+      prompt: "Implement the login flow",
+      waveDraft,
+    });
+  });
+
   it("stays on the draft until the server owns the send", () => {
     expect(
       resolveDraftPromotionNavigationTarget({

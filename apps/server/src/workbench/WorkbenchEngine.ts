@@ -18,6 +18,7 @@ import {
 import { applySpecPatch, specExcerpt } from "@t3tools/shared/workbench";
 import * as Schema from "effect/Schema";
 import * as Clock from "effect/Clock";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -26,6 +27,10 @@ import { reduceCouncil } from "./CouncilReducer.ts";
 import { reduceProbe, type ProbeOutput } from "./ProbeReducer.ts";
 import * as WorkbenchStore from "./WorkbenchStore.ts";
 import type { State, Transition, WorkbenchEffect } from "./WorkbenchStore.ts";
+import type * as FileSystem from "effect/FileSystem";
+import type * as Path from "effect/Path";
+import * as TeamWorkspaces from "../team/TeamWorkspaces.ts";
+import * as BuildRunner from "./BuildRunner.ts";
 import * as Workers from "./WorkbenchWorkers.ts";
 import { invalid, refused } from "./WorkbenchWorkers.ts";
 
@@ -470,18 +475,34 @@ export const make = Effect.gen(function* () {
   const store = yield* WorkbenchStore.WorkbenchStore;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   const scope = yield* Effect.scope;
-  const io = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
+  const io = yield* Effect.context<
+    ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  >();
+  const candidates = yield* TeamWorkspaces.makeCandidates.pipe(Effect.orDie);
+  // A cancelled dispatch can still own a scoped subprocess. Join its finalizers
+  // before archiving or inspecting the worktree, regardless of cleanup job order.
+  const running = new Map<string, Fiber.Fiber<unknown, unknown>>();
+  const stop = (attempt: Attempt) => {
+    const fiber = running.get(attempt.id);
+    return fiber && (attempt.status === "cancelled" || attempt.status === "stale")
+      ? Fiber.interrupt(fiber).pipe(Effect.asVoid)
+      : Effect.void;
+  };
+  const build = BuildRunner.make(store, workers, candidates, environmentId, stop);
   const jobs = new Set<string>();
   const dispatch = Effect.fn("WorkbenchEngine.dispatch")(function* (job: WorkbenchEffect) {
+    if (job.kind === "dispatch") running.set(job.attemptId, yield* Effect.fiber);
     const work = yield* store.work(job);
     if (!work) return;
     const { wave, attempt, projectId } = work;
     const resource = { threadId: job.threadId, waveId: job.waveId, projectId };
     if (job.kind === "cleanup") {
+      if (wave.kind === "build") yield* stop(attempt);
       yield* workers.cleanup(wave, attempt);
       yield* store.retire(job);
       return;
     }
+    if (wave.kind === "build") return yield* build(job);
     if (wave.status !== "running") return;
     const perform = Effect.gen(function* () {
       const begun = yield* store.transact(resource, (state) => {
@@ -508,7 +529,10 @@ export const make = Effect.gen(function* () {
         return;
       }
       const output = yield* workers.result(wave, { ...attempt, runId }, context, projectId);
-      yield* store.transact(resource, (state) => finishAttempt(environmentId, state, job, output));
+      if (output.kind === "opinion" || output.kind === "evidence")
+        yield* store.transact(resource, (state) =>
+          finishAttempt(environmentId, state, job, output),
+        );
     });
     const elapsed = attempt.startedAt
       ? (yield* Clock.currentTimeMillis) - Date.parse(attempt.startedAt)
@@ -557,7 +581,12 @@ export const make = Effect.gen(function* () {
             attemptId: job.attemptId,
           }),
         ),
-        Effect.ensuring(Effect.sync(() => void jobs.delete(key))),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (job.kind === "dispatch") running.delete(job.attemptId);
+            jobs.delete(key);
+          }),
+        ),
         // Leave a failed durable effect for recovery instead of spinning on the same I/O error.
         Effect.andThen(
           job.kind === "dispatch" ? Effect.suspend(() => start(job.waveId)) : Effect.void,
@@ -567,5 +596,5 @@ export const make = Effect.gen(function* () {
       );
     }
   });
-  return { start, workers, environmentId };
+  return { start, workers, environmentId, candidates };
 });

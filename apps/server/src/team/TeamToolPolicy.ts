@@ -4,6 +4,7 @@ import type { WorkerProfile, ThreadId, OrchestrationV2ThreadShell } from "@t3too
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
+import { matchesWorker } from "../workbench/WorkbenchToolPolicy.ts";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 
@@ -94,7 +95,7 @@ export const make = Effect.gen(function* () {
         const active = yield* workbench.grant(current);
         return (
           !!active &&
-          shell.lineage.parentThreadId === active.wave.parentThreadId &&
+          matchesWorker(shell, active) &&
           workbenchToolAllowed(active.context.grant.tools, name, payload)
         );
       }

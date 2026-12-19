@@ -131,11 +131,13 @@ export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase })
  * background work and goal.
  */
 export function ThreadNow({
+  build,
   attention,
   work,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
+  readonly build?: ThreadNowItem | null;
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly goal: ThreadNowItem | null;
@@ -143,6 +145,7 @@ export function ThreadNow({
   return (
     <>
       {attention ? <ThreadNowLine key={attention.id} item={attention} announce /> : null}
+      {build ? <ThreadNowLine item={build} /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>

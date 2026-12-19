@@ -1,6 +1,7 @@
 import { digestText } from "./TeamIdentity.ts";
 import { WorkbenchRpcError, type TeamDagNode, type TeamNodeState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Config from "effect/Config";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -89,17 +90,27 @@ export const runGate = Effect.fn("TeamGateRunner.runGate")(function* <E, R>(
   yield* input.onProgress(progress);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const run = Effect.gen(function* () {
-    const process = yield* spawner.spawn(
+    const systemRoot = yield* Config.String("SystemRoot").pipe(Config.withDefault(""));
+    const executablePath = yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin"));
+    const child = yield* spawner.spawn(
       ChildProcess.make(command.executable, [...command.args], {
         cwd,
         shell: false,
+        extendEnv: false,
+        env: {
+          PATH: executablePath,
+          ...(systemRoot ? { SystemRoot: systemRoot } : {}),
+          CI: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          LC_ALL: "C",
+        },
         stdin: "ignore",
         forceKillAfter: "2 seconds",
       }),
     );
     const chunks = Stream.merge(
-      process.stdout.pipe(Stream.decodeText()),
-      process.stderr.pipe(Stream.decodeText()),
+      child.stdout.pipe(Stream.decodeText()),
+      child.stderr.pipe(Stream.decodeText()),
     );
     yield* Stream.runForEach(chunks, (text) =>
       Effect.gen(function* () {
@@ -123,7 +134,7 @@ export const runGate = Effect.fn("TeamGateRunner.runGate")(function* <E, R>(
           });
       }),
     );
-    return yield* process.exitCode;
+    return yield* child.exitCode;
   });
   const exitCode = yield* run.pipe(Effect.scoped, Effect.timeout(timeout));
   const result = { ...progress, exitCode: Number(exitCode) };

@@ -1,10 +1,19 @@
 import { RegistryContext, useAtomInitialValues } from "@effect/atom-react";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+  AuthTerminalReadScope,
   EnvironmentId,
   ProviderInstanceId,
   ThreadId,
   WorkbenchRpcError,
+  type AuthEnvironmentScope,
+  type AuthSessionState,
   type AttemptSummary,
   type CouncilSummary,
   type PendingAction,
@@ -13,15 +22,23 @@ import {
   type WorkbenchGetResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { workbenchSnapshot, workbenchTime, workbenchWave } from "../../../test/workbenchFixtures";
+import {
+  workbenchBuildAttempts,
+  workbenchBuildState,
+  workbenchSnapshot,
+  workbenchTime,
+  workbenchWave,
+} from "../../../test/workbenchFixtures";
+import { useDiffPanelStore } from "../../diffPanelStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
 import { LivingSpecPanel } from "./LivingSpecPanel";
 import { CouncilCard } from "./CouncilCard";
 import { DiffAuditButton } from "./DiffAuditButton";
@@ -31,13 +48,41 @@ const threadId = ThreadId.make("workbench-panel-thread");
 const api = serverEnvironment.workbench;
 const digest = "a".repeat(64);
 
-function fixture(name: string, snapshot: WorkbenchGetResult, canOperate = true) {
+function fixture(
+  name: string,
+  snapshot: WorkbenchGetResult,
+  canOperate = true,
+  scopes?: readonly AuthEnvironmentScope[],
+) {
   const environmentId = EnvironmentId.make(`workbench-panel-${name}`);
   const ref = scopeThreadRef(environmentId, threadId);
   const registry = AtomRegistry.make();
   const atom = api.threadAtom(ref);
+  const grants = scopes ?? [
+    AuthOrchestrationReadScope,
+    AuthFilesystemReadScope,
+    AuthTerminalReadScope,
+    ...(canOperate
+      ? [AuthOrchestrationOperateScope, AuthSourceControlWriteScope, AuthTerminalOperateScope]
+      : []),
+  ];
+  const session: AuthSessionState = {
+    authenticated: true,
+    scopes: grants,
+    permissions: grants,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["bearer-access-token"],
+      sessionCookieName: "t3_session",
+    },
+  };
   function Seeded({ children }: { children: ReactNode }) {
     useAtomInitialValues([
+      Atom.initialValue(
+        environmentSession.sessionStateAtom(environmentId),
+        AsyncResult.success(session),
+      ),
       Atom.initialValue(atom, snapshot),
       Atom.initialValue(api.availableAtom(environmentId), true),
       Atom.initialValue(api.patchSpec.permissionAtom(environmentId), canOperate),
@@ -78,6 +123,562 @@ const proposalAction: PendingAction = {
 };
 
 describe("Living Spec", () => {
+  it("approves the displayed build gate using its bound action and digest", async () => {
+    const { audit: _audit, ...build } = workbenchBuildState();
+    const attempts = workbenchBuildAttempts().filter((attempt) => attempt.stage !== "audit");
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      status: "waiting",
+      waitReasons: ["approval"],
+      build,
+    });
+    const action: PendingAction = {
+      actionId: "gate-approval-1",
+      kind: "execute_gate",
+      waveId: wave.id,
+      digest: "d".repeat(64),
+    };
+    using test = fixture(
+      "build-gate-approval",
+      workbenchSnapshot(threadId, { waves: [wave], attempts, actions: [action] }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    await expect.element(screen.getByText(/npm test/).first()).toBeVisible();
+    await screen.getByRole("button", { name: /approve|run gate|run test/i }).click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    expect(resolve.mock.calls[0]?.[1]).toMatchObject({
+      environmentId: test.environmentId,
+      input: { threadId, requestId: expect.any(String), ...action, decision: "accept" },
+    });
+    using restricted = fixture(
+      "build-gate-read-only",
+      workbenchSnapshot(threadId, { waves: [wave], attempts, actions: [action] }),
+      false,
+    );
+    await screen.rerender(
+      restricted.wrap(<LivingSpecPanel {...restricted.ref} onClose={() => {}} />),
+    );
+    const approval = screen.getByRole("button", { name: /approve|run gate|run test/i });
+    if (approval.query()) await expect.element(approval).toBeDisabled();
+    using noTerminalOperate = fixture(
+      "build-gate-no-terminal-operation",
+      workbenchSnapshot(threadId, { waves: [wave], attempts, actions: [action] }),
+      true,
+      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthTerminalReadScope],
+    );
+    await screen.rerender(
+      noTerminalOperate.wrap(<LivingSpecPanel {...noTerminalOperate.ref} onClose={() => {}} />),
+    );
+    if (approval.query()) await expect.element(approval).toBeDisabled();
+  });
+
+  it("offers conflict repair and resolution checking against the current build revision", async () => {
+    const {
+      audit: _audit,
+      candidateId: _candidateId,
+      ...build
+    } = workbenchBuildState({
+      candidates: [],
+      gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
+      conflict: { worktreePath: "/project/conflict", files: ["src/auth.ts"] },
+    });
+    const attempts = workbenchBuildAttempts()
+      .filter((attempt) => attempt.stage !== "audit")
+      .map((attempt) =>
+        attempt.stage === "compose"
+          ? { ...attempt, status: "failed" as const, error: "Merge conflict" }
+          : attempt,
+      );
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      status: "waiting",
+      revision: 5,
+      waitReasons: ["merge_conflict"],
+      build,
+    });
+    using test = fixture(
+      "build-conflict",
+      workbenchSnapshot(threadId, { waves: [wave], attempts }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using control = vi
+      .spyOn(api.control, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    await expect.element(screen.getByText(/src\/auth\.ts/)).toBeVisible();
+    await screen
+      .getByRole("button", { name: /auto.*(fix|resolv)|(?:fix|resolv).*auto|fix conflict/i })
+      .click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledOnce());
+    expect(control.mock.calls[0]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 5,
+      command: "resolve_conflict",
+    });
+    await screen.getByRole("button", { name: /check.*(resolv|resolution)/i }).click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledTimes(2));
+    expect(control.mock.calls[1]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 5,
+      command: "check_resolution",
+    });
+  });
+
+  it("retains the publish approval after an RPC failure, allowing a retry", async () => {
+    const state = workbenchBuildState();
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      status: "waiting",
+      waitReasons: ["approval"],
+      build: {
+        ...state,
+        gate: { ...state.gate, status: "passed" },
+        audit: { ...state.audit!, blocking: 0 },
+      },
+    });
+    const action: PendingAction = {
+      actionId: "publish-approval-1",
+      kind: "publish_checkout",
+      waveId: wave.id,
+      digest: "d".repeat(64),
+    };
+    using test = fixture(
+      "build-publish-retry",
+      workbenchSnapshot(threadId, {
+        waves: [wave],
+        attempts: workbenchBuildAttempts(),
+        actions: [action],
+      }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValueOnce(
+        Effect.fail(new WorkbenchRpcError({ code: "unavailable", message: "Connection lost" })),
+      )
+      .mockReturnValue(Effect.succeed({ seq: 3, specRevision: 2 }));
+    const merge = screen.getByRole("button", { name: /merge|publish/i }).first();
+    await merge.click();
+    await expect.element(screen.getByText(/Connection lost/)).toBeVisible();
+    await merge.click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    for (const [, request] of resolve.mock.calls) {
+      expect(request.input).toMatchObject({ ...action, threadId, decision: "accept" });
+    }
+    expect(resolve.mock.calls[0]?.[1].input.requestId).not.toBe(
+      resolve.mock.calls[1]?.[1].input.requestId,
+    );
+    using noSourceControlWrite = fixture(
+      "build-publish-no-write",
+      workbenchSnapshot(threadId, {
+        waves: [wave],
+        attempts: workbenchBuildAttempts(),
+        actions: [action],
+      }),
+      true,
+      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthTerminalOperateScope],
+    );
+    await screen.rerender(
+      noSourceControlWrite.wrap(
+        <LivingSpecPanel {...noSourceControlWrite.ref} onClose={() => {}} />,
+      ),
+    );
+    const restrictedMerge = screen.getByRole("button", { name: /merge|publish/i }).first();
+    if (restrictedMerge.query()) await expect.element(restrictedMerge).toBeDisabled();
+  });
+
+  it("requests a fresh merge approval after keeping a patch for a dirty workspace", async () => {
+    const state = workbenchBuildState();
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      status: "waiting",
+      revision: 4,
+      waitReasons: ["parent_changed"],
+      publishOutcome: "patch_kept",
+      build: {
+        ...state,
+        gate: { ...state.gate, status: "passed", exitCode: 0 },
+        audit: { ...state.audit!, blocking: 0 },
+      },
+    });
+    const attempts = workbenchBuildAttempts();
+    using test = fixture(
+      "build-patch-kept",
+      workbenchSnapshot(threadId, { waves: [wave], attempts }),
+    );
+    await using screen = await render(
+      test.wrap(<LivingSpecPanel {...test.ref} onClose={() => {}} />),
+    );
+    using control = vi
+      .spyOn(api.control, "run")
+      .mockReturnValue(Effect.succeed({ seq: 2, specRevision: 2 }));
+    using resolve = vi
+      .spyOn(api.resolveAction, "run")
+      .mockReturnValue(Effect.succeed({ seq: 3, specRevision: 2 }));
+    await expect.element(screen.getByText(/patch.*kept|kept.*patch/i).first()).toBeVisible();
+    await screen.getByRole("button", { name: /retry.*merge|retry.*publish|^retry$/i }).click();
+    await vi.waitFor(() => expect(control).toHaveBeenCalledOnce());
+    expect(control.mock.calls[0]?.[1].input).toMatchObject({
+      threadId,
+      waveId: wave.id,
+      expectedRevision: 4,
+      command: "retry",
+    });
+    expect(resolve).not.toHaveBeenCalled();
+
+    const action: PendingAction = {
+      actionId: "new-publish-approval",
+      kind: "publish_checkout",
+      waveId: wave.id,
+      digest: "f".repeat(64),
+    };
+    using approval = fixture(
+      "build-patch-kept-reapproval",
+      workbenchSnapshot(threadId, {
+        waves: [{ ...wave, revision: 5, waitReasons: ["approval"] }],
+        attempts,
+        actions: [action],
+      }),
+    );
+    await screen.rerender(approval.wrap(<LivingSpecPanel {...approval.ref} onClose={() => {}} />));
+    await screen
+      .getByRole("button", { name: /merge|publish/i })
+      .first()
+      .click();
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+    expect(resolve.mock.calls[0]?.[1].input).toMatchObject({
+      ...action,
+      threadId,
+      decision: "accept",
+    });
+  });
+
+  it("inspects a slice's frozen diff, independent audit finding, and paged gate log", async () => {
+    const state = workbenchBuildState();
+    const sliceCandidate = {
+      ...state.candidates[0]!,
+      id: "candidate-api",
+      attemptId: "attempt-slice-api",
+      patchArtifactId: "slice-api-diff",
+    };
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      status: "waiting",
+      waitReasons: ["budget_exhausted"],
+      build: {
+        ...state,
+        candidates: [...state.candidates, sliceCandidate],
+        gate: { ...state.gate, status: "passed", exitCode: 0 },
+        maxAutoFixRounds: 1,
+      },
+    });
+    const attempts = workbenchBuildAttempts().map((attempt) =>
+      attempt.slotId === "slice-api" ? { ...attempt, candidateId: sliceCandidate.id } : attempt,
+    );
+    const snapshot = workbenchSnapshot(threadId, { waves: [wave], attempts });
+    using test = fixture("slice-inspector", snapshot);
+    const finding = {
+      severity: "p1",
+      file: "src/auth.ts",
+      line: 42,
+      title: "Missing session check",
+      evidence: "The endpoint accepts an absent session.",
+      suggestion: "Require a valid session.",
+      fingerprint: "auth-session-1",
+    };
+    const artifact = {
+      audit: JSON.stringify({ findings: [finding] }),
+      candidate_diff:
+        "diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1 +1 @@\n-old\n+new\n",
+      gate_log: "Tests passed\n",
+    };
+    using read = vi.spyOn(api.readArtifact, "run").mockImplementation((_registry, { input }) => {
+      const text = artifact[input.kind as keyof typeof artifact] ?? "";
+      const offset = input.byteOffset ?? 0;
+      const end = input.kind === "gate_log" && offset === 0 ? 6 : text.length;
+      return Effect.succeed({
+        artifactId: input.artifactId,
+        kind: input.kind,
+        text: text.slice(offset, end),
+        byteOffset: offset,
+        nextByteOffset: end,
+        totalBytes: text.length,
+        eof: end === text.length,
+      });
+    });
+    await using screen = await render(
+      test.wrap(
+        <div style={{ width: 960, height: 650 }}>
+          <LivingSpecPanel {...test.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+    await expect.element(screen.getByText(/CLI gate/i).first()).toBeVisible();
+    await expect.element(screen.getByText(/(?:rework|fix).*1\s*\/\s*1/i).first()).toBeVisible();
+    await screen
+      .getByRole("button", { name: /Implement API/i })
+      .first()
+      .click();
+    const details = screen.getByRole("complementary", { name: /(?:slice|node) details/i });
+    await expect.element(details).toBeVisible();
+    await details.getByRole("tab", { name: /diff|changes/i }).click();
+    await expect.element(details.getByText(/src\/auth\.ts/).first()).toBeVisible();
+    await vi.waitFor(() =>
+      expect(read.mock.calls.some(([, request]) => request.input.kind === "candidate_diff")).toBe(
+        true,
+      ),
+    );
+
+    await details.getByRole("tab", { name: /audit/i }).click();
+    await expect.element(details.getByText("Missing session check")).toBeVisible();
+    await expect.element(details.getByText(/claude-sonnet-4-6/)).toBeVisible();
+    await details.getByRole("tab", { name: /gate.*log|log/i }).click();
+    await expect.element(details.getByText(/Tests passed/)).toBeVisible();
+    expect(
+      read.mock.calls
+        .map(([, request]) => request.input)
+        .filter((input) => input.kind === "gate_log")
+        .map((input) => input.byteOffset),
+    ).toEqual([0, 6]);
+    await details.getByRole("button", { name: /open child thread/i }).click();
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, test.ref),
+    ).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "thread:thread-slice-api",
+      surfaces: expect.arrayContaining([
+        expect.objectContaining({ kind: "thread", threadId: ThreadId.make("thread-slice-api") }),
+      ]),
+    });
+    using noTerminalRead = fixture("slice-no-terminal-read", snapshot, true, [
+      AuthOrchestrationReadScope,
+      AuthOrchestrationOperateScope,
+      AuthFilesystemReadScope,
+    ]);
+    await screen.rerender(
+      noTerminalRead.wrap(
+        <div style={{ width: 960, height: 650 }}>
+          <LivingSpecPanel {...noTerminalRead.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+    await screen
+      .getByRole("button", { name: /Implement API/i })
+      .first()
+      .click();
+    const restricted = screen.getByRole("complementary", { name: /(?:slice|node) details/i });
+    await restricted.getByRole("tab", { name: /gate.*log|log/i }).click();
+    await expect.element(restricted.getByText(/terminal permission required/i)).toBeVisible();
+    expect(read.mock.calls.filter(([, request]) => request.input.kind === "gate_log")).toHaveLength(
+      2,
+    );
+  });
+
+  it("opens audit and gate shortcuts and reads a previous gate log through EOF", async () => {
+    const state = workbenchBuildState();
+    const wave = workbenchWave(threadId, {
+      kind: "build",
+      build: {
+        ...state,
+        gate: { ...state.gate, status: "running", artifactId: "gate-current", outputBytes: 4 },
+      },
+    });
+    const older: AttemptSummary = {
+      ...workbenchBuildAttempts()[2]!,
+      id: "gate-old",
+      slotId: "@gate",
+      stage: "gate",
+      status: "failed",
+      generation: 1,
+      resultRef: "gate-old-log",
+      completedAt: "2026-11-01T00:00:10.000Z",
+    };
+    const { completedAt: _completedAt, resultRef: _resultRef, ...running } = older;
+    const latest: AttemptSummary = {
+      ...running,
+      id: "gate-new",
+      status: "running",
+      generation: 2,
+      startedAt: "2026-11-01T00:00:20.000Z",
+    };
+    using test = fixture(
+      "gate-history",
+      workbenchSnapshot(threadId, {
+        waves: [wave],
+        attempts: [...workbenchBuildAttempts(), older, latest],
+      }),
+    );
+    const prefix = "历史检查\n";
+    const suffix = "Failed in auth\n";
+    const prefixBytes = new TextEncoder().encode(prefix).length;
+    const totalBytes = new TextEncoder().encode(prefix + suffix).length;
+    using read = vi.spyOn(api.readArtifact, "run").mockImplementation((_registry, { input }) => {
+      const offset = input.byteOffset ?? 0;
+      const historical = input.artifactId === "gate-old-log";
+      const text =
+        input.kind === "audit"
+          ? JSON.stringify({
+              findings: [
+                {
+                  severity: "p1",
+                  file: "src/auth.ts",
+                  line: 42,
+                  title: "Missing session check",
+                  evidence: "The endpoint accepts an absent session.",
+                  suggestion: "Require a valid session.",
+                  fingerprint: "auth-session-1",
+                },
+              ],
+            })
+          : historical
+            ? offset === 0
+              ? prefix
+              : suffix
+            : "new\n";
+      const nextByteOffset = offset + new TextEncoder().encode(text).length;
+      return Effect.succeed({
+        artifactId: input.artifactId,
+        kind: input.kind,
+        text,
+        byteOffset: offset,
+        nextByteOffset,
+        totalBytes: historical ? totalBytes : nextByteOffset,
+        eof: !historical || offset !== 0,
+      });
+    });
+    using _clock = vi
+      .spyOn(secondTick, "getSnapshot")
+      .mockReturnValue(Date.parse("2026-12-01T00:00:00.000Z"));
+    await using screen = await render(
+      test.wrap(
+        <div style={{ width: 960, height: 900 }}>
+          <LivingSpecPanel {...test.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+
+    await screen.getByRole("button", { name: /unresolved P0\/P1/i }).click();
+    const details = screen.getByRole("complementary", { name: /slice details/i });
+    await expect
+      .element(details.getByRole("tab", { name: "Audit" }))
+      .toHaveAttribute("aria-selected", "true");
+    await expect.element(details.getByText("Missing session check")).toBeVisible();
+    await screen.getByRole("button", { name: "Gate log", exact: true }).click();
+    await expect
+      .element(details.getByRole("tab", { name: "Gate log" }))
+      .toHaveAttribute("aria-selected", "true");
+    await expect.element(details.getByText("new")).toBeVisible();
+
+    await screen.getByRole("tab", { name: "Timeline" }).click();
+    const oldAttempt = screen.getByRole("button", { name: /CLI gate.*Attempt 1.*Failed/i });
+    const newAttempt = screen.getByRole("button", { name: /CLI gate.*Attempt 2.*Running/i });
+    await oldAttempt.click();
+    await expect.element(oldAttempt).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .element(details.getByRole("tab", { name: "Gate log" }))
+      .toHaveAttribute("aria-selected", "true");
+    await expect.element(details.getByText(/历史检查/)).toBeVisible();
+    await expect.element(details.getByText(/Failed in auth/)).toBeVisible();
+    expect(
+      read.mock.calls
+        .map(([, request]) => request.input)
+        .filter((input) => input.artifactId === "gate-old-log")
+        .map((input) => input.byteOffset),
+    ).toEqual([0, prefixBytes]);
+    await newAttempt.click();
+    await expect.element(newAttempt).toHaveAttribute("aria-pressed", "true");
+    await expect.element(details.getByText("new")).toBeVisible();
+  });
+
+  it("opens a running slice on its live uncommitted worktree changes", async () => {
+    const {
+      audit: _audit,
+      candidateId: _candidateId,
+      ...build
+    } = workbenchBuildState({
+      candidates: [],
+      gate: { command: { executable: "npm", args: ["test"] }, status: "pending" },
+    });
+    const { completedAt: _completedAt, ...pending } = workbenchBuildAttempts()[0]!;
+    const attempt = { ...pending, status: "running" as const };
+    const wave = workbenchWave(threadId, { kind: "build", build });
+    using test = fixture(
+      "live-slice-diff",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: [attempt] }),
+    );
+    const worker = scopeThreadRef(test.environmentId, attempt.childThreadId!);
+    useDiffPanelStore.getState().selectGitScope(worker, "branch");
+    using _selection = {
+      [Symbol.dispose]: () => useDiffPanelStore.getState().removeThread(worker),
+    };
+    await using screen = await render(
+      test.wrap(
+        <div style={{ width: 960, height: 650 }}>
+          <LivingSpecPanel {...test.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+    await screen
+      .getByRole("button", { name: /Implement API/i })
+      .first()
+      .click();
+    const details = screen.getByRole("complementary", { name: /slice details/i });
+    await expect
+      .element(details.getByRole("button", { name: /Diff scope: Uncommitted/i }))
+      .toBeVisible();
+  });
+
+  it("navigates dependencies and a previous slice attempt from the Build lenses", async () => {
+    const wave = workbenchWave(threadId, { kind: "build", build: workbenchBuildState() });
+    const attempts = workbenchBuildAttempts().map((attempt) =>
+      attempt.slotId === "slice-api"
+        ? { ...attempt, generation: 2, startedAt: "2026-11-01T00:00:20.000Z" }
+        : attempt,
+    );
+    const earlier = {
+      ...attempts.find((attempt) => attempt.slotId === "slice-api")!,
+      id: "attempt-slice-api-old",
+      generation: 1,
+      status: "failed" as const,
+      error: "Earlier build needs a migration",
+      startedAt: workbenchTime,
+      completedAt: "2026-11-01T00:00:10.000Z",
+    };
+    using test = fixture(
+      "build-lenses",
+      workbenchSnapshot(threadId, { waves: [wave], attempts: [earlier, ...attempts] }),
+    );
+    await using screen = await render(
+      test.wrap(
+        <div style={{ width: 960, height: 900 }}>
+          <LivingSpecPanel {...test.ref} onClose={() => {}} />
+        </div>,
+      ),
+    );
+    await screen.getByRole("tab", { name: /graph|dependencies/i }).click();
+    await expect.element(screen.getByText("Implement API").first()).toBeVisible();
+    await expect.element(screen.getByText("Build interface").first()).toBeVisible();
+    await screen
+      .getByRole("button", { name: /Implement API/i })
+      .first()
+      .click();
+    const details = screen.getByRole("complementary", { name: /(?:slice|node) details/i });
+    await expect.element(details).toBeVisible();
+    await screen.getByRole("tab", { name: /timeline/i }).click();
+    await screen.getByRole("button", { name: /Implement API.*Attempt 1.*Failed/i }).click();
+    await expect.element(details.getByText("Earlier build needs a migration")).toBeVisible();
+  });
+
   it.each([
     ["Living Spec", "活规格"],
     ["Release checklist", "Release checklist"],

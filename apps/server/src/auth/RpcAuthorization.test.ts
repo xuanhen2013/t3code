@@ -186,6 +186,7 @@ describe("workbench RPC grants", () => {
         const read = yield* clientWith([AuthOrchestrationReadScope]);
         for (const [kind, requiredPermission] of [
           ["diff", AuthFilesystemReadScope],
+          ["candidate_diff", AuthFilesystemReadScope],
           ["gate_log", AuthTerminalReadScope],
         ] as const) {
           expect(
@@ -242,6 +243,11 @@ describe("workbench RPC grants", () => {
         yield* authorized[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
           threadId,
           artifactId: "a",
+          kind: "candidate_diff",
+        });
+        yield* authorized[WORKBENCH_WS_METHODS.workbenchReadArtifact]({
+          threadId,
+          artifactId: "a",
           kind: "gate_log",
         });
         yield* authorized[WORKBENCH_WS_METHODS.workbenchResolveAction]({
@@ -252,7 +258,15 @@ describe("workbench RPC grants", () => {
           ...resolve,
           kind: "publish_checkout",
         });
-        expect(handled).toEqual(["resolve", "start", "artifact", "artifact", "resolve", "resolve"]);
+        expect(handled).toEqual([
+          "resolve",
+          "start",
+          "artifact",
+          "artifact",
+          "artifact",
+          "resolve",
+          "resolve",
+        ]);
       }).pipe(Effect.scoped),
   );
 });

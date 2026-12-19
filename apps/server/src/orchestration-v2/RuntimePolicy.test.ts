@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   EventId,
   type ManagedPolicySummary,
+  type Attempt,
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
@@ -11,6 +12,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
   ThreadId,
+  type Wave,
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as DateTime from "effect/DateTime";
@@ -30,7 +32,9 @@ import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import * as CodexAdapter from "./Adapters/CodexAdapter.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
+import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -189,6 +193,196 @@ const layerWithPolicy = (
   );
 
 const layerTest = layerWithPolicy();
+
+it.live("restricts a real Build grant to its worker, model and isolated checkout", () =>
+  Effect.gen(function* () {
+    const store = yield* WorkbenchStore.WorkbenchStore;
+    const parent = ThreadId.make("thread:build-parent");
+    const isolatedPath = "/worktrees/build/slice-one";
+    const frozen = {
+      specRevision: 0,
+      blockVersions: {},
+      sourceRefs: [],
+      artifactIds: [],
+      reads: [],
+      target: { kind: "spec" as const },
+    };
+    const participant = {
+      model: modelSelection,
+      modelIdentity: {
+        ...modelSelection,
+        driver: "codex",
+        confidence: "declared" as const,
+      },
+      readOnly: "isolated" as const,
+    };
+    const slice = {
+      id: "slice-one",
+      title: "Slice one",
+      task: "Build an isolated slice",
+      dependsOn: [],
+      model: modelSelection,
+    };
+    const seed = (
+      suffix: string,
+      runtimeMode: RuntimeMode,
+      options: {
+        startedAt?: string;
+        stage?: Attempt["stage"];
+        readOnly?: Attempt["readOnly"];
+      } = {},
+    ) => {
+      const child = ThreadId.make(`thread:build-${suffix}`);
+      const waveId = `wave:build-${suffix}`;
+      return store.transact({ threadId: parent, projectId }, (state) => {
+        const wave: Wave = {
+          id: waveId,
+          specId: state.spec.id,
+          parentThreadId: parent,
+          kind: "build",
+          intent: "Build an isolated slice",
+          input: frozen,
+          status: "running",
+          waitReasons: [],
+          publishOutcome: "none",
+          revision: 1,
+          round: 1,
+          budget: { maxAttempts: 4, maxRounds: 1, timeoutMs: 60000 },
+          createdAt: state.at,
+          updatedAt: state.at,
+          build: {
+            slices: [slice],
+            challenge: modelSelection,
+            candidates: [],
+            gate: { command: { executable: "node", args: [] }, status: "pending" },
+            fixRound: 0,
+            maxAutoFixRounds: 0,
+          },
+        };
+        const attempt: Attempt = {
+          id: `attempt:${suffix}`,
+          waveId,
+          slotId: "slice-one",
+          generation: 1,
+          round: 1,
+          input: frozen,
+          stage: options.stage ?? "slice",
+          model: modelSelection,
+          childThreadId: child,
+          status: "running",
+          readOnly: options.readOnly ?? "isolated",
+          worktreePath: isolatedPath,
+          ...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
+        };
+        return {
+          wave,
+          attempts: [attempt],
+          context: {
+            cwd: "/project-root",
+            packet: "Frozen Build input",
+            human: true,
+            skills: [],
+            grant: { runtimeMode, interactionMode: "default", tools: ["t3_spec_read"] },
+            build: {
+              checkout: {
+                canonicalRepoRoot: "/project-root",
+                parentCheckoutPath: "/project-root",
+                branch: "main",
+                baseHeadSha: "a".repeat(40),
+              },
+              slices: [slice],
+              participants: [participant],
+              reviewer: participant,
+              stamps: {},
+              fingerprints: [],
+              findings: [],
+            },
+          },
+        };
+      });
+    };
+
+    yield* seed("limited", "auto-accept-edits");
+    yield* seed("full", "full-access");
+    yield* seed("expired", "full-access", { startedAt: "2000-01-01T00:00:00.000Z" });
+    yield* seed("wrong-stage", "auto-accept-edits", { stage: "audit" });
+    yield* seed("wrong-access", "auto-accept-edits", { readOnly: "no_tools" });
+    const now = yield* DateTime.now;
+    const thread = {
+      ...makeThread({ now, worktreePath: isolatedPath, runtimeMode: "auto-accept-edits" }),
+      id: ThreadId.make("thread:build-limited"),
+      lineage: {
+        rootThreadId: parent,
+        parentThreadId: parent,
+        relationshipToParent: "subagent" as const,
+        workbenchWorker: true,
+      },
+    };
+    const grant = yield* store.grant(thread.id);
+    assert.equal(grant?.attempt.stage, "slice");
+    assert.equal(grant?.attempt.worktreePath, isolatedPath);
+    assert.equal(yield* store.grant(ThreadId.make("thread:build-expired")), null);
+
+    yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      for (const worker of [
+        thread,
+        { ...thread, id: ThreadId.make("thread:build-full"), runtimeMode: "full-access" as const },
+      ]) {
+        const resolved = yield* policy.resolve({ thread: worker, modelSelection });
+        assert.equal(resolved.cwd, isolatedPath);
+        assert.deepEqual(resolved.workspace?.extraRoots ?? [], []);
+        const turn = yield* CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-build-worker",
+          codexInput: [{ type: "text", text: "build" }],
+          runtimePolicy: resolved,
+          modelSelection,
+        });
+        assert.equal(turn.cwd, isolatedPath);
+        assert.equal(turn.sandboxPolicy?.type, "workspaceWrite");
+        if (turn.sandboxPolicy?.type === "workspaceWrite") {
+          assert.deepEqual(
+            (turn.sandboxPolicy.writableRoots ?? []).filter((root) => root !== isolatedPath),
+            [],
+          );
+          assert.isTrue(turn.sandboxPolicy.excludeSlashTmp);
+          assert.isTrue(turn.sandboxPolicy.excludeTmpdirEnvVar);
+        }
+      }
+      const siblingModel = { ...modelSelection, model: "other-model" };
+      for (const request of [
+        { thread: { ...thread, id: ThreadId.make("thread:build-unknown") }, modelSelection },
+        { thread: { ...thread, id: ThreadId.make("thread:build-expired") }, modelSelection },
+        { thread: { ...thread, id: ThreadId.make("thread:build-wrong-stage") }, modelSelection },
+        { thread: { ...thread, id: ThreadId.make("thread:build-wrong-access") }, modelSelection },
+        { thread: { ...thread, worktreePath: "/worktrees/build/slice-two" }, modelSelection },
+        {
+          thread: { ...thread, lineage: { ...thread.lineage, parentThreadId: thread.id } },
+          modelSelection,
+        },
+        { thread: { ...thread, modelSelection: siblingModel }, modelSelection: siblingModel },
+        { thread: { ...thread, modelSelection: siblingModel }, modelSelection },
+        { thread: { ...thread, providerInstanceId: grokInstanceId }, modelSelection },
+        { thread: { ...thread, runtimeMode: "full-access" as const }, modelSelection },
+      ]) {
+        const error = yield* policy.resolve(request).pipe(Effect.flip);
+        assert.equal(error._tag, "RuntimePolicyResolveError");
+      }
+    }).pipe(
+      Effect.provide(
+        layerWithPolicy().pipe(Layer.provide(Layer.succeed(WorkbenchStore.WorkbenchStore, store))),
+      ),
+    );
+  }).pipe(
+    Effect.provide(WorkbenchStore.layer),
+    Effect.scoped,
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "runtime-policy-build-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
 
 it.effect(
   "limits workbench workers to supported read-only providers in approval-required mode",

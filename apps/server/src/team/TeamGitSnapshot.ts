@@ -124,6 +124,7 @@ export const snapshotWorker = Effect.fn("TeamGitSnapshot.snapshotWorker")(functi
   readonly writePolicy: WorkerProfile["writePolicy"];
   readonly allowedPaths: readonly string[];
   readonly allowedPathsOverride?: readonly string[] | undefined;
+  readonly requireChanges?: boolean;
 }) {
   const { cwd, baseHeadSha, teamId, nodeId, attempt, checkout } = input;
   if (!safeId(teamId) || !safeId(nodeId) || !Number.isSafeInteger(attempt) || attempt < 1)
@@ -131,6 +132,7 @@ export const snapshotWorker = Effect.fn("TeamGitSnapshot.snapshotWorker")(functi
   const fs = yield* FileSystem.FileSystem;
   const actual = yield* freezeCheckout(cwd);
   if (
+    actual.branch !== "HEAD" ||
     actual.parentCheckoutPath !== (yield* fs.realPath(cwd)) ||
     actual.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
     actual.parentCheckoutPath === checkout.parentCheckoutPath ||
@@ -141,8 +143,10 @@ export const snapshotWorker = Effect.fn("TeamGitSnapshot.snapshotWorker")(functi
   yield* git(cwd, ["merge-base", "--is-ancestor", baseHeadSha, actual.baseHeadSha]);
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-team-index-" });
   const env = { GIT_INDEX_FILE: NodePath.join(dir, "index") };
-  // Start with the worker HEAD so tracked files that became ignored stay tracked.
-  yield* git(cwd, ["read-tree", actual.baseHeadSha], env);
+  // Seed the temporary index from the real index. This retains even explicitly
+  // staged ignored files while leaving the worker's staging area untouched.
+  const index = yield* git(cwd, ["write-tree"]);
+  yield* git(cwd, ["read-tree", index], env);
   yield* git(cwd, ["add", "-A", "--", "."], env);
   const tree = yield* git(cwd, ["write-tree"], env);
   const changed = (to: string) =>
@@ -167,8 +171,13 @@ export const snapshotWorker = Effect.fn("TeamGitSnapshot.snapshotWorker")(functi
     if (!matches(file, input.allowedPaths) || !matches(file, input.allowedPathsOverride ?? []))
       return yield* new TeamGitError({ operation: "allowedPaths" });
   }
-  if ((yield* git(cwd, ["rev-parse", "HEAD"])) !== actual.baseHeadSha)
+  if (
+    (yield* git(cwd, ["rev-parse", "HEAD"])) !== actual.baseHeadSha ||
+    (yield* git(cwd, ["write-tree"])) !== index
+  )
     return yield* new TeamGitError({ operation: "worker HEAD changed" });
+  if (input.requireChanges && !files.length)
+    return yield* new TeamGitError({ operation: "no changes" });
   const ref = snapshotRef(teamId, nodeId, attempt);
   const existing = yield* gitResult(cwd, ["rev-parse", "--verify", "--quiet", ref]);
   if (existing.code === 0) {

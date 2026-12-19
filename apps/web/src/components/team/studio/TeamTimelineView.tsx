@@ -39,6 +39,29 @@ type Segment = Pick<
   "attempt" | "nodeId" | "startedAt" | "reqVersion" | "diffStats"
 > &
   Pick<TeamNodeState, "status" | "completedAt">;
+// A brief attempt can be narrower than one pixel on a long-running trace.
+// Reserve a readable target, using another row only where the targets collide.
+function layoutAttempts(attempts: readonly Segment[], start: number, span: number, now: number) {
+  const lanes: number[] = [];
+  const entries = attempts.map((attempt) => {
+    const begin = attempt.startedAt ?? attempt.completedAt;
+    const left = begin ? Math.min(90, ((Date.parse(begin) - start) / span) * 100) : 0;
+    const end = attempt.completedAt ? Date.parse(attempt.completedAt) : now;
+    const right = Math.max(left + 10, ((end - start) / span) * 100);
+    const available = lanes.findIndex((until) => until <= left);
+    const lane = available === -1 ? lanes.length : available;
+    lanes[lane] = right;
+    return {
+      attempt,
+      style: {
+        left: left + "%",
+        width: right - left + "%",
+        top: 0.625 + 2 * lane + "rem",
+      },
+    };
+  });
+  return { entries, height: 3 + Math.max(0, lanes.length - 1) * 2 + "rem" };
+}
 function milestoneIcon(kind: TeamTimelineEvent["kind"]) {
   if (kind.startsWith("merge")) return MergeIcon;
   if (kind.startsWith("gate")) return TerminalIcon;
@@ -161,18 +184,19 @@ function Trace({ studio, now }: { studio: Studio; now: number }) {
           <div className="relative divide-y">
             {ids.map((id) => {
               const node = nodes.find((n) => n.id === id);
-              const attempts = segments.filter((s) => s.nodeId === id);
+              const { entries, height } = layoutAttempts(
+                segments.filter((s) => s.nodeId === id),
+                start,
+                span,
+                now,
+              );
               return (
-                <div className="flex h-12 items-center" key={id}>
+                <div className="flex items-center" key={id} style={{ height }}>
                   <span className="sticky start-0 z-10 w-24 truncate bg-card px-2 font-medium @[480px]:w-32">
                     {node?.title ?? id}
                   </span>
                   <div className="relative me-3 h-full flex-1 border-s">
-                    {attempts.map((attempt) => {
-                      const begin = Date.parse(
-                        attempt.startedAt ?? attempt.completedAt ?? run.createdAt,
-                      );
-                      const end = attempt.completedAt ? Date.parse(attempt.completedAt) : now;
+                    {entries.map(({ attempt, style }) => {
                       const label =
                         (node?.title ?? id) +
                         " · " +
@@ -196,14 +220,11 @@ function Trace({ studio, now }: { studio: Studio; now: number }) {
                             (ui.selectedAttempt ?? run.nodeStates[id]?.attempt) === attempt.attempt
                           }
                           className={cn(
-                            "absolute top-2.5 flex h-7 min-w-1 cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-md border font-medium hover:ring-1 hover:ring-inset aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-info",
+                            "absolute flex h-7 cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-md border font-medium hover:ring-1 hover:ring-inset aria-pressed:ring-2 aria-pressed:ring-inset aria-pressed:ring-info",
                             colors[attempt.status],
                             linkRing,
                           )}
-                          style={{
-                            left: percent(begin),
-                            width: Math.max(0, ((end - begin) / span) * 100) + "%",
-                          }}
+                          style={style}
                         >
                           <span className="truncate">#{attempt.attempt}</span>
                           {attempt.diffStats && <DiffTotals {...attempt.diffStats} />}

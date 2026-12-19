@@ -1,5 +1,11 @@
 import {
   Attempt,
+  ModelSelection,
+  ModelIdentity,
+  BuildGate,
+  BuildSlice,
+  TeamIntegrationState,
+  AuditFinding,
   Opinion,
   PendingAction,
   ProviderInteractionMode,
@@ -39,9 +45,54 @@ import { utf8Page } from "../team/TeamArtifacts.ts";
 import { digestText, uniqueId } from "../team/TeamIdentity.ts";
 import { migrate } from "./WorkbenchMigrations.ts";
 
+const Participant = Schema.Struct({
+  model: ModelSelection,
+  modelIdentity: ModelIdentity,
+  readOnly: Attempt.fields.readOnly,
+});
+const Stamp = Schema.Struct({
+  head: Schema.String,
+  index: Schema.String,
+  tree: Schema.String,
+  all: Schema.String,
+});
+const BuildPlan = Schema.Struct({
+  checkout: Schema.Struct({
+    canonicalRepoRoot: Schema.String,
+    parentCheckoutPath: Schema.String,
+    branch: Schema.String,
+    baseHeadSha: Schema.String,
+  }),
+  slices: Schema.Array(BuildSlice),
+  gateTemplate: Schema.optionalKey(BuildGate),
+  participants: Schema.Array(Participant),
+  reviewer: Participant,
+  stamps: Schema.Record(Schema.String, Stamp),
+  fingerprints: Schema.Array(Schema.String),
+  staleSlices: Schema.optionalKey(Schema.Array(Schema.String)),
+  findings: Schema.Array(AuditFinding),
+  composition: Schema.optionalKey(
+    Schema.Struct({
+      forSlice: Schema.optionalKey(Schema.String),
+      id: Schema.String,
+      ids: Schema.Array(Schema.String),
+      index: Schema.Int,
+      integration: Schema.optionalKey(
+        Schema.Struct({
+          ...TeamIntegrationState.fields,
+          preservedIndex: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
+  approval: Schema.optionalKey(PendingAction),
+  publishIntent: Schema.optionalKey(Schema.String),
+});
+export type BuildPlan = typeof BuildPlan.Type;
 const WaveContext = Schema.Struct({
   cwd: Schema.String,
   packet: Schema.String,
+  build: Schema.optionalKey(BuildPlan),
   skills: Schema.Array(SkillRef),
   human: Schema.Boolean,
   grant: Schema.Struct({
@@ -218,7 +269,9 @@ const load = Effect.fn("WorkbenchStore.load")(function* (
     : [];
   if (waveId && !record)
     return yield* new WorkbenchRpcError({ code: "not_found", message: "Wave not found." });
-  const rows = waveId ? yield* sql<Row>`SELECT data FROM attempts WHERE wave_id=${waveId}` : [];
+  const rows = waveId
+    ? yield* sql<Row>`SELECT data FROM attempts WHERE wave_id=${waveId} ORDER BY rowid`
+    : [];
   const opinions = new Map<string, Opinion>();
   const wave = record ? decodeWave(record.data) : undefined;
   const target = wave?.input.target;
@@ -348,6 +401,51 @@ const commit = Effect.fn("WorkbenchStore.commit")(function* (
   return { result, notice };
 });
 
+function invalidateBuild(
+  state: State,
+  changed: ReadonlySet<string>,
+  global: boolean,
+): Transition | null {
+  const wave = state.wave!;
+  const plan = state.context?.build;
+  if (!plan || !wave.build || (!global && !wave.input.reads.some((id) => changed.has(id))))
+    return null;
+  if (plan.publishIntent)
+    throw new WorkbenchRpcError({
+      code: "invalid_state",
+      message: "Publication in progress. Retry the edit after the checkout settles.",
+    });
+  const affected = new Set<string>(plan.staleSlices);
+  for (const slice of plan.slices) {
+    if (global || changed.has(slice.id) || slice.dependsOn.some((d) => affected.has(d)))
+      affected.add(slice.id);
+  }
+  const attempts = state.attempts
+    .filter((a) => a.stage !== "slice" || affected.has(a.slotId))
+    .map((a) => ({ ...a, status: "stale" as const, completedAt: state.at }));
+  const live = state.attempts.some(
+    (a) =>
+      a.stage === "slice" &&
+      !affected.has(a.slotId) &&
+      (a.status === "running" || a.status === "queued"),
+  );
+  const { candidateId: _candidate, audit: _audit, conflict: _conflict, ...build } = wave.build;
+  const { approval: _approval, composition: _composition, ...rest } = plan;
+  const remove = state.actions.find((a) => a.waveId === wave.id);
+  return {
+    wave: {
+      ...wave,
+      revision: wave.revision + 1,
+      updatedAt: state.at,
+      status: live ? "running" : "waiting",
+      waitReasons: ["input_changed"],
+      build: { ...build, gate: { command: build.gate.command, status: "pending" } },
+    },
+    attempts,
+    context: { ...state.context!, build: { ...rest, staleSlices: [...affected] } },
+    ...(remove ? { removeAction: remove.actionId } : {}),
+  };
+}
 const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -419,7 +517,7 @@ const make = Effect.gen(function* () {
       const transaction = yield* sql.withTransaction(
         Effect.gen(function* () {
           const prior = request ? yield* receiptFor(sql, request) : null;
-          if (prior) return { result: prior, notice: null };
+          if (prior) return { result: prior, notices: [] };
           const { state, seq } = yield* load(
             sql,
             resource,
@@ -428,12 +526,43 @@ const make = Effect.gen(function* () {
           const change = yield* Effect.try({ try: () => reduce(state), catch: failure });
           if (!change) return null;
           const outcome = yield* commit(sql, state, change, seq + 1);
+          const notices = [outcome.notice];
+          const semantic =
+            change.edits?.filter(
+              (edit) => edit.change && edit.change.toRevision !== edit.change.fromRevision,
+            ) ?? [];
+          if (semantic.length) {
+            const changed = new Set(semantic.flatMap((e) => e.change!.changedBlockIds));
+            const global = semantic.some((e) =>
+              [e.block, e.removed, ...state.spec.blocks.filter((b) => changed.has(b.blockId))].some(
+                (b) => b?.kind === "goal" || b?.kind === "decision",
+              ),
+            );
+            const builds = yield* sql<{
+              id: string;
+            }>`SELECT id FROM waves WHERE thread_id=${resource.threadId} AND status IN ('running','waiting','queued') AND json_extract(data,'$.kind')='build'`;
+            for (const { id } of builds) {
+              const current = yield* load(
+                sql,
+                { threadId: resource.threadId, projectId: resource.projectId, waveId: id },
+                state.at,
+              );
+              const invalidated = yield* Effect.try({
+                try: () => invalidateBuild(current.state, changed, global),
+                catch: failure,
+              });
+              if (invalidated)
+                notices.push(
+                  (yield* commit(sql, current.state, invalidated, current.seq + 1)).notice,
+                );
+            }
+          }
           if (request)
             yield* sql`INSERT INTO receipts VALUES(${resource.threadId},${request.requestId},${request.requestDigest},${yield* encodeJson(outcome.result)})`;
-          return outcome;
+          return { result: outcome.result, notices };
         }),
       );
-      if (transaction?.notice) yield* PubSub.publish(changes, transaction.notice);
+      for (const notice of transaction?.notices ?? []) yield* PubSub.publish(changes, notice);
       return transaction?.result ?? null;
     },
     Effect.uninterruptible,
@@ -471,7 +600,7 @@ const make = Effect.gen(function* () {
     return yield* sql<WorkbenchEffect>`SELECT w.thread_id AS threadId,w.id AS waveId,a.id AS attemptId,e.generation,e.kind
  FROM effects e JOIN attempts a ON e.attempt_id=a.id JOIN waves w ON w.id=a.wave_id
  WHERE e.generation=a.generation AND (e.kind='cleanup' OR
-    (w.status='running' AND a.status IN ('queued','running','waiting')
+    ((w.status='running' OR json_extract(a.data,'$.stage')='dispose') AND a.status IN ('queued','running','waiting')
     AND NOT EXISTS (SELECT 1 FROM attempts newer WHERE newer.wave_id=a.wave_id
       AND newer.slot_id=a.slot_id AND newer.generation>a.generation)))
  ${waveId ? sql`AND w.id=${waveId}` : sql``}`;
@@ -496,6 +625,11 @@ const make = Effect.gen(function* () {
         }
       : null;
   }, Effect.mapError(failure));
+  const attemptsFor = Effect.fn("WorkbenchStore.attemptsFor")(function* (waveId: string) {
+    const sql = yield* open;
+    const rows = yield* sql<Row>`SELECT data FROM attempts WHERE wave_id=${waveId} ORDER BY rowid`;
+    return rows.map((row) => decodeAttempt(row.data));
+  }, Effect.mapError(failure));
   const grant = Effect.fn("WorkbenchStore.grant")(function* (child: ThreadId) {
     if (!exists) return null;
     const sql = yield* open;
@@ -503,7 +637,8 @@ const make = Effect.gen(function* () {
       context: string;
       wave: string;
       startedAt: string | null;
-    }>`SELECT w.context,w.data AS wave,json_extract(a.data,'$.startedAt') AS startedAt
+      attempt: string;
+    }>`SELECT w.context,w.data AS wave,a.data AS attempt,json_extract(a.data,'$.startedAt') AS startedAt
  FROM attempts a JOIN waves w ON w.id=a.wave_id
  JOIN effects e ON e.attempt_id=a.id AND e.generation=a.generation AND e.kind='dispatch'
  WHERE a.child_thread_id=${child} AND a.status='running' AND w.status IN ('running','waiting')
@@ -517,7 +652,7 @@ const make = Effect.gen(function* () {
         DateTime.toEpochMillis(yield* DateTime.now)
     )
       return null;
-    return { context: decodeContext(row.context), wave };
+    return { context: decodeContext(row.context), wave, attempt: decodeAttempt(row.attempt) };
   }, Effect.mapError(failure));
   const retire = Effect.fn("WorkbenchStore.retire")(function* (job: WorkbenchEffect) {
     const sql = yield* open;
@@ -557,6 +692,7 @@ const make = Effect.gen(function* () {
     subscribe,
     effects: (waveId?: string) => listEffects(waveId),
     work,
+    attemptsFor,
     retire,
     grant,
     artifact,

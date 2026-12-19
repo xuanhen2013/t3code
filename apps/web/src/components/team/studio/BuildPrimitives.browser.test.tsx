@@ -4,12 +4,14 @@ import {
   EnvironmentId,
   ProjectId,
   ThreadId,
+  WorkbenchRpcError,
   type AuthSessionState,
   type BuildRun,
   type TeamDagNode,
   type TeamNodeState,
   type TeamRunHistory,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -17,6 +19,8 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../../test/render";
 import { environmentSession } from "../../../state/session";
+import { serverEnvironment } from "../../../state/server";
+import { GateLog } from "./GateLog";
 import { TeamConvergenceSpine } from "./TeamConvergenceSpine";
 import TeamGraphView from "./TeamGraphView";
 import { TeamNodeInspectorDrawer } from "./TeamNodeInspectorDrawer";
@@ -119,6 +123,53 @@ const records: TeamRunHistory = {
     },
   ],
 };
+
+it("retries a failed gate log read and joins all artifact pages", async () => {
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const output = "FAIL auth test\nExpected a valid session\n";
+  let fail = true;
+  using read = vi
+    .spyOn(serverEnvironment.workbench.readArtifact, "run")
+    .mockImplementation((_registry, { input }) => {
+      if (fail) {
+        fail = false;
+        return Effect.fail(new WorkbenchRpcError({ code: "unavailable", message: "Disconnected" }));
+      }
+      const offset = input.byteOffset ?? 0;
+      const end = offset === 0 ? 15 : output.length;
+      return Effect.succeed({
+        artifactId: input.artifactId,
+        kind: "gate_log",
+        text: output.slice(offset, end),
+        byteOffset: offset,
+        nextByteOffset: end,
+        totalBytes: output.length,
+        eof: end === output.length,
+      });
+    });
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <GateLog
+        environmentId={environmentId}
+        threadId={parentThreadId}
+        gate={{
+          artifactId: "gate-output",
+          outputBytes: output.length,
+          tailPreview: "",
+          exitCode: 1,
+        }}
+      />
+    </RegistryContext>,
+  );
+  await screen.getByRole("button", { name: "Retry loading output" }).click();
+  await expect.element(screen.getByText(/Expected a valid session/)).toBeVisible();
+  expect(read.mock.calls.map(([, request]) => request.input)).toMatchObject([
+    { threadId: parentThreadId, kind: "gate_log", artifactId: "gate-output", byteOffset: 0 },
+    { threadId: parentThreadId, kind: "gate_log", artifactId: "gate-output", byteOffset: 0 },
+    { threadId: parentThreadId, kind: "gate_log", artifactId: "gate-output", byteOffset: 15 },
+  ]);
+});
 
 it("connects Build graph, gate details and historical timeline selection", async () => {
   const registry = AtomRegistry.make();

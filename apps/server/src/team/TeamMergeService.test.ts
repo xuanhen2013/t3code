@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -160,6 +160,68 @@ describe("TeamMergeService", () => {
       assert.equal(git(f.repo, "rev-parse", "HEAD"), f.checkout.baseHeadSha);
       assert.equal(git(f.repo, "status", "--porcelain=v1"), "");
       assert.equal(NodeFS.readFileSync(NodePath.join(f.repo, "shared.txt"), "utf8"), "base\n");
+
+      const unresolved = yield* TeamMergeService.resolveMerge(conflicted, second.sha).pipe(
+        Effect.flip,
+      );
+      expect(unresolved).toMatchObject({ operation: "unresolved conflicts" });
+      NodeFS.writeFileSync(NodePath.join(conflicted.worktreePath, "shared.txt"), "resolved\n");
+      git(conflicted.worktreePath, "add", "shared.txt");
+      const resolved = yield* TeamMergeService.resolveMerge(conflicted, second.sha);
+      assert.deepEqual(resolved.conflictedFiles, []);
+      assert.isNull(resolved.patchArtifactId);
+      assert.notEqual(resolved.integratedSha, one.integratedSha);
+      assert.equal(
+        git(resolved.worktreePath, "show", "-s", "--format=%P", resolved.integratedSha!),
+        `${one.integratedSha} ${second.sha}`,
+      );
+      assert.equal(yield* TeamMergeService.verifyIntegration(resolved), resolved.integratedSha);
+      assert.equal(git(f.repo, "rev-parse", "HEAD"), f.checkout.baseHeadSha);
+      assert.equal(NodeFS.readFileSync(NodePath.join(f.repo, "shared.txt"), "utf8"), "base\n");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("does not publish over an active or independently advanced parent", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      NodeFS.writeFileSync(NodePath.join(f.workerA, "result.txt"), "integrated\n");
+      const worker = yield* f.makeSnapshot(f.workerA, "first");
+      const integration = yield* TeamMergeService.mergeSnapshot({
+        integration: f.integration,
+        sha: worker.sha,
+        teamId,
+        artifacts: f.artifacts,
+      });
+      const publish = (busy: boolean) =>
+        TeamMergeService.publishIntegration({
+          checkout: f.checkout,
+          integration,
+          assertCheckoutIdle: () => (busy ? Effect.fail("busy" as const) : Effect.void),
+          refreshStatus: () => Effect.void,
+        });
+
+      assert.equal(yield* publish(true).pipe(Effect.flip), "busy");
+      assert.equal(git(f.repo, "rev-parse", "HEAD"), f.checkout.baseHeadSha);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(f.repo, "result.txt")));
+
+      NodeFS.writeFileSync(NodePath.join(f.repo, "parent.txt"), "independent\n");
+      git(f.repo, "add", "parent.txt");
+      git(f.repo, "commit", "-qm", "advance parent");
+      const advanced = git(f.repo, "rev-parse", "HEAD");
+      const blocked = yield* publish(false);
+      assert.equal(blocked.status, "paused_dirty_parent");
+      assert.deepEqual(blocked.dirtyParentFiles, []);
+      assert.equal(git(f.repo, "rev-parse", "HEAD"), advanced);
+      assert.equal(git(f.repo, "status", "--porcelain=v1"), "");
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(f.repo, "parent.txt"), "utf8"),
+        "independent\n",
+      );
+      assert.isFalse(NodeFS.existsSync(NodePath.join(f.repo, "result.txt")));
+      assert.equal(
+        yield* TeamMergeService.verifyIntegration(integration),
+        integration.integratedSha,
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -257,6 +319,40 @@ describe("TeamMergeService", () => {
       assert.isTrue(yield* cleanup());
       assert.isFalse(NodeFS.existsSync(f.workerA));
       assert.notInclude(git(f.repo, "worktree", "list", "--porcelain"), f.workerA);
+      assert.equal(git(f.repo, "rev-parse", "HEAD"), f.checkout.baseHeadSha);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("tracks managed gate output added or changed after a worktree was sealed", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const known = NodePath.join(f.workerA, "known.txt");
+      const ignored = NodePath.join(f.workerA, "ignored.txt");
+      const unknown = NodePath.join(f.workerA, "unknown.txt");
+      NodeFS.writeFileSync(known, "sealed result\n");
+      NodeFS.writeFileSync(ignored, "sealed ignored data\n");
+      const sealed = yield* TeamWorkspaceCleanup.contentStamp(f.workerA, true);
+      const cleanup = () =>
+        TeamWorkspaceCleanup.cleanupWorkspace({
+          checkout: f.checkout,
+          worktreePath: f.workerA,
+          ownedRoot: f.baseDir,
+          assertCheckoutIdle: () => Effect.void,
+          archived: true,
+          sealed,
+        });
+
+      NodeFS.writeFileSync(unknown, "later user data\n");
+      assert.isFalse(yield* cleanup());
+      assert.equal(NodeFS.readFileSync(unknown, "utf8"), "later user data\n");
+      assert.equal(NodeFS.readFileSync(known, "utf8"), "sealed result\n");
+      NodeFS.rmSync(unknown);
+      NodeFS.writeFileSync(ignored, "changed ignored data\n");
+      assert.isFalse(yield* cleanup());
+      assert.equal(NodeFS.readFileSync(ignored, "utf8"), "changed ignored data\n");
+      NodeFS.writeFileSync(ignored, "sealed ignored data\n");
+      assert.isTrue(yield* cleanup());
+      assert.isFalse(NodeFS.existsSync(f.workerA));
       assert.equal(git(f.repo, "rev-parse", "HEAD"), f.checkout.baseHeadSha);
     }).pipe(Effect.provide(layerTest)),
   );

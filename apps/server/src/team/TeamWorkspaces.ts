@@ -1,14 +1,7 @@
-import { digestText, uniqueId } from "./TeamIdentity.ts";
-import * as Schema from "effect/Schema";
-import type {
-  TeamIntegrationState,
-  TeamPendingAction,
-  BuildRun,
-  TeamDagNode,
-  ThreadId,
-} from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import { digestText } from "./TeamIdentity.ts";
+import type { TeamIntegrationState, ThreadId, Candidate, BuildGate } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -17,32 +10,41 @@ import { assertCheckoutIdle } from "../git/sharedCheckoutGuard.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TeamArtifacts from "./TeamArtifacts.ts";
 import { WorkbenchRpcError } from "@t3tools/contracts";
 import {
   freezeCheckout,
+  filesOf,
   gitResult,
   snapshotWorker,
   safeId,
   snapshotRef,
   dirtyFiles,
+  git,
+  TeamGitError,
   type FrozenCheckout,
 } from "./TeamGitSnapshot.ts";
 import {
   prepareIntegration,
   prepareWorktree,
   mergeSnapshot,
-  publishIntegration,
   resolveMerge,
   verifyIntegration,
-  writePatch,
 } from "./TeamMergeService.ts";
-import { cleanupWorkspace } from "./TeamWorkspaceCleanup.ts";
+import * as Option from "effect/Option";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as Projects from "../project/ProjectService.ts";
+import {
+  withWorkspaceWriteReservation,
+  withWorktreeRegistration,
+  withGitCheckoutLease,
+} from "../workspace/workspaceLease.ts";
+import { gateDigest, runGate } from "./TeamGateRunner.ts";
+import { cleanupWorkspace, contentStamp } from "./TeamWorkspaceCleanup.ts";
 import type { TeamContext, Worker } from "./WorkerContext.ts";
 const invalid = (message: string) => new WorkbenchRpcError({ code: "invalid_request", message });
 
-const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 type Repository = NonNullable<TeamIntegrationState["repositories"]>[number];
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -50,8 +52,6 @@ export const make = Effect.gen(function* () {
   const folders = yield* WorkspaceFolders.WorkspaceFolders;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const artifacts = yield* TeamArtifacts.TeamArtifacts;
-  const vcs = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const idle = (cwd: string) => assertCheckoutIdle("Team.publish", cwd, { failClosed: true });
   const stateRoot = yield* fs.realPath(stateDir);
@@ -105,6 +105,8 @@ export const make = Effect.gen(function* () {
     const probe = yield* gitResult(root, ["rev-parse", "--is-inside-work-tree"]);
     if (probe.code !== 0 && !probe.stderr.includes("not a git repository"))
       return yield* invalid("Cannot determine repository identity.");
+    if (probe.code !== 0)
+      return yield* invalid("Build requires a Git checkout with a committed HEAD.");
     const paths = [
       ...(probe.code === 0 ? [root] : []),
       ...extra.filter((f) => f.isGitRepository).map((f) => f.path),
@@ -154,37 +156,6 @@ export const make = Effect.gen(function* () {
     }
     if (!first) return null;
     return { ...first, worktreePath: root, repositories: repos };
-  });
-  const part = (ctx: TeamContext, all: TeamIntegrationState, i: number): TeamIntegrationState => {
-    const repo = all.repositories?.[i];
-    return {
-      ...all,
-      worktreePath: location(ctx, all.worktreePath, i),
-      baseHeadSha: repo?.baseHeadSha ?? all.baseHeadSha,
-      integratedSha: repo?.integratedSha ?? all.integratedSha,
-    };
-  };
-  const update = (
-    all: TeamIntegrationState,
-    i: number,
-    next: TeamIntegrationState,
-    published = false,
-  ): TeamIntegrationState => ({
-    ...all,
-    integratedSha: i === 0 ? next.integratedSha : all.integratedSha,
-    conflictedFiles: next.conflictedFiles,
-    patchArtifactId: next.patchArtifactId,
-    dirtyParentFiles: next.dirtyParentFiles,
-    repositories: (all.repositories ?? []).map((repo, index) =>
-      index === i
-        ? {
-            ...repo,
-            integratedSha: next.integratedSha,
-            dirtyParentFiles: next.dirtyParentFiles,
-            published,
-          }
-        : repo,
-    ),
   });
   const workerPath = (teamId: string, nodeId: string, attempt: number) => {
     if (!safeId(nodeId) || !Number.isSafeInteger(attempt) || attempt < 1)
@@ -275,178 +246,441 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => undefined),
   );
 
-  const integrate = Effect.fn("TeamWorkspaces.integrate")(function* (
-    run: BuildRun,
-    ctx: TeamContext,
-    worker: Worker,
-    node: Extract<TeamDagNode, { kind: "agent" }>,
-  ) {
-    let all = run.integration;
-    if (!all) return { integration: null, conflict: null };
-    const snapshots = [];
-    for (const [index, checkout] of ctx.checkouts.entries()) {
-      const cwd = location(ctx, worker.cwd, index);
-      yield* idle(cwd);
-      const snapshot = yield* snapshotWorker({
-        checkout,
-        cwd,
-        baseHeadSha: worker.bases[index]!,
-        teamId: run.teamId,
-        nodeId: worker.nodeId,
-        attempt: worker.attempt,
-        writePolicy: worker.profile.writePolicy,
-        allowedPaths: worker.profile.allowedPaths,
-        allowedPathsOverride: node.allowedPathsOverride,
-      });
-      snapshots.push(snapshot);
-    }
-    const mergeStartedAt = DateTime.formatIso(yield* DateTime.now);
-    for (const [index, { sha }] of snapshots.entries()) {
-      const previous = part(ctx, all, index);
-      const next = yield* mergeSnapshot({
-        integration: previous,
-        sha,
-        teamId: run.teamId,
-        artifacts,
-      });
-      all = update(all, index, next);
-      if (next.conflictedFiles.length)
-        return {
-          integration: all,
-          mergeStartedAt,
-          conflict: { index, sha, nodeId: worker.nodeId },
-        };
-    }
-    return { integration: all, mergeStartedAt, conflict: null };
-  });
-  const resolve = Effect.fn("TeamWorkspaces.resolve")(function* (run: BuildRun, ctx: TeamContext) {
-    if (!run.integration || !ctx.conflict) return yield* invalid("No integration conflict.");
-    const { index, sha } = ctx.conflict;
-    const current = part(ctx, run.integration, index);
-    yield* idle(current.worktreePath);
-    const next = yield* resolveMerge(current, sha);
-    return update(run.integration, index, next);
-  });
-  const verify = Effect.fn("TeamWorkspaces.verify")(function* (
-    all: TeamIntegrationState,
-    ctx: TeamContext,
-  ) {
-    for (const i of ctx.checkouts.keys()) yield* verifyIntegration(part(ctx, all, i));
-  });
-  const publishAction = Effect.fn("TeamWorkspaces.publishAction")(function* (
-    run: BuildRun,
-    ctx: TeamContext,
-    index: number,
-  ) {
-    const all = run.integration!;
-    const checkout = ctx.checkouts[index]!;
-    const current = part(ctx, all, index);
-    yield* verifyIntegration(current);
-    const dirtyParentFiles = yield* dirtyFiles(checkout.parentCheckoutPath);
-    const digest = digestText(
-      yield* encodeJson([
-        "publish_checkout",
-        run.teamId,
-        run.reqVersion,
-        checkout,
-        current.integratedSha,
-      ]),
+  return { freeze, prepare, workerPath, sharedPath, provision, diffStats };
+});
+
+export type WorkspaceStamp = Effect.Success<ReturnType<typeof contentStamp>>;
+const mismatch = (operation: string) => new TeamGitError({ operation });
+
+export function verificationRequest(candidate: Candidate, cwd: string, command: BuildGate) {
+  return {
+    teamId: candidate.waveId,
+    nodeId: candidate.id,
+    sourceSha: candidate.repositories[0]!.sealedSha,
+    cwd,
+    command: { ...command, cwd: "worktree" as const },
+  };
+}
+
+// Every path below is derived from server IDs. User-provided slice names never
+// become filenames, Git refs or command arguments.
+export const makeCandidates = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const artifacts = yield* TeamArtifacts.make;
+  const root = yield* fs.realPath(stateDir);
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const projects = yield* Projects.ProjectService;
+  const workflow = yield* Effect.serviceOption(GitWorkflow.GitWorkflowService);
+  const folders = yield* Effect.serviceOption(TaskFolders.TaskFolders);
+  const idle = Effect.fn("Candidate.idle")(function* (cwd: string) {
+    if (Option.isNone(workflow) || Option.isNone(folders))
+      return yield* invalid("Checkout guard unavailable.");
+    yield* assertCheckoutIdle("Workbench.publish", cwd, { failClosed: true }).pipe(
+      Effect.provideService(GitWorkflow.GitWorkflowService, workflow.value),
+      Effect.provideService(TaskFolders.TaskFolders, folders.value),
+      Effect.provideService(ThreadManagement.ThreadManagementService, threads),
+      Effect.provideService(Projects.ProjectService, projects),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
     );
-    const integration = update(all, index, { ...current, dirtyParentFiles });
-    const action: TeamPendingAction = {
-      kind: "publish_checkout",
-      digest,
-      actionId: "publish-" + digest,
-      dirtyParentFiles,
-      repositories: integration.repositories ?? [],
-    };
-    return { action, integration };
   });
-  const publish = Effect.fn("TeamWorkspaces.publish")(function* (
-    all: TeamIntegrationState,
-    ctx: TeamContext,
-    index: number,
-  ) {
-    const current = part(ctx, all, index);
-    const result = yield* publishIntegration({
-      checkout: ctx.checkouts[index]!,
-      integration: current,
-      assertCheckoutIdle: idle,
-      refreshStatus: (cwd) => vcs.refreshStatus(cwd, { localOnly: true }),
-    });
-    return {
-      integration: update(
-        all,
-        index,
-        { ...current, dirtyParentFiles: result.dirtyParentFiles },
-        result.status === "completed",
+  const owned = (waveId: string) => path.join(root, "workbench", "worktrees", waveId);
+  const location = (waveId: string, id: string) => path.join(owned(waveId), digestText(id));
+  const freeze = Effect.fn("Candidate.freeze")(function* (cwd: string) {
+    return yield* freezeCheckout(cwd).pipe(
+      Effect.mapError(() =>
+        invalid(
+          "Build requires a Git checkout with a committed HEAD. No shared directory will be used.",
+        ),
       ),
-      status: result.status,
-    };
-  });
-  const preserve = Effect.fn("TeamWorkspaces.preserve")(function* (
-    run: BuildRun,
-    ctx: TeamContext,
-  ) {
-    if (!run.integration) return null;
-    const ids = yield* Effect.forEach(ctx.checkouts, (_, i) =>
-      writePatch(artifacts, run.teamId, part(ctx, run.integration!, i), ctx.conflict?.index === i),
     );
-    if (ids.length === 1) return { ...run.integration, patchArtifactId: ids[0]! };
-    const artifactId = (yield* uniqueId) + ".json";
-    yield* artifacts.write({
-      teamId: run.teamId,
-      kind: "reports",
-      artifactId,
-      text: yield* encodeJson(
-        ctx.checkouts.map((checkout, i) => ({ root: checkout.parentCheckoutPath, patch: ids[i] })),
-      ),
-    });
-    return { ...run.integration, patchArtifactId: artifactId };
   });
-  const cleanup = Effect.fn("TeamWorkspaces.cleanup")(function* (run: BuildRun, ctx: TeamContext) {
-    for (const worker of Object.values(ctx.workers)) {
-      if (worker.resolver) continue;
-      for (const [i, checkout] of ctx.checkouts.entries()) {
-        yield* cleanupWorkspace({
-          checkout,
-          ownedRoot: owned(run.teamId),
-          worktreePath: location(ctx, worker.cwd, i),
-          archived: true,
-          assertCheckoutIdle: idle,
-        });
+  const prepareTree = Effect.fn("Candidate.prepare")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    id: string,
+    sha: string,
+    recover = false,
+  ) {
+    if (!safeId(waveId) || !/^[a-f0-9]{40,64}$/.test(sha))
+      return yield* invalid("Invalid candidate identity.");
+    let dir = root;
+    for (const part of ["workbench", "worktrees", waveId]) {
+      dir = path.join(dir, part);
+      yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+      if ((yield* fs.lstat(dir)).type !== "Directory" || (yield* fs.realPath(dir)) !== dir)
+        return yield* invalid("Unsafe workspace directory.");
+    }
+    const cwd = location(waveId, id);
+    if (yield* fs.exists(cwd)) {
+      if ((yield* fs.realPath(cwd)) !== cwd || (yield* fs.lstat(cwd)).type !== "Directory")
+        return yield* invalid("Unsafe worktree path.");
+      if (recover) {
+        const current = yield* freezeCheckout(cwd);
+        if (
+          current.parentCheckoutPath !== cwd ||
+          current.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
+          current.branch !== "HEAD"
+        )
+          return yield* mismatch("checkout identity");
+        yield* git(cwd, ["merge-base", "--is-ancestor", sha, current.baseHeadSha]);
+        return cwd;
       }
     }
+    return yield* withWorktreeRegistration(
+      checkout.canonicalRepoRoot,
+      prepareWorktree(checkout, cwd, sha),
+    );
+  });
+  const validate = Effect.fn("Candidate.validate")(function* (
+    checkout: FrozenCheckout,
+    candidate: Candidate,
+  ) {
+    const repo = candidate.repositories[0];
+    const cwd = checkout.parentCheckoutPath;
     if (
-      run.integration &&
-      !ctx.conflict &&
-      run.integration.repositories?.every((r) => r.published)
-    ) {
-      for (const [i, checkout] of ctx.checkouts.entries()) {
-        yield* cleanupWorkspace({
-          checkout,
-          ownedRoot: owned(run.teamId),
-          worktreePath: location(ctx, run.integration.worktreePath, i),
-          archived: true,
-          assertCheckoutIdle: idle,
-        });
+      !repo ||
+      candidate.repositories.length !== 1 ||
+      repo.repoId !== digestText(checkout.canonicalRepoRoot) ||
+      (yield* git(cwd, ["rev-parse", "--verify", repo.ref + "^{commit}"])) !== repo.sealedSha
+    )
+      return yield* mismatch("candidate ref changed");
+    yield* git(cwd, ["merge-base", "--is-ancestor", repo.baseSha, repo.sealedSha]);
+    return repo;
+  });
+  const inspect = Effect.fn("Candidate.inspect")(function* (
+    checkout: FrozenCheckout,
+    candidate: Candidate,
+  ) {
+    const repo = yield* validate(checkout, candidate);
+    const args = [
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-color",
+      "--no-renames",
+      repo.baseSha,
+      repo.sealedSha,
+      "--",
+    ];
+    const cwd = checkout.parentCheckoutPath;
+    const patch = yield* gitResult(cwd, ["diff", "--binary", ...args]);
+    if (patch.code !== 0) return yield* mismatch("candidate diff");
+    const stat = yield* git(cwd, ["diff", "--numstat", "-z", ...args]);
+    const diffStats = { filesChanged: 0, additions: 0, deletions: 0 };
+    for (const line of stat.split("\0")) {
+      if (!line) continue;
+      const [add, del] = line.split("\t");
+      diffStats.filesChanged++;
+      diffStats.additions += Number(add) || 0;
+      diffStats.deletions += Number(del) || 0;
+    }
+    return { candidate: { ...candidate, diffStats }, body: patch.stdout };
+  });
+  const record = Effect.fn("Candidate.record")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    attemptId: string,
+    sealedSha: string,
+    ref: string,
+    cwd: string,
+  ) {
+    const id = "candidate-" + digestText(attemptId);
+    const snapshot = yield* inspect(checkout, {
+      id,
+      waveId,
+      attemptId,
+      patchArtifactId: "patch-" + id,
+      repositories: [
+        {
+          repoId: digestText(checkout.canonicalRepoRoot),
+          baseSha: checkout.baseHeadSha,
+          sealedSha,
+          ref,
+        },
+      ],
+    });
+    const stamp = yield* contentStamp(cwd);
+    if (stamp.tree !== (yield* git(cwd, ["rev-parse", sealedSha + "^{tree}"])))
+      return yield* mismatch("files changed while sealing");
+    // Only the sealed tree is disposable. Ignored worker files are not part
+    // of this candidate and must be removed by their owner before reclamation.
+    return { ...snapshot, stamp: { ...stamp, all: stamp.tree } };
+  });
+  const seal = Effect.fn("Candidate.seal")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    attemptId: string,
+    baseSha: string,
+    allowedPaths: readonly string[],
+  ) {
+    const cwd = location(waveId, attemptId);
+    if ((yield* fs.realPath(cwd)) !== cwd) return yield* mismatch("worker path changed");
+    const { sha, ref } = yield* snapshotWorker({
+      checkout,
+      cwd,
+      baseHeadSha: baseSha,
+      teamId: waveId,
+      nodeId: digestText(attemptId),
+      attempt: 1,
+      writePolicy: "allow",
+      requireChanges: true,
+      allowedPaths,
+    });
+    return yield* record(checkout, waveId, attemptId, sha, ref, cwd);
+  });
+  // Bind conflict repair to the exact staged result outside of conflicted
+  // paths. An extra staged file cannot be smuggled into a resolution commit.
+  const unchangedIndex = Effect.fn("Candidate.unchangedIndex")(function* (
+    integration: TeamIntegrationState,
+  ) {
+    const conflicts = new Set(integration.conflictedFiles);
+    const entries = filesOf(yield* git(integration.worktreePath, ["ls-files", "--stage", "-z"]));
+    return digestText(
+      entries.filter((entry) => !conflicts.has(entry.slice(entry.indexOf("\t") + 1))).join("\0"),
+    );
+  });
+  const compose = Effect.fn("Candidate.compose")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    attemptId: string,
+    ordered: readonly Candidate[],
+    cursor?: { integration: TeamIntegrationState & { preservedIndex?: string }; index: number },
+  ) {
+    const cwd = yield* prepareTree(checkout, waveId, attemptId, checkout.baseHeadSha, true);
+    const ref = "refs/t3/team/" + waveId + "/compose/" + digestText(attemptId);
+    let integration: TeamIntegrationState = cursor?.integration ?? {
+      worktreePath: cwd,
+      ref,
+      baseHeadSha: checkout.baseHeadSha,
+      integratedSha: checkout.baseHeadSha,
+      conflictedFiles: [],
+      dirtyParentFiles: [],
+      patchArtifactId: null,
+    };
+    if (integration.worktreePath !== cwd || integration.ref !== ref)
+      return yield* mismatch("integration ownership");
+    if (!cursor && (yield* gitResult(cwd, ["rev-parse", "--verify", "--quiet", ref])).code !== 0)
+      yield* git(cwd, ["update-ref", ref, checkout.baseHeadSha, ""]);
+    for (let index = cursor?.index ?? 0; index < ordered.length; index++) {
+      const { sealedSha: sha } = yield* validate(checkout, ordered[index]!);
+      if (integration.conflictedFiles.length) {
+        if (cursor?.integration.preservedIndex !== (yield* unchangedIndex(integration)))
+          return yield* mismatch("allowedPaths");
+        integration = yield* resolveMerge(integration, sha);
+      } else {
+        integration = yield* mergeSnapshot({ integration, sha, teamId: waveId, artifacts });
       }
+      if (integration.conflictedFiles.length)
+        return {
+          kind: "conflict" as const,
+          integration: { ...integration, preservedIndex: yield* unchangedIndex(integration) },
+          index,
+        };
+      if (index + 1 < ordered.length)
+        return { kind: "progress" as const, integration, index: index + 1 };
+    }
+    const sha = yield* verifyIntegration(integration);
+    return {
+      kind: "sealed" as const,
+      ...(yield* record(checkout, waveId, attemptId, sha, ref, cwd)),
+    };
+  });
+  const verify = Effect.fn("Candidate.verify")(function* (
+    checkout: FrozenCheckout,
+    candidate: Candidate,
+    id: string,
+    command: BuildGate,
+    approvedDigest: string,
+    timeoutMs: number,
+    onLog: (id: string, outputBytes: number) => Effect.Effect<unknown, WorkbenchRpcError>,
+  ) {
+    const repo = yield* validate(checkout, candidate);
+    const cwd = yield* prepareTree(checkout, candidate.waveId, id, repo.sealedSha);
+    const request = verificationRequest(candidate, cwd, command);
+    const pristine = Effect.gen(function* () {
+      const actual = yield* freezeCheckout(cwd);
+      if (
+        actual.branch !== "HEAD" ||
+        actual.parentCheckoutPath !== cwd ||
+        actual.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
+        actual.baseHeadSha !== repo.sealedSha ||
+        (yield* git(cwd, [
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--name-only",
+          repo.sealedSha,
+          "--",
+        ])) ||
+        (yield* git(cwd, [
+          "diff",
+          "--cached",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--name-only",
+          repo.sealedSha,
+          "--",
+        ]))
+      )
+        return yield* mismatch("verification checkout changed");
+    });
+    yield* pristine;
+    if (gateDigest(request) !== approvedDigest || (yield* dirtyFiles(cwd, true)).length)
+      return yield* invalid("Gate approval expired.");
+    let reported = -1;
+    let lastReport = 0;
+    const result = yield* runGate({
+      ...request,
+      timeoutMs,
+      artifacts,
+      attempt: 1,
+      grants: [{ kind: "gate_command", digest: approvedDigest }],
+      onProgress: Effect.fn("Candidate.gateProgress")(function* ({
+        artifactId,
+        outputBytes,
+        exitCode,
+      }: {
+        artifactId: string;
+        outputBytes: number;
+        exitCode?: number | undefined;
+      }) {
+        if (reported === outputBytes) return;
+        const now = yield* Clock.currentTimeMillis;
+        if (reported > 0 && exitCode === undefined && now - lastReport < 500) return;
+        reported = outputBytes;
+        lastReport = now;
+        yield* onLog(artifactId, outputBytes);
+      }),
+    });
+    yield* pristine;
+    yield* validate(checkout, candidate);
+    return { ...result, stamp: yield* contentStamp(cwd, true) };
+  });
+  const publish = Effect.fn("Candidate.publish")(function* <E, R>(
+    checkout: FrozenCheckout,
+    candidate: Candidate,
+    commitIntent: Effect.Effect<boolean, E, R>,
+    finish: (
+      status: "parent_busy" | "patch_kept" | "parent_changed" | "published",
+      current?: FrozenCheckout,
+    ) => Effect.Effect<unknown, E, R>,
+    recover: boolean,
+  ) {
+    const cwd = checkout.parentCheckoutPath;
+    return yield* withWorkspaceWriteReservation(
+      fs,
+      path,
+      cwd,
+      withGitCheckoutLease(
+        cwd,
+        Effect.gen(function* () {
+          // A persisted intent is only reconciled. A later turn may now be
+          // using the checkout, and the hidden ref may already have changed.
+          if (recover) {
+            const actual = yield* freezeCheckout(cwd).pipe(Effect.option);
+            const repo = candidate.repositories[0];
+            const published =
+              Option.isSome(actual) &&
+              repo &&
+              repo.repoId === digestText(checkout.canonicalRepoRoot) &&
+              actual.value.canonicalRepoRoot === checkout.canonicalRepoRoot &&
+              actual.value.parentCheckoutPath === cwd &&
+              actual.value.branch === checkout.branch &&
+              actual.value.baseHeadSha === repo.sealedSha;
+            return yield* finish(published ? "published" : "patch_kept");
+          }
+          if (!(yield* idle(cwd).pipe(Effect.isSuccess))) return yield* finish("parent_busy");
+          const actual = yield* freezeCheckout(cwd);
+          const repo = yield* validate(checkout, candidate);
+          if (
+            actual.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
+            actual.parentCheckoutPath !== cwd ||
+            actual.branch !== checkout.branch ||
+            repo.baseSha !== checkout.baseHeadSha
+          )
+            return yield* finish("parent_changed");
+          if (actual.baseHeadSha !== repo.baseSha) return yield* finish("parent_changed", actual);
+          if ((yield* dirtyFiles(cwd)).length) return yield* finish("patch_kept");
+          if (!(yield* commitIntent)) return;
+          const before = yield* freezeCheckout(cwd);
+          if (
+            before.baseHeadSha !== repo.baseSha ||
+            before.branch !== checkout.branch ||
+            before.canonicalRepoRoot !== checkout.canonicalRepoRoot ||
+            before.parentCheckoutPath !== cwd ||
+            (yield* dirtyFiles(cwd)).length
+          )
+            return yield* finish("patch_kept");
+          const ff = yield* gitResult(cwd, [
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            repo.sealedSha,
+          ]);
+          const after = yield* freezeCheckout(cwd);
+          return yield* finish(
+            ff.code === 0 &&
+              after.branch === checkout.branch &&
+              after.baseHeadSha === repo.sealedSha
+              ? "published"
+              : "patch_kept",
+          );
+        }),
+      ),
+    );
+  });
+  const dispose = Effect.fn("Candidate.dispose")(function* (
+    checkout: FrozenCheckout,
+    waveId: string,
+    cwd: string,
+    stamp?: WorkspaceStamp,
+    expectedHead?: string,
+  ) {
+    if (!(yield* fs.exists(cwd))) return true;
+    if ((!stamp && !expectedHead) || path.dirname(cwd) !== owned(waveId)) return false;
+    return yield* withWorkspaceWriteReservation(
+      fs,
+      path,
+      cwd,
+      cleanupWorkspace({
+        checkout,
+        worktreePath: cwd,
+        ownedRoot: owned(waveId),
+        archived: true,
+        sealed: stamp,
+        expectedHead,
+        assertCheckoutIdle: idle,
+      }),
+    );
+  });
+  const releaseRef = Effect.fn("Candidate.releaseRef")(function* (
+    checkout: FrozenCheckout,
+    candidate: Candidate,
+  ) {
+    for (const repo of candidate.repositories) {
+      if (!repo.ref.startsWith("refs/t3/team/" + candidate.waveId + "/"))
+        return yield* mismatch("foreign ref");
+      const cwd = checkout.parentCheckoutPath;
+      if ((yield* gitResult(cwd, ["rev-parse", "--quiet", "--verify", repo.ref])).code === 1)
+        continue;
+      yield* git(cwd, ["update-ref", "-d", repo.ref, repo.sealedSha]);
     }
   });
   return {
+    location,
     freeze,
-    prepare,
-    workerPath,
-    sharedPath,
-    provision,
-    diffStats,
-    integrate,
-    resolve,
+    prepareTree,
+    seal,
+    compose,
     verify,
-    publishAction,
+    inspect,
+    validate,
     publish,
-    preserve,
-    cleanup,
-    part,
+    dispose,
+    releaseRef,
+    artifacts,
   };
 });

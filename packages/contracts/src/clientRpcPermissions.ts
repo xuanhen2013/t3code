@@ -153,7 +153,7 @@ export function clientRpcRequiredScopes(
       const kind = input === undefined ? undefined : decodeWorkbenchReadArtifact(input).kind;
       return [
         AuthOrchestrationReadScope,
-        ...(kind === "diff"
+        ...(kind === "diff" || kind === "candidate_diff"
           ? [AuthFilesystemReadScope]
           : kind === "gate_log"
             ? [AuthTerminalReadScope]

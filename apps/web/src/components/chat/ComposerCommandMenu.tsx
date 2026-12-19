@@ -19,6 +19,7 @@ import {
   BlocksIcon,
   ClipboardListIcon,
   ScanSearchIcon,
+  ZapIcon,
   LandmarkIcon,
   FolderIcon,
   MessagesSquareIcon,
@@ -113,6 +114,7 @@ export type ComposerCommandItem =
 const workbenchIcons: Partial<Record<ComposerSlashCommand, LucideIcon>> = {
   council: LandmarkIcon,
   probe: ScanSearchIcon,
+  build: ZapIcon,
   spec: ClipboardListIcon,
 };
 const HIDDEN_BY_MODAL = '[aria-hidden="true"], [inert]';

@@ -36,12 +36,15 @@ export type ComposerSlashCommand =
   | "fork"
   | "council"
   | "probe"
+  | "build"
   | "spec";
 
-export function parseWorkbenchSlashCommand(prompt: string) {
-  const match = /^\/(council|probe|spec)(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
+export function parseWorkbenchSlashCommand(
+  prompt: string,
+): { kind: "council" | "probe" | "build" | "spec"; intent: string } | null {
+  const match = /^\/(council|probe|build|spec)(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
   const kind = match?.[1]?.toLowerCase();
-  return match && (kind === "council" || kind === "probe" || kind === "spec")
+  return match && (kind === "council" || kind === "probe" || kind === "build" || kind === "spec")
     ? { kind, intent: (match[2] ?? "").trim() }
     : null;
 }
