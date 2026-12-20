@@ -192,6 +192,31 @@ describe("add surface launcher", () => {
     });
     await expect.element(menu).not.toBeInTheDocument();
   });
+
+  it("offers Agents from the add menu and opens it with A before any agents have run", async () => {
+    const onAddSubagents = vi.fn();
+    await using screen = await render(
+      panel(DIFF_SURFACE, [DIFF_SURFACE], {
+        open: true,
+        onAddSubagents,
+        subagentsAvailable: true,
+      }),
+    );
+
+    await screen.getByRole("button", { name: "Add panel surface" }).click();
+    const menu = page.getByRole("menu");
+    const agents = page.getByRole("menuitem", { name: /^Agents\b/ });
+    await expect.element(agents).toBeVisible();
+    expect(agents.element().getAttribute("aria-keyshortcuts")).toBe("A");
+    await vi.waitFor(() => {
+      expect(menu.element().contains(document.activeElement)).toBe(true);
+    });
+    await userEvent.keyboard("a");
+    await vi.waitFor(() => {
+      expect(onAddSubagents).toHaveBeenCalledTimes(1);
+    });
+    await expect.element(menu).not.toBeInTheDocument();
+  });
 });
 
 describe("preview file tab context menu", () => {

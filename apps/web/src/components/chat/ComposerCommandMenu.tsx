@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import {
   BlocksIcon,
+  PlusIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -31,7 +32,7 @@ import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../compo
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
-import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
+import { Command, CommandGroup, CommandGroupLabel, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -40,6 +41,8 @@ import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
+  | { id: string; type: "preset"; alias: string; label: string; description: string }
+  | { id: string; type: "save-preset"; label: string; description: string }
   | {
       id: string;
       type: "path";
@@ -106,6 +109,23 @@ export type ComposerCommandItem =
       label: string;
       description: string;
     };
+
+function commandGroups(items: ComposerCommandItem[]) {
+  if (!items.some((item) => item.type === "preset")) return [{ kind: "other", items }];
+  const groups: { kind: string; items: ComposerCommandItem[] }[] = [];
+  for (const item of items) {
+    const kind =
+      item.type === "preset"
+        ? "preset"
+        : item.type === "path" && item.id.startsWith("path:")
+          ? "files"
+          : "other";
+    const previous = groups.at(-1);
+    if (previous?.kind === kind) previous.items.push(item);
+    else groups.push({ kind, items: [item] });
+  }
+  return groups;
+}
 
 const HIDDEN_BY_MODAL = '[aria-hidden="true"], [inert]';
 
@@ -245,22 +265,29 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
             className="min-h-0 scroll-pb-6"
             scrollAreaClassName="max-h-72"
           >
-            <CommandGroup>
-              {props.items.map((item) => (
-                <ComposerCommandMenuItem
-                  key={item.id}
-                  optionId={composerSuggestionOptionId(props.listId, item.id)}
-                  item={item}
-                  triggerKind={props.triggerKind}
-                  resolvedTheme={props.resolvedTheme}
-                  isActive={props.activeItemId === item.id}
-                  descriptionDismissed={props.activeItemId === item.id && descriptionDismissed}
-                  onDescriptionDismissedChange={setDescriptionDismissed}
-                  onPointerHighlight={onPointerHighlight}
-                  onSelect={props.onSelect}
-                />
-              ))}
-            </CommandGroup>
+            {commandGroups(props.items).map((group) => (
+              <CommandGroup key={group.kind}>
+                {group.kind !== "other" ? (
+                  <CommandGroupLabel>
+                    {group.kind === "preset" ? gt`Model presets` : gt`Files and folders`}
+                  </CommandGroupLabel>
+                ) : null}
+                {group.items.map((item) => (
+                  <ComposerCommandMenuItem
+                    key={item.id}
+                    optionId={composerSuggestionOptionId(props.listId, item.id)}
+                    item={item}
+                    triggerKind={props.triggerKind}
+                    resolvedTheme={props.resolvedTheme}
+                    isActive={props.activeItemId === item.id}
+                    descriptionDismissed={props.activeItemId === item.id && descriptionDismissed}
+                    onDescriptionDismissedChange={setDescriptionDismissed}
+                    onPointerHighlight={onPointerHighlight}
+                    onSelect={props.onSelect}
+                  />
+                ))}
+              </CommandGroup>
+            ))}
           </CommandList>
         ) : (
           <div className="px-5 pt-3.5 pb-7">
@@ -358,6 +385,12 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           className="size-4 shrink-0 text-secondary-label"
         />
       ) : null}
+      {props.item.type === "save-preset" ? (
+        <PlusIcon aria-hidden className="size-4 text-secondary-label" />
+      ) : null}
+      {props.item.type === "preset" ? (
+        <span aria-hidden className="mx-1 size-2 shrink-0 rounded-full bg-success" />
+      ) : null}
       {props.item.type === "model" ? (
         <ProviderInstanceIcon
           driverKind={props.item.driverKind}
@@ -376,7 +409,12 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         />
       ) : null}
       <span className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="min-w-0 max-w-[45%] shrink-0 truncate font-sans text-xs font-medium">
+        <span
+          className={cn(
+            "min-w-0 shrink-0 truncate font-sans text-xs font-medium",
+            props.item.type === "save-preset" ? "max-w-full text-secondary-label" : "max-w-[45%]",
+          )}
+        >
           {isSlashSkill ? (
             <>
               <span className="text-secondary-label">/skill:</span>

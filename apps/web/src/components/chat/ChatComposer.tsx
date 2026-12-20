@@ -1539,7 +1539,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
     workspaceSkillsScanning,
     questionAttachmentTarget,
-    modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
+    modelMentions: {
+      presets: settings.modelPresets,
+      instanceEntries: providerInstanceEntries,
+      modelOptionsByInstance,
+    },
   });
 
   const composerMenuOpen = Boolean(composerTrigger);
@@ -2776,9 +2780,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return;
     }
-    if (item.type === "model") {
+    if (item.type === "save-preset") {
+      if (trigger.kind === "path")
+        void navigate({ to: "/settings/presets", search: { machine: environmentId } });
+      return;
+    }
+    if (item.type === "model" || item.type === "preset") {
       if (trigger.kind !== "path") return;
-      const replacement = `${formatComposerModelMention(item.instanceId, item.model)} `;
+      const replacement =
+        item.type === "preset"
+          ? `preset:${item.alias} `
+          : `${formatComposerModelMention(item.instanceId, item.model)} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
         trigger.rangeEnd,
@@ -3200,6 +3212,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       cancelHeldSend();
       return true;
     }
+    if (
+      (key === "Enter" || key === "Tab") &&
+      !event.isComposing &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      composerTrigger?.kind === "path" &&
+      !composerTrigger.query &&
+      settings.modelPresets.length > 0 &&
+      isComposerMenuLoading &&
+      !composerMenuItems.length
+    )
+      return true;
     return composerCommandKeyHandler({
       keybindings,
       getShortcutContext,

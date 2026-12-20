@@ -24,7 +24,13 @@ export type ThreadMemorySnapshot = typeof ThreadMemorySnapshot.Type;
 const requestId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
 const edit = { requestId, expectedRevision: NonNegativeInt };
 export const ThreadMemoryChange = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("append"), requestId, text: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("append"),
+    requestId,
+    text: Schema.String,
+    sourceThreadId: Schema.optionalKey(ThreadId),
+    sourceTaskId: Schema.optionalKey(NodeId),
+  }),
   Schema.Struct({ kind: Schema.Literal("replace"), ...edit, text: Schema.String }),
   Schema.Struct({ kind: Schema.Literals(["clear", "undo"]), ...edit }),
 ]);

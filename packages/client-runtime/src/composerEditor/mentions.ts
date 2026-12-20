@@ -1,6 +1,7 @@
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
-import type { AssistantCitation } from "@t3tools/contracts";
+import { matchModelPresetMentions } from "@t3tools/shared/modelPresets";
+import type { ModelPreset, AssistantCitation } from "@t3tools/contracts";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import {
@@ -241,4 +242,21 @@ export function selectionTouchesMentionBoundary(
 
 export function splitPromptIntoComposerSegments(prompt: string): ComposerPromptSegment[] {
   return splitPromptTextIntoComposerSegments(prompt);
+}
+
+// A bare @word is also a file token. Resolve it only after a delimiter, and let the
+// workspace check for a root entry before replacing it. Explicit Markdown links stay files.
+export function collectComposerPresetMentions(text: string, presets: readonly ModelPreset[]) {
+  const mentions: { start: number; end: number; alias: string; path: string | null }[] = [];
+  matchModelPresetMentions(text, presets, (preset, start, end) => {
+    const bare = text[start] === "@";
+    if (bare && (end === text.length || /[./\\]/u.test(preset.alias))) return;
+    mentions.push({
+      start,
+      end,
+      alias: preset.alias,
+      path: bare ? text.slice(start + 1, end) : null,
+    });
+  });
+  return mentions;
 }

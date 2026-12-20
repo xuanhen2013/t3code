@@ -1,10 +1,18 @@
 import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProviderInstanceId,
+  ThreadId,
+  type AssistantCitation,
+  type ModelPreset,
+} from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { composerMathRanges } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  collectComposerPresetMentions,
   selectionTouchesMentionBoundary,
   splitPromptIntoComposerSegments,
 } from "@t3tools/client-runtime/composer-editor/mentions";
@@ -22,6 +30,55 @@ const citation: AssistantCitation = {
   prefix: "前: ",
   suffix: " 後",
 };
+
+const presets: readonly ModelPreset[] = [
+  {
+    id: "one",
+    alias: "Astra",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-5.4",
+    options: [],
+  },
+  {
+    id: "two",
+    alias: "Sage",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-5.5",
+    options: [],
+  },
+  {
+    id: "three",
+    alias: "Café",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-5.5",
+    options: [],
+  },
+];
+
+describe("collectComposerPresetMentions", () => {
+  it("returns the exact source ranges for typed and explicit presets", () => {
+    const text = "Ask @ASTRA, preset:Sage and @Cafe\u0301 to review.";
+    const mentions = collectComposerPresetMentions(text, presets);
+    expect(
+      mentions.map(({ start, end, alias, path }) => ({
+        source: text.slice(start, end),
+        alias,
+        path,
+      })),
+    ).toEqual([
+      { source: "@ASTRA", alias: "Astra", path: "ASTRA" },
+      { source: "preset:Sage", alias: "Sage", path: null },
+      { source: "@Cafe\u0301", alias: "Café", path: "Cafe\u0301" },
+    ]);
+  });
+
+  it("waits for a complete bare mention and ignores paths, code and quotes", () => {
+    expect(collectComposerPresetMentions("@Astra", presets)).toEqual([]);
+    const text = "@Astra/file.ts `@Astra`\n> @Astra\n\npreset:Sage";
+    const mentions = collectComposerPresetMentions(text, presets);
+    expect(mentions.map(({ start, end }) => text.slice(start, end))).toEqual(["preset:Sage"]);
+  });
+});
 
 describe("splitPromptIntoComposerSegments", () => {
   it("splits mention tokens followed by whitespace into mention segments", () => {

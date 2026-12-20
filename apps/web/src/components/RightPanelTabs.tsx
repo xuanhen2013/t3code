@@ -225,7 +225,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
-  subagents: msg("This thread has no subagents yet."),
+  subagents: msg("Available from a thread."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -252,7 +252,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
-  subagents: msg("No subagents in this thread yet."),
+  subagents: msg("Available from a thread."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -459,8 +459,8 @@ function RightPanelEmptyState(props: {
     ...(props.onAddSubagents
       ? [
           {
-            label: msg("Subagents"),
-            description: msg("Watch and open subagents running for this thread."),
+            label: msg({ context: "right panel for subagents and shared notes" })`Agents`,
+            description: msg("View subagents and shared notes."),
             icon: Bot,
             shortcut: "A",
             available: props.subagentsAvailable,
@@ -572,7 +572,7 @@ function RightPanelEmptyState(props: {
           {actions.map((action) =>
             action.available ? (
               <div
-                key={action.label}
+                key={action.shortcut}
                 className="group relative"
                 onMouseEnter={() => setHighlight(availableActions.indexOf(action))}
                 onMouseLeave={() =>
@@ -634,7 +634,7 @@ function RightPanelEmptyState(props: {
               </div>
             ) : (
               <DisabledReasonTooltip
-                key={action.label}
+                key={action.shortcut}
                 reason={action.disabledReason}
                 trigger={
                   <div
@@ -682,7 +682,7 @@ function surfaceTitle(
     case "pull-requests":
       return resolve(msg("Linked items"));
     case "subagents":
-      return resolve(msg("Subagents"));
+      return resolve(msg({ context: "right panel for subagents and shared notes" })`Agents`);
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -1424,7 +1424,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     ...(props.onAddSubagents
       ? [
           {
-            label: msg("Subagents"),
+            label: msg({ context: "right panel for subagents and shared notes" })`Agents`,
             icon: Bot,
             shortcut: "A",
             available: props.subagentsAvailable === true,
@@ -1860,7 +1860,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       const Icon = action.icon;
                       if (action.label === "Browser" && action.available) {
                         return (
-                          <MenuSub key={action.label}>
+                          <MenuSub key={action.shortcut}>
                             <MenuSubTrigger
                               className="[&>svg:last-child]:ms-0"
                               aria-keyshortcuts={action.shortcut}
@@ -1900,7 +1900,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       }
                       return (
                         <SurfaceMenuItem
-                          key={action.label}
+                          key={action.shortcut}
                           available={action.available}
                           disabledReason={action.disabledReason}
                           shortcut={action.shortcut}

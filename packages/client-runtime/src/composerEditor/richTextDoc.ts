@@ -1257,6 +1257,7 @@ function readAtomSource(node: ProseMirrorNode): string {
   switch (node.type.name) {
     case "composer-secret":
     case "composer-mention":
+    case "composer-preset":
     case "composer-model":
     case "composer-citation":
     case "composer-context-reference":

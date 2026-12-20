@@ -528,6 +528,160 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
       }).pipe(Effect.provide(makeLayer())),
   );
 
+  it.effect("verifies a task's source and current text before adding it to shared notes", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const memory = yield* ThreadMemoryService.ThreadMemoryService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const [seededTask] = (yield* projections.getThreadRecords(root, ["subagents"])).subagents;
+      if (seededTask === undefined) return yield* Effect.die("Missing seeded child task");
+
+      const nativeTaskId = NodeId.make("task:notes-native");
+      const foreignTaskId = NodeId.make("task:notes-foreign");
+      const tasks: ReadonlyArray<OrchestrationV2Subagent> = [
+        { ...seededTask, progress: "Earlier update", result: "  Completed findings\n" },
+        {
+          ...seededTask,
+          id: nativeTaskId,
+          threadId: child,
+          childThreadId: null,
+          origin: "provider_native",
+          presetAlias: "Native worker",
+          progress: "  Running update\n",
+          result: null,
+        },
+        {
+          ...seededTask,
+          id: foreignTaskId,
+          threadId: other,
+          childThreadId: null,
+          origin: "provider_native",
+          result: "Other family's result",
+        },
+      ];
+      for (const task of tasks) {
+        yield* projections.apply({
+          id: EventId.make(`event:notes-source:${task.id}`),
+          type: "subagent.updated",
+          threadId: task.threadId,
+          occurredAt: now,
+          payload: task,
+        });
+      }
+
+      const completed = yield* memory.update(root, {
+        kind: "append",
+        requestId: "copy-completed",
+        text: "Completed findings",
+        sourceThreadId: child,
+        sourceTaskId: childTask,
+      });
+      expect(completed.status).toBe("ok");
+      expect(completed.snapshot.blocks).toMatchObject([
+        {
+          text: "Completed findings",
+          author: "Astra",
+          authorDriverKind: driver,
+          sourceThreadId: child,
+          sourceTaskId: childTask,
+        },
+      ]);
+
+      const progress = yield* memory.update(child, {
+        kind: "append",
+        requestId: "copy-progress",
+        text: "Running update",
+        sourceThreadId: child,
+        sourceTaskId: nativeTaskId,
+      });
+      expect(progress.status).toBe("ok");
+      expect(progress.snapshot.blocks[1]).toMatchObject({
+        text: "Running update",
+        author: "Native worker",
+        authorDriverKind: driver,
+        sourceThreadId: child,
+        sourceTaskId: nativeTaskId,
+      });
+      expect(progress.snapshot.revision).toBe(2);
+      expect(yield* memory.get(root)).toEqual(progress.snapshot);
+      expect(yield* memory.get(grandchild)).toEqual(progress.snapshot);
+      yield* memory.update(other, {
+        kind: "append",
+        requestId: "other-control",
+        text: "Other family's existing note",
+      });
+      const otherSnapshot = yield* memory.get(other);
+
+      const rejected = [
+        { name: "missing source thread", threadId: root, sourceTaskId: childTask },
+        { name: "missing source task", threadId: root, sourceThreadId: child },
+        {
+          name: "unknown task",
+          threadId: root,
+          sourceThreadId: child,
+          sourceTaskId: NodeId.make("task:unknown"),
+        },
+        {
+          name: "wrong thread in family",
+          threadId: root,
+          sourceThreadId: grandchild,
+          sourceTaskId: childTask,
+        },
+        {
+          name: "wrong thread in another family",
+          threadId: root,
+          sourceThreadId: other,
+          sourceTaskId: childTask,
+        },
+        {
+          name: "modified result",
+          threadId: root,
+          sourceThreadId: child,
+          sourceTaskId: childTask,
+          text: "Forged findings",
+        },
+        {
+          name: "stale progress",
+          threadId: root,
+          sourceThreadId: child,
+          sourceTaskId: childTask,
+          text: "Earlier update",
+        },
+        {
+          name: "task belongs to another thread in family",
+          threadId: child,
+          sourceThreadId: child,
+          sourceTaskId: childTask,
+        },
+        {
+          name: "foreign task",
+          threadId: root,
+          sourceThreadId: other,
+          sourceTaskId: foreignTaskId,
+          text: "Other family's result",
+        },
+        { name: "foreign caller", threadId: other, sourceThreadId: child, sourceTaskId: childTask },
+      ];
+      for (const attempt of rejected) {
+        const outcome = yield* Effect.result(
+          memory.update(attempt.threadId, {
+            kind: "append",
+            requestId: attempt.name,
+            text: attempt.text ?? "Completed findings",
+            ...("sourceThreadId" in attempt ? { sourceThreadId: attempt.sourceThreadId } : {}),
+            ...("sourceTaskId" in attempt ? { sourceTaskId: attempt.sourceTaskId } : {}),
+          }),
+        );
+        expect(outcome._tag, attempt.name).toBe("Failure");
+        if (outcome._tag === "Failure")
+          expect(outcome.failure.code, attempt.name).toBe("unavailable");
+      }
+      expect(yield* memory.get(root)).toEqual(progress.snapshot);
+      expect(yield* memory.get(other)).toEqual(otherSnapshot);
+    }).pipe(Effect.provide(makeLayer())),
+  );
+
   it.effect(
     "pages the complete UTF-8 note through the caller's family without leaking another family",
     () =>

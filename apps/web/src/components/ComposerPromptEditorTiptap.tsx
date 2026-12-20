@@ -158,6 +158,7 @@ import {
   saveComposerDraftEditorState,
 } from "@t3tools/client-runtime/composer-editor/draft-history";
 import type { ComposerEditorMode } from "@t3tools/client-runtime/composer-editor/draft-history-cache";
+import { ComposerPresetExtension, useComposerPresetChips } from "./chat/ComposerPresetChip";
 import { ModelMentionChip, modelMentionKey, modelMentionKeysAtom } from "./chat/ModelMentionChip";
 import {
   getTimelinePageScrollKey,
@@ -1265,6 +1266,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerSecretExtension,
     ComposerSkillExtension,
     ComposerModelExtension,
+    ComposerPresetExtension,
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
@@ -1410,7 +1412,7 @@ function ComposerPromptEditorTiptapInner(
     importContextFragment,
   }));
 
-  const { environmentId } = use(ComposerContextActionsContext);
+  const { environmentId, cwd } = use(ComposerContextActionsContext);
   const modelKeys = useAtomValue(modelMentionKeysAtom(environmentId ?? ""));
   // Stable so a skills or models refresh does not rerun the controlled-value effect.
   const skillLabelFor = useStableCallback((name: string) => composerSkillMeta(skills, name));
@@ -2133,6 +2135,8 @@ function ComposerPromptEditorTiptapInner(
     },
     [],
   );
+
+  useComposerPresetChips(editor, literalText ? "" : value, environmentId, cwd ?? null);
 
   const onClipboardPasteCapture = (event: React.ClipboardEvent<HTMLElement>) => {
     onPaste(event, (plainTextOnly) => {

@@ -44,6 +44,23 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
 ];
 
 describe("searchSettings", () => {
+  it("finds model presets from the Agents navigation and settings search", () => {
+    const agents = settingsNavGroups(false, false).find((group) =>
+      group.paths.includes("/settings/providers"),
+    );
+    expect(agents).toBeDefined();
+    const paths: readonly string[] = agents!.paths;
+    expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/presets");
+
+    const results = searchSettings("model presets");
+    expect(results.map((item) => item.to)).toContain("/settings/presets");
+    const translated = (message: string | Msg) =>
+      mSource(message) === "Model presets" ? "模型预设" : mSource(message);
+    expect(searchSettings("模型预设", undefined, translated).map((item) => item.to)).toContain(
+      "/settings/presets",
+    );
+  });
+
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);

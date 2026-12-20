@@ -5,12 +5,20 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  AuthSettingsWriteScope,
+  AuthStandardClientScopes,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderDriverKind,
+  ProviderInstanceId,
   ThreadId,
   WS_METHODS,
+  type ModelPreset,
   type OrchestrationV2ThreadLaunchInput,
+  type ServerProvider,
 } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { createModelCapabilities } from "@t3tools/shared/model";
+import { matchModelPresetMentions } from "@t3tools/shared/modelPresets";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -19,6 +27,9 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentSession, readEnvironmentScope } from "~/state/session";
+import { serverEnvironment } from "~/state/server";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -1275,4 +1286,531 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
+});
+
+const presetSettingsProvider: ServerProvider = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-03T00:00:00.000Z",
+  models: [
+    {
+      slug: "gpt-5.4",
+      name: "Alpha model",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning effort",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+          {
+            id: "serviceTier",
+            label: "Service tier",
+            type: "select",
+            options: [
+              { id: "standard", label: "Standard" },
+              { id: "priority", label: "Priority" },
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      slug: "gpt-5.5",
+      name: "Beta model",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning effort",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      }),
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+};
+
+const savedPreset: ModelPreset = {
+  id: "stable-id",
+  alias: "Astra",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5.4",
+  options: [
+    { id: "reasoningEffort", value: "high" },
+    { id: "serviceTier", value: "priority" },
+  ],
+  note: "Review changes",
+};
+
+async function mountPresetSettings(
+  options: {
+    presets?: readonly ModelPreset[];
+    lagSettingsStream?: boolean;
+    readOnly?: boolean;
+  } = {},
+) {
+  await import("~/index.css");
+  await using stack = new AsyncDisposableStack();
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  stack.defer(() => page.viewport(viewport.width, viewport.height));
+  await page.viewport(1400, 900);
+  const environmentFixtures = stack.use(new DisposableStack());
+  let presets = options.presets ?? [];
+  const publish = () =>
+    environmentFixtures.use(
+      installFakeEnvironment([], {
+        providers: [presetSettingsProvider],
+        settings: { modelPresets: presets },
+      }),
+    );
+  publish();
+  const writes: Array<readonly ModelPreset[]> = [];
+  stack.use(
+    answerRpc(
+      WS_METHODS.serverUpdateSettings,
+      (input: { patch: { modelPresets?: readonly ModelPreset[] } }) =>
+        Effect.sync(() => {
+          if (input.patch.modelPresets) {
+            presets = input.patch.modelPresets;
+            writes.push(presets);
+            if (!options.lagSettingsStream) publish();
+          }
+          return { ...DEFAULT_SERVER_SETTINGS, modelPresets: presets };
+        }),
+    ),
+  );
+  if (options.readOnly) {
+    const fetchEnvironment = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const response = await fetchEnvironment(input, init);
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        window.location.href,
+      );
+      if (url.pathname !== "/api/auth/session") return response;
+      const permissions = AuthStandardClientScopes.filter(
+        (scope) => scope !== AuthSettingsWriteScope,
+      );
+      return Response.json({
+        ...(await response.json()),
+        scopes: permissions,
+        permissions,
+      });
+    };
+    stack.defer(async () => {
+      globalThis.fetch = fetchEnvironment;
+      appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+      await vi.waitFor(() =>
+        expect(readEnvironmentScope(ENVIRONMENT_ID, AuthSettingsWriteScope)).toBe(true),
+      );
+    });
+  }
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/settings/presets"] }));
+  await router.load();
+  const screen = stack.use(
+    await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    }),
+  );
+  await expect.element(page.getByRole("heading", { name: "Model presets" }).first()).toBeVisible();
+  if (options.readOnly) {
+    appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+    await vi.waitFor(() =>
+      expect(readEnvironmentScope(ENVIRONMENT_ID, AuthSettingsWriteScope)).toBe(false),
+    );
+  }
+  const resources = stack.move();
+  return { screen, writes, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+}
+
+it("creates, renames and deletes model presets without changing their stable IDs", async () => {
+  await using app = await mountPresetSettings();
+  await page.getByRole("button", { name: "Add preset" }).click();
+  const alias = page.getByRole("textbox", { name: "Alias" });
+  await alias.fill("Astra");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes.at(-1)).toHaveLength(1));
+  const id = app.writes.at(-1)![0]!.id;
+  expect(id).toBeTruthy();
+  await alias.fill("Reviewer");
+  await userEvent.keyboard("{Enter}");
+  const note = page.getByRole("textbox", { name: "Note" });
+  await note.fill("x".repeat(81));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes.at(-1)![0]!.note).toBe("x".repeat(80)));
+  await note.fill("Checks the diff");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(app.writes.at(-1)).toEqual([
+      expect.objectContaining({ id, alias: "Reviewer", note: "Checks the diff" }),
+    ]),
+  );
+
+  await page.getByRole("button", { name: "Add preset" }).click();
+  const secondAlias = page.getByRole("textbox", { name: "Alias" }).nth(1);
+  await secondAlias.fill("reviewer");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  expect(app.writes.at(-1)).toHaveLength(1);
+  await secondAlias.fill("Coder");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes.at(-1)).toHaveLength(2));
+  await page.getByRole("button", { name: "Delete preset" }).nth(1).click();
+  await vi.waitFor(() => expect(app.writes.at(-1)).toHaveLength(1));
+  expect(app.writes.at(-1)![0]).toMatchObject({ id, alias: "Reviewer" });
+  await page.getByRole("button", { name: "Delete preset" }).click();
+  await vi.waitFor(() => expect(app.writes.at(-1)).toEqual([]));
+});
+
+it("preserves compatible preset options when the model changes", async () => {
+  await using app = await mountPresetSettings({ presets: [savedPreset] });
+  await page.getByRole("button", { name: "Model", exact: true }).click();
+  await page.getByRole("option", { name: /Beta model/ }).click();
+  await vi.waitFor(() =>
+    expect(app.writes.at(-1)?.[0]).toMatchObject({
+      id: savedPreset.id,
+      alias: savedPreset.alias,
+      model: "gpt-5.5",
+      options: [{ id: "reasoningEffort", value: "high" }],
+      note: savedPreset.note,
+    }),
+  );
+});
+
+it("does not overwrite an acknowledged preset edit when the settings stream lags", async () => {
+  await using app = await mountPresetSettings({ presets: [savedPreset], lagSettingsStream: true });
+  await page.getByRole("textbox", { name: "Alias" }).fill("Reviewer");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes).toHaveLength(1));
+  expect(app.writes[0]![0]).toMatchObject({ id: savedPreset.id, alias: "Reviewer" });
+  await page.getByRole("textbox", { name: "Note" }).fill("Second edit");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes).toHaveLength(2));
+  expect(app.writes[1]![0]).toMatchObject({
+    id: savedPreset.id,
+    alias: "Reviewer",
+    note: "Second edit",
+  });
+});
+
+it("keeps unavailable presets intact and hides edits without settings permission", async () => {
+  const retired = { ...savedPreset, model: "retired-model" };
+  {
+    await using app = await mountPresetSettings({ presets: [retired] });
+    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
+    await page.getByRole("textbox", { name: "Note" }).fill("Still useful");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(app.writes.at(-1)).toEqual([{ ...retired, note: "Still useful" }]),
+    );
+  }
+  {
+    await using app = await mountPresetSettings({ presets: [retired], readOnly: true });
+    await expect.element(page.getByText("@Astra")).toBeVisible();
+    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
+    await expect.element(page.getByText("Review changes")).toBeVisible();
+    await expect.element(page.getByText("Read only", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Alias" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Add preset" })).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Delete preset" }))
+      .not.toBeInTheDocument();
+    expect(app.writes).toEqual([]);
+  }
+});
+
+it("keeps file mentions and preset mentions distinct in the composer", async () => {
+  await import("~/index.css");
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("preset-mentions", 1);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const presets: readonly ModelPreset[] = [
+    {
+      id: "one",
+      alias: "Astra",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+      options: [],
+    },
+    {
+      id: "two",
+      alias: "Sage",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+      options: [],
+    },
+  ];
+  using _environment = installFakeEnvironment([thread], {
+    settings: { modelPresets: presets },
+  });
+  const searched: string[] = [];
+  using _search = answerRpc(WS_METHODS.projectsSearchEntries, (input: { query: string }) => {
+    searched.push(input.query);
+    const entries = [
+      { path: "README.md", kind: "file" as const },
+      { path: "Astra", kind: "file" as const },
+      { path: "src/index.ts", kind: "file" as const },
+    ];
+    return Effect.succeed({
+      entries: entries.filter(({ path }) => path.toLowerCase().includes(input.query.toLowerCase())),
+      truncated: false,
+    });
+  });
+  using _metadata = answerRpc(
+    WS_METHODS.filesystemGetMetadata,
+    (input: { paths: readonly string[] }) =>
+      Effect.succeed({
+        entries: input.paths.map((path) =>
+          path === "/workspace/render/Astra" ? { kind: "file" as const, byteLength: 1 } : null,
+        ),
+      }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await expect.element(editor).toBeVisible();
+  const menu = () => document.querySelector<HTMLElement>('[data-composer-command-drawer="true"]');
+  const options = () => [...(menu()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+  const clear = async () => {
+    await act(() => useComposerDraftStore.getState().clearComposerContent(threadRef));
+    await userEvent.click(editor);
+  };
+
+  await userEvent.click(editor);
+  await userEvent.keyboard("@");
+  await vi.waitFor(() => expect(searched).toContain(""));
+  await vi.waitFor(() => expect(options()[0]?.textContent).toContain("README.md"));
+  await vi.waitFor(() => expect(menu()?.textContent).toContain("Model presets"));
+  expect(menu()!.textContent!.indexOf("Files and folders")).toBeLessThan(
+    menu()!.textContent!.indexOf("Model presets"),
+  );
+
+  await userEvent.keyboard("as");
+  await vi.waitFor(() => expect(searched).toContain("as"));
+  await vi.waitFor(() => expect(options()[0]?.textContent).toContain("@Astra"));
+
+  await clear();
+  await userEvent.keyboard("@src/");
+  await vi.waitFor(() => expect(searched).toContain("src/"));
+  await vi.waitFor(() => expect(options()[0]?.textContent).toContain("index.ts"));
+  expect(menu()?.textContent).not.toContain("Model presets");
+  expect(options().every((option) => option.dataset.composerItemId?.startsWith("path:"))).toBe(
+    true,
+  );
+
+  await clear();
+  await userEvent.keyboard("@as");
+  await vi.waitFor(() => expect(options()[0]?.textContent).toContain("@Astra"));
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toBe("preset:Astra "));
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("@Astra"));
+
+  await clear();
+  await userEvent.keyboard("@Sage");
+  await vi.waitFor(() => expect(searched).toContain("Sage"));
+  await userEvent.keyboard(" ");
+  await vi.waitFor(() =>
+    expect(editor.element().querySelector('[contenteditable="false"]')?.textContent).toContain(
+      "@Sage",
+    ),
+  );
+  expect(["@Sage ", "preset:Sage "]).toContain(readComposerDraftPrompt(threadRef));
+  expect(matchModelPresetMentions(readComposerDraftPrompt(threadRef) ?? "", presets)).toEqual([
+    presets[1],
+  ]);
+  expect(editor.element().querySelector('[data-composer-mention-chip="true"]')).toBeNull();
+
+  await clear();
+  await userEvent.keyboard("@Astra");
+  await vi.waitFor(() => expect(searched).toContain("Astra"));
+  await userEvent.keyboard(" ");
+  await vi.waitFor(() =>
+    expect(editor.element().querySelector('[data-composer-mention-chip="true"]')).not.toBeNull(),
+  );
+  expect(readComposerDraftPrompt(threadRef)).not.toContain("preset:");
+  expect(matchModelPresetMentions(readComposerDraftPrompt(threadRef) ?? "", presets)).toEqual([]);
+
+  await clear();
+  await act(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Ask @Sage ");
+    editor
+      .element()
+      .dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  await vi.waitFor(() =>
+    expect(editor.element().querySelector('[contenteditable="false"]')?.textContent).toContain(
+      "@Sage",
+    ),
+  );
+  expect(["Ask @Sage ", "Ask preset:Sage "]).toContain(readComposerDraftPrompt(threadRef));
+  expect(matchModelPresetMentions(readComposerDraftPrompt(threadRef) ?? "", presets)).toEqual([
+    presets[1],
+  ]);
+});
+
+it("offers to save a model preset without an empty preset group", async () => {
+  await import("~/index.css");
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("no-preset-mentions", 1);
+  using _environment = installFakeEnvironment([thread], { settings: { modelPresets: [] } });
+  using _search = answerRpc(WS_METHODS.projectsSearchEntries, () =>
+    Effect.succeed({ entries: [], truncated: false }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await userEvent.click(editor);
+  await userEvent.keyboard("@");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-composer-command-drawer="true"]')).not.toBeNull(),
+  );
+  expect(
+    document.querySelector('[data-composer-command-drawer="true"]')?.textContent,
+  ).not.toContain("Model presets");
+
+  await userEvent.keyboard("gpt");
+  await vi.waitFor(() => {
+    const items = document.querySelectorAll<HTMLElement>(
+      '[data-composer-command-drawer="true"] [role="option"]',
+    );
+    expect(items[items.length - 1]?.textContent).toMatch(/Save a model preset/);
+  });
+  expect(
+    document.querySelector('[data-composer-command-drawer="true"]')?.textContent,
+  ).not.toContain("Model presets");
+});
+
+it("opens shared notes without subagents and detaches the subscription when hidden or closed", async () => {
+  await import("~/index.css");
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("thread-shared-notes", 1);
+  using _environment = installFakeEnvironment([thread], { nativeCollaboration: true });
+  let attached = 0;
+  let detached = 0;
+  const threadsRead: ThreadId[] = [];
+  using _memory = answerRpc(WS_METHODS.threadMemorySubscribe, (input: { threadId: ThreadId }) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        threadsRead.push(input.threadId);
+        attached += 1;
+        yield* Effect.addFinalizer(() => Effect.sync(() => void (detached += 1)));
+        return Stream.concat(
+          Stream.make({
+            type: "snapshot" as const,
+            snapshot: { revision: 0, blocks: [], canUndo: false },
+          }),
+          Stream.never,
+        );
+      }),
+    ),
+  );
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  await page.getByRole("button", { name: "Add panel surface" }).click();
+  const menu = page.getByRole("menu");
+  await vi.waitFor(() => expect(menu.element().contains(document.activeElement)).toBe(true));
+  const agentsItem = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+    item.textContent?.startsWith("Agents"),
+  );
+  expect(agentsItem).toBeDefined();
+  expect(agentsItem?.hasAttribute("data-disabled")).toBe(false);
+  await userEvent.keyboard("a");
+  await expect.element(menu).not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(document.querySelector('div[role="presentation"][data-base-ui-inert]')).toBeNull(),
+  );
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-testid="thread-subagents-panel"]')).not.toBeNull(),
+  );
+  expect(
+    appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.nativeCollaboration,
+  ).toBe(true);
+  await page.getByRole("button", { name: "Shared Notes" }).click();
+  await expect.element(page.getByRole("button", { name: "Start writing" })).toBeVisible();
+  expect(threadsRead).toEqual([thread.id]);
+  expect(attached).toBe(1);
+
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  await vi.waitFor(() => expect(detached).toBe(1));
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  await expect.element(page.getByRole("button", { name: "Shared Notes" })).toBeVisible();
+  await vi.waitFor(() => expect(attached).toBe(2));
+  expect(threadsRead).toEqual([thread.id, thread.id]);
+
+  await page.getByRole("button", { name: "Close Agents" }).click();
+  await vi.waitFor(() => expect(detached).toBe(2));
 });

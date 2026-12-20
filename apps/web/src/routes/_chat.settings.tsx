@@ -162,6 +162,7 @@ function SettingsContentLayout() {
   const contentScopeKey =
     pathname === "/settings/diagnostics" ||
     pathname === "/settings/providers" ||
+    pathname === "/settings/presets" ||
     pathname === "/settings/tools"
       ? environment?.environmentId
       : JSON.stringify(search);
@@ -204,6 +205,7 @@ function SettingsRouteLayout() {
       search={rawSearch}
       singleEnvironment={
         pathname === "/settings/providers" ||
+        pathname === "/settings/presets" ||
         pathname === "/settings/secrets" ||
         pathname === "/settings/tools"
       }

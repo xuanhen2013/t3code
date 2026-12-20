@@ -22,6 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   deriveThreadSubagentsOverview,
+  partitionProjectionSubagents,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -70,6 +71,11 @@ import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment, threadFamilies } from "~/state/threads";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
+import { serverEnvironment } from "~/state/server";
+import { SubagentBoard } from "./SubagentBoard";
+import { SharedNotesPanel } from "./SharedNotesPanel";
+import { useThreadNotes } from "./useThreadNotes";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
@@ -822,24 +828,37 @@ function SubagentRowItem(props: {
   );
 }
 
-export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function ThreadSubagentsPanel({
+  threadRef,
+  visible = true,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly visible?: boolean;
+}) {
   const configs = useServerConfigs();
   if (configs.get(threadRef.environmentId) === undefined) return null;
   return (
     <EnabledThreadSubagentsPanel
+      visible={visible}
       key={`${threadRef.environmentId}:${threadRef.threadId}`}
       threadRef={threadRef}
     />
   );
 }
 
-function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+function EnabledThreadSubagentsPanel({
+  threadRef,
+  visible,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly visible: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
   const { environmentId, threadId } = threadRef;
 
-  useOpenThreadFamily(threadRef, true);
+  useOpenThreadFamily(visible ? threadRef : null, true);
   const familyReadState = threadFamilyRead(
     useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
   );
@@ -905,46 +924,115 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     }
   };
 
-  if (overview.rows.length === 0) {
-    const loadingEmpty =
-      familyReadState === "pending" ||
-      (familyReadState !== "failed" &&
-        ((currentShell?.runningSubagentCount ?? 0) > 0 ||
-          (currentShell?.pendingBackgroundTasks.some((task) => task.kind === "subagent") ??
-            false)));
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-        {loadingEmpty ? (
-          <>
-            <Spinner size="sm" />
-            <p className="text-xs text-muted-foreground">
-              <T>Loading…</T>
-            </p>
-          </>
-        ) : (
-          <>
-            <BotIcon aria-hidden className="size-6 text-muted-foreground/60" />
-            <p className="text-sm font-medium">
-              {familyReadState === "failed" ? (
-                <T>Could not load subagents</T>
-              ) : (
-                <T>No subagents yet</T>
-              )}
-            </p>
+  const notes = useThreadNotes(threadRef, visible, canOperate);
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const readDetail = useAtomQueryRunner(orchestrationEnvironment.subagentDetail, {
+    reportFailure: false,
+  });
+  const loadDetail = async (agent: OrchestrationV2Subagent) => {
+    const result = await readDetail({
+      environmentId,
+      input: { threadId: agent.threadId, fields: ["subagents"], subagentId: agent.id },
+    });
+    const task =
+      result._tag === "Success"
+        ? result.value.subagents.find((item) => item.id === agent.id)
+        : null;
+    return task?.result?.trim() || task?.progress?.trim() || null;
+  };
+  const openAgent = (targetThreadId: ThreadId, intent: SideThreadOpenIntent) => {
+    const target = openSideThread({
+      threadRef: scopeThreadRef(environmentId, targetThreadId),
+      panelRef: threadRef,
+      intent,
+      navigate: (ref) =>
+        void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+    });
+    if (target === "panel") focusOpenedPanelThread(threadRef, targetThreadId);
+  };
+  const cwd =
+    currentThread?.worktreePath ??
+    (currentThread ? projectsById.get(currentThread.projectId)?.workspaceRoot : undefined);
+  const boardRows = overview.rows.filter(
+    (row) => row.workflowGroup === null && row.subagent !== null,
+  );
+  const nativeRows = overview.rows.filter(
+    (row) => row.workflowGroup !== null || row.subagent === null,
+  );
+  const childIds = new Set(
+    boardRows.flatMap((row) => (row.childThreadId ? [row.childThreadId] : [])),
+  );
+  const remoteIds = new Set(
+    boardRows
+      .map((row) => row.subagent?.remoteChild)
+      .filter(Boolean)
+      .map((remote) => JSON.stringify([remote?.environmentId, remote?.threadId])),
+  );
+  const ids = new Set(boardRows.map((row) => row.subagent?.id));
+  const boardAgents = partitionProjectionSubagents(projection).eligible.filter(
+    (agent) =>
+      ids.has(agent.id) ||
+      (agent.childThreadId && childIds.has(agent.childThreadId)) ||
+      (agent.remoteChild &&
+        remoteIds.has(
+          JSON.stringify([agent.remoteChild.environmentId, agent.remoteChild.threadId]),
+        )),
+  );
+  const tabStyle =
+    "flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs";
+  const loadingEmpty =
+    familyReadState === "pending" ||
+    (familyReadState !== "failed" &&
+      ((currentShell?.runningSubagentCount ?? 0) > 0 ||
+        (currentShell?.pendingBackgroundTasks.some((task) => task.kind === "subagent") ?? false)));
+  const empty = (
+    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+      {loadingEmpty ? (
+        <>
+          <Spinner size="sm" />
+          <p className="text-xs text-muted-foreground">
+            <T>Loading…</T>
+          </p>
+        </>
+      ) : (
+        <>
+          <BotIcon aria-hidden className="size-6 text-muted-foreground/60" />
+          <p className="text-sm font-medium">
             {familyReadState === "failed" ? (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
-              >
-                <T>Retry</T>
-              </Button>
-            ) : null}
-          </>
-        )}
-      </div>
-    );
-  }
+              <T>Could not load subagents</T>
+            ) : (
+              <T>No subagents yet</T>
+            )}
+          </p>
+          {familyReadState !== "failed" ? (
+            <>
+              <p className="max-w-xs text-xs text-muted-foreground">{gt`Try asking “Have two agents review this change independently.”`}</p>
+              {!settings?.modelPresets?.length ? (
+                <Button
+                  variant="link"
+                  size="xs"
+                  onClick={() =>
+                    void navigate({ to: "/settings/presets", search: { machine: environmentId } })
+                  }
+                >
+                  {gt`Set up model presets`} →
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+          {familyReadState === "failed" ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
+            >
+              <T>Retry</T>
+            </Button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <TooltipProvider>
@@ -965,61 +1053,148 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
           stoppingId,
           canOperate,
           canOperateWorkflow,
-          openSideThread: (targetThreadId, intent) => {
-            const target = openSideThread({
-              threadRef: scopeThreadRef(environmentId, targetThreadId),
-              panelRef: threadRef,
-              intent,
-              navigate: (ref) =>
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: buildThreadRouteParams(ref),
-                }),
-            });
-            if (target === "panel") focusOpenedPanelThread(threadRef, targetThreadId);
-          },
+          openSideThread: openAgent,
           openInMain,
           stopTarget: (stopKey, target) => void stopTarget(stopKey, target),
         }}
       >
-        <div data-testid="thread-subagents-panel" className="flex h-full min-h-0 flex-col">
-          <ScrollArea scrollFade className="min-h-0 flex-1">
-            <div className="flex flex-col p-1.5">
-              <ul aria-label={gt`Subagents`} className="m-0 flex list-none flex-col p-0">
-                {overview.rows.map((row) => (
-                  <SubagentRowItem key={row.key} row={row} />
-                ))}
-              </ul>
-              {familyReadState === "failed" ? (
-                <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-2 text-xs text-muted-foreground">
-                  <span className="min-w-0 truncate">
-                    <T>Could not load subagents</T>
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
-                  >
-                    <T>Retry</T>
-                  </Button>
-                </div>
-              ) : null}
+        <div
+          data-testid="thread-subagents-panel"
+          className="@container/agents flex h-full min-h-0 flex-col"
+        >
+          {notes.enabled ? (
+            <div className="shrink-0 p-2">
+              <div className="flex items-center rounded-lg bg-muted p-0.5">
+                <button
+                  type="button"
+                  className={tabStyle}
+                  aria-pressed={!notes.showing}
+                  onClick={() => notes.setTab("agents")}
+                >
+                  <span className="min-w-0 truncate">{gt`Subagents`}</span>
+                  <span className="shrink-0 tabular-nums">({overview.totalCount})</span>
+                </button>
+                <button
+                  type="button"
+                  className={tabStyle}
+                  aria-label={gt`Shared Notes`}
+                  aria-pressed={notes.showing}
+                  onClick={() => notes.setTab("notes")}
+                >
+                  <span className="hidden min-w-0 truncate @[380px]/agents:block">{gt`Shared Notes`}</span>
+                  <span className="min-w-0 truncate @[380px]/agents:hidden">{gt({
+                    context: "short shared notes tab",
+                  })`Notes`}</span>
+                  {notes.unread ? (
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-info"
+                      aria-label={gt`New notes`}
+                    />
+                  ) : null}
+                </button>
+              </div>
             </div>
-          </ScrollArea>
+          ) : null}
+          {notes.showing && notes.error ? (
+            <div
+              className={cn(
+                "space-y-2 p-3 text-center text-xs text-muted-foreground",
+                !notes.snapshot && "m-auto",
+              )}
+            >
+              <p>{notes.error}</p>
+              <Button variant="outline" size="xs" onClick={notes.retry}>{gt`Retry`}</Button>
+            </div>
+          ) : null}
+          {notes.enabled && notes.snapshot ? (
+            <SharedNotesPanel
+              active={notes.showing}
+              threadRef={threadRef}
+              cwd={cwd}
+              snapshot={notes.snapshot}
+              writable={notes.writable}
+              update={notes.update}
+              editOnMount={notes.tab === "edit"}
+            />
+          ) : null}
+          {notes.showing ? (
+            !notes.snapshot && !notes.error ? (
+              <div className="m-auto">
+                <Spinner size="sm" />
+              </div>
+            ) : null
+          ) : overview.rows.length === 0 ? (
+            empty
+          ) : (
+            <>
+              <ScrollArea scrollFade className="min-h-0 flex-1">
+                {boardAgents.length ? (
+                  <SubagentBoard
+                    threadRef={threadRef}
+                    agents={boardAgents}
+                    rows={boardRows}
+                    cwd={cwd}
+                    canOperate={canOperate}
+                    stopping={stoppingId !== null}
+                    onOpen={openAgent}
+                    onStop={(row) => {
+                      if (row.stopTarget) void stopTarget(row.key, row.stopTarget);
+                    }}
+                    onDiff={(id) => {
+                      useRightPanelStore.getState().open(scopeThreadRef(environmentId, id), "diff");
+                      openInMain(id);
+                    }}
+                    onAppend={notes.writable ? notes.append : null}
+                    loadDetail={loadDetail}
+                  />
+                ) : null}
+                <div className="flex flex-col p-1.5">
+                  {nativeRows.length ? (
+                    <ul aria-label={gt`Subagents`} className="m-0 flex list-none flex-col p-0">
+                      {nativeRows.map((row) => (
+                        <SubagentRowItem key={row.key} row={row} />
+                      ))}
+                    </ul>
+                  ) : null}
+                  {familyReadState === "failed" ? (
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate">
+                        <T>Could not load subagents</T>
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          threadFamilies.refresh(appAtomRegistry, environmentId, threadId)
+                        }
+                      >
+                        <T>Retry</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </ScrollArea>
 
-          <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
-            <span className="min-w-0 truncate tabular-nums">
-              {summarizeSubagentStatuses(overview.statuses, m)}
-              {" · "}
-              {gt`${plural(
-                { count: overview.totalCount },
-                {
-                  one: part`${{ count: overview.totalCount }} subagent`,
-                  other: part`${{ count: overview.totalCount }} subagents`,
-                },
-              )}`}
-            </span>
-          </footer>
+              <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
+                <span className="min-w-0 truncate tabular-nums">
+                  {summarizeSubagentStatuses(overview.statuses, m)}
+                  {" · "}
+                  {gt`${plural(
+                    { count: overview.totalCount },
+                    {
+                      one: part`${{ count: overview.totalCount }} subagent`,
+                      other: part`${{ count: overview.totalCount }} subagents`,
+                    },
+                  )}`}
+                </span>
+                {notes.hint !== null && notes.writable ? (
+                  <Button variant="link" size="xs" onClick={() => notes.setTab("edit")}>
+                    {gt`Edit notes`} →
+                  </Button>
+                ) : null}
+              </footer>
+            </>
+          )}
         </div>
       </PanelCtx>
     </TooltipProvider>

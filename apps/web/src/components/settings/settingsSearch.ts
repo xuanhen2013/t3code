@@ -28,6 +28,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/presets"
   | "/settings/tools"
   | "/settings/threads"
   | "/settings/browser"
@@ -111,6 +112,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
+  "/settings/presets": msg("Model presets"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -160,6 +162,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/presets",
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
@@ -1265,6 +1268,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "model-presets",
+    title: msg("Model presets"),
+    to: "/settings/presets",
+    searchTerms: [msg({ context: "model preset name" })`Alias`, msg("Subagents")],
+  },
+  {
     id: "usage-providers",
     title: msg("Usage providers"),
     to: "/settings/providers",
@@ -1754,6 +1763,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/presets": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,

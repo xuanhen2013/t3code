@@ -206,6 +206,43 @@ describe("deriveSubagentBoardGroups", () => {
     expect(groups[0]?.parallel).toBe(true);
     expect(groups[0]?.subagents.map((entry) => entry.id)).toEqual(["ongoing", "later"]);
   });
+
+  it("keeps remote agents with the same thread ID on different machines while collapsing follow-ups", () => {
+    const remoteThreadId = ThreadId.make("remote-child");
+    const remoteChild = (environment: string) => ({
+      environmentId: EnvironmentId.make(environment),
+      threadId: remoteThreadId,
+      label: environment,
+    });
+    const agents = [
+      subagent({
+        id: "machine-a-first",
+        childThreadId: null,
+        remoteChild: remoteChild("machine-a"),
+        status: "completed",
+        completedAt: at("2026-06-20T00:00:05.000Z"),
+      }),
+      subagent({
+        id: "machine-a-follow-up",
+        childThreadId: null,
+        remoteChild: remoteChild("machine-a"),
+        startedAt: at("2026-06-20T00:00:10.000Z"),
+      }),
+      subagent({
+        id: "machine-b",
+        childThreadId: null,
+        remoteChild: remoteChild("machine-b"),
+        startedAt: at("2026-06-20T00:00:11.000Z"),
+      }),
+    ];
+
+    const ids = (view: "current" | "history") =>
+      deriveSubagentBoardGroups({ environmentId, subagents: agents, view })
+        .flatMap((group) => group.subagents.map((agent) => agent.id))
+        .sort();
+    expect(ids("current")).toEqual(["machine-a-follow-up", "machine-b"]);
+    expect(ids("history")).toEqual(["machine-a-first", "machine-a-follow-up", "machine-b"]);
+  });
 });
 
 describe("deriveThreadTurnSubagents", () => {

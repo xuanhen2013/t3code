@@ -265,7 +265,13 @@ export function RightPanelSurfaceContent(props: {
         </Suspense>
       );
     case "subagents":
-      return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+      return (
+        <ThreadSubagentsPanel
+          visible={visible && props.activeSurfaceId === surface.id}
+          key={scopedThreadKey(threadRef)}
+          threadRef={threadRef}
+        />
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

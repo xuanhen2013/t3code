@@ -159,7 +159,6 @@ import {
   useEnvironmentThreadRefs,
   useProjects,
   useServerConfigs,
-  useThreadHasSubagents,
   waitForProject,
 } from "../state/entities";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
@@ -651,9 +650,6 @@ function OpenCommandPaletteDialog(props: {
       )
     : null;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const activeThreadHasSubagents = useThreadHasSubagents(
-    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
-  );
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
@@ -1851,16 +1847,11 @@ function OpenCommandPaletteDialog(props: {
 
   if (activeThread != null) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    const hasSubagents =
-      activeThread.pendingBackgroundTasks.some((task) => task.kind === "subagent") ||
-      (activeThread.runningSubagentCount ?? 0) > 0 ||
-      activeThreadHasSubagents;
     actionItems.push({
       kind: "action",
       value: "action:open-thread-subagents",
-      searchTerms: ["subagents", "agents", "lineage", "delegated", "children", "panel"],
-      title: gt`Show subagents`,
-      disabled: !hasSubagents,
+      searchTerms: ["subagents", "agents", "notes", "lineage", "delegated", "children", "panel"],
+      title: gt`Show agents and shared notes`,
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "subagents");

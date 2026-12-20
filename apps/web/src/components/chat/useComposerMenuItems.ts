@@ -12,6 +12,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import type {
   EnvironmentId,
+  ModelPreset,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -51,6 +52,8 @@ import {
   rankPullRequestMatches,
 } from "../pullRequest/pullRequestList.logic";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
+import { normalizePresetAlias } from "@t3tools/shared/modelPresets";
+import { modelPresetSummary } from "./modelPresetSummary";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -116,6 +119,7 @@ export function useComposerMenuItems({
   readonly workspaceSkillsScanning: boolean;
   readonly questionAttachmentTarget: DraftId | null;
   readonly modelMentions: {
+    readonly presets?: readonly ModelPreset[];
     readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
     readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   };
@@ -226,7 +230,36 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
-      return [
+      const query = composerTrigger.query;
+      const files = workspaceEntries.entries.map((entry) => ({
+        id: `path:${entry.kind}:${entry.path}`,
+        type: "path" as const,
+        path: entry.path,
+        pathKind: entry.kind,
+        searchTarget: workspaceEntries.searchedTarget,
+        label: basenameOfPath(entry.path).normalize("NFC"),
+        description: entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))).normalize("NFC"),
+      }));
+      if (/[./]/u.test(query)) return files;
+      const presets = modelMentions.presets ?? [];
+      // Wait for the root listing before choosing a default for bare @.
+      if (!query && presets.length && workspaceEntries.isPending && !files.length) return [];
+      const prefix = normalizePresetAlias(query);
+      const matches = presets
+        .filter((preset) => normalizePresetAlias(preset.alias).startsWith(prefix))
+        .map((preset) => ({
+          id: `preset:${preset.id}`,
+          type: "preset" as const,
+          alias: preset.alias,
+          label: `@${preset.alias}`,
+          description: [modelPresetSummary(preset), preset.note].filter(Boolean).join(" · "),
+        }));
+      const models = matchComposerModelItems({
+        instanceEntries: modelMentions.instanceEntries,
+        modelOptionsByInstance: modelMentions.modelOptionsByInstance,
+        query,
+      });
+      const others = [
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,
@@ -251,11 +284,17 @@ export function useComposerMenuItems({
               messages,
             )
           : []),
-        ...matchComposerModelItems({
-          instanceEntries: modelMentions.instanceEntries,
-          modelOptionsByInstance: modelMentions.modelOptionsByInstance,
-          query: composerTrigger.query,
-        }),
+        ...models,
+        ...(query && models.length && !presets.length
+          ? [
+              {
+                id: "save-preset",
+                type: "save-preset" as const,
+                label: gt`Save a model preset…`,
+                description: "",
+              },
+            ]
+          : []),
         ...matchComposerProjectItems({
           projects,
           environmentId,
@@ -265,18 +304,9 @@ export function useComposerMenuItems({
           pathKind: "directory" as const,
           searchTarget: { environmentId, cwd: gitCwd, query: composerTrigger.query.trim() },
         })),
-        ...workspaceEntries.entries.map((entry) => ({
-          id: `path:${entry.kind}:${entry.path}`,
-          type: "path" as const,
-          path: entry.path,
-          pathKind: entry.kind,
-          searchTarget: workspaceEntries.searchedTarget,
-          label: basenameOfPath(entry.path).normalize("NFC"),
-          description: entry.path
-            .slice(0, Math.max(0, entry.path.lastIndexOf("/")))
-            .normalize("NFC"),
-        })),
       ];
+      if (!query) return [...files, ...matches, ...others];
+      return matches.length ? [...matches, ...files, ...others] : [...others, ...files];
     }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [

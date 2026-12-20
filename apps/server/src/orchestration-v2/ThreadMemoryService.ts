@@ -128,6 +128,31 @@ const make = Effect.gen(function* () {
     change: ThreadMemoryChange,
   ) {
     const { root } = yield* family(threadId);
+    if (change.kind === "append" && (change.sourceThreadId || change.sourceTaskId)) {
+      if (!change.sourceTaskId || !change.sourceThreadId) return yield* unavailable();
+      const records = yield* projections
+        .getThreadRecords(threadId, ["subagents"], {
+          subagentIds: [change.sourceTaskId],
+        })
+        .pipe(Effect.mapError(unavailable));
+      const task = records.subagents.find((item) => item.id === change.sourceTaskId);
+      if (
+        !task ||
+        (task.childThreadId ?? threadId) !== change.sourceThreadId ||
+        change.text !== (task.result?.trim() || task.progress?.trim())
+      )
+        return yield* unavailable();
+      return yield* write(
+        root,
+        { ...change, requestId: `user:${change.requestId}` },
+        {
+          author: task.presetAlias ?? task.executedModel ?? task.model ?? task.driver,
+          authorDriverKind: task.driver,
+          sourceThreadId: change.sourceThreadId,
+          sourceTaskId: task.id,
+        },
+      );
+    }
     return yield* write(
       root,
       { ...change, requestId: `user:${change.requestId}` },
