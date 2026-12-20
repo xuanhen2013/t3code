@@ -148,6 +148,31 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect(
+    "ignores the retired spec shortcut without shifting custom rules during default sync",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+        const retired = {
+          key: "mod+alt+s",
+          command: "rightPanel.toggleSpec",
+          when: "!terminalFocus",
+        };
+        const custom = { key: "mod+shift+y", command: "terminal.toggle", extra: "keep" };
+        const recent = { key: "ctrl+tab", command: "thread.recent.next", when: "isDesktop" };
+        yield* fs.writeFileString(keybindingsConfigPath, JSON.stringify([retired, recent, custom]));
+        const keybindings = yield* Keybindings.Keybindings;
+        yield* keybindings.syncDefaultKeybindingsOnStartup;
+        const state = yield* keybindings.loadConfigState;
+        assert.deepEqual(state.issues, []);
+        assert.isFalse(state.keybindings.some((rule) => rule.command === retired.command));
+        const saved = JSON.parse(yield* fs.readFileString(keybindingsConfigPath));
+        assert.deepEqual(saved.slice(-3), [retired, { ...recent, command: "thread.next" }, custom]);
+        assert.isAbove(saved.length, 3);
+      }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("ignores invalid entries in runtime and reports them as issues", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -68,6 +68,19 @@ type MessageDispatchMode = Extract<
   { readonly type: "message.dispatch" }
 >["dispatchMode"];
 
+// Retired workers were stored as hidden workflow steps. Their coordinator can no longer
+// supervise a resumed turn. Native workflow steps have their own workflowRun.
+export function isRetiredWorkerThread(thread: OrchestrationV2ThreadProjection["thread"]): boolean {
+  return (
+    thread.creationSource === "server" &&
+    thread.workflowRun === undefined &&
+    thread.lineage.workflowStep === true &&
+    thread.lineage.parentThreadId !== null &&
+    thread.lineage.relationshipToParent === null &&
+    (thread.id.startsWith("workbench/") || thread.id.startsWith("team/"))
+  );
+}
+
 /**
  * A message that signs a provider account out at turn start, as `providerAuthLogout` does.
  * With attachments the same text is an ordinary prompt.

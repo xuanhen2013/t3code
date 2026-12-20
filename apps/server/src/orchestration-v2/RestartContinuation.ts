@@ -19,7 +19,7 @@ import type {
 } from "./ProjectionStore.ts";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand, isRetiredWorkerThread } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -52,6 +52,7 @@ function restartContinuationBlockReason(
   settled: boolean,
 ) {
   const { thread } = projection;
+  if (isRetiredWorkerThread(thread)) return "retired-worker";
   if (thread.archivedAt !== null) return "archived";
   if (thread.deletedAt !== null) return "deleted";
   if (thread.settledOverride === "settled") return "settled";

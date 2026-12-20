@@ -92,7 +92,9 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
-const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
+const encodeServerSettingsJson = Schema.encodeUnknownEffect(
+  fromJsonStringPretty(keepUnknownOverrideKeys(ServerSettings)),
+);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
@@ -516,13 +518,12 @@ export const readServerSettingsFileFailure = Effect.gen(function* () {
     reason: squashed instanceof Error ? squashed.message : String(squashed),
   });
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFileFailure"));
-const LegacyProviderSettingsJson = fromLenientJson(
-  Schema.Struct({
-    providers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-    bitbucket: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-    github: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  }),
-);
+const LegacyProviderSettings = Schema.Struct({
+  providers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  bitbucket: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  github: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+const LegacyProviderSettingsJson = fromLenientJson(LegacyProviderSettings);
 const decodeLegacyProviderSettingsJsonExit = Schema.decodeUnknownExit(LegacyProviderSettingsJson);
 
 /**
@@ -618,6 +619,24 @@ function readInstanceBinaryPaths(file: unknown): unknown {
   return { ...file, providerInstances };
 }
 
+function withoutWorkbenchPreferences(file: unknown): unknown {
+  if (!Predicate.isObject(file) || Array.isArray(file)) return file;
+  const projects = file.projectSettingsOverrides;
+  let cleaned: Record<string, unknown> | undefined;
+  if (Predicate.isObject(projects) && !Array.isArray(projects)) {
+    for (const [id, entry] of Object.entries(projects)) {
+      if (!Predicate.isObject(entry) || !Object.hasOwn(entry, "workbenchPreferences")) continue;
+      const { workbenchPreferences: _retired, ...rest } = entry;
+      cleaned ??= { ...projects };
+      if (Object.keys(rest).length === 0) delete cleaned[id];
+      else cleaned[id] = rest;
+    }
+  }
+  if (!cleaned && !Object.hasOwn(file, "workbenchPreferences")) return file;
+  const { workbenchPreferences: _retired, ...rest } = file;
+  return cleaned ? { ...rest, projectSettingsOverrides: cleaned } : rest;
+}
+
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
  * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
@@ -627,10 +646,11 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
+  const file = Exit.isSuccess(parsed) ? withoutWorkbenchPreferences(parsed.value) : undefined;
   const decoded = Exit.isFailure(parsed)
     ? parsed
     : decodePersistedServerSettingsExit(
-        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))),
+        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(file))),
       );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
@@ -654,7 +674,23 @@ function decodeSettingsFile(
           sidebarAutoSettleOnMerge: false,
           promptSuggestionsEnabled: false,
         };
-  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
+  // Keep other versions' keys on disk without exposing unrecognized values to clients.
+  const diskOnly = Predicate.isObject(file)
+    ? Object.fromEntries(
+        Object.entries(file).filter(
+          ([key]) =>
+            !Object.hasOwn(ServerSettings.fields, key) &&
+            !Object.hasOwn(LegacyProviderSettings.fields, key),
+        ),
+      )
+    : {};
+  return {
+    settings,
+    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
+    failure,
+    diskOnly,
+    retiredPreferences: Exit.isSuccess(parsed) && file !== parsed.value,
+  };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -994,14 +1030,16 @@ const make = Effect.gen(function* () {
   });
 
   const writeSettingsAtomically = Effect.fnUntraced(
-    function* (settings: ServerSettings) {
+    function* (settings: ServerSettings, diskOnly: Record<string, unknown>) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
-      const sparseSettingsJson = yield* encodeServerSettingsJson(
+      const stored =
         managed.keepStored === undefined
           ? stripped
           : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
               ATOMIC_SETTINGS_KEYS.has(key),
-            ),
+            );
+      const sparseSettingsJson = yield* encodeServerSettingsJson(
+        Predicate.isObject(stored) ? { ...diskOnly, ...stored } : stored,
       );
 
       return yield* writeFileStringAtomically({
@@ -1074,9 +1112,13 @@ const make = Effect.gen(function* () {
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
+    let diskOnly: Record<string, unknown> = {};
+    let retiredPreferences = false;
 
     if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
+      diskOnly = file.diskOnly;
+      retiredPreferences = file.retiredPreferences;
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
@@ -1189,15 +1231,15 @@ const make = Effect.gen(function* () {
       : folded;
     if (
       migrated !== loaded ||
-      (settingsFileTrusted && legacyProviders !== undefined) ||
+      (settingsFileTrusted && (legacyProviders !== undefined || retiredPreferences)) ||
       hasLegacySourceControl
     ) {
-      yield* writeSettingsAtomically(migrated);
+      yield* writeSettingsAtomically(migrated, diskOnly);
       for (const move of sourceControlMigration.secretMoves) {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure };
+    return { settings: migrated, parseFailure, diskOnly };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1506,7 +1548,7 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure } = yield* reloadSettings;
+        const { settings: current, parseFailure, diskOnly } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({
             settingsPath,
@@ -1566,7 +1608,7 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+            const writeExit = yield* Effect.exit(writeSettingsAtomically(next, diskOnly));
             if (Exit.isFailure(writeExit)) {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(writeExit.cause);
@@ -1574,6 +1616,7 @@ const make = Effect.gen(function* () {
             yield* Cache.set(settingsCache, cacheKey, {
               settings: next,
               parseFailure: Option.none(),
+              diskOnly,
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;

@@ -42,6 +42,62 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it.each([18, 19])(
+    "drops unknown tabs in v%i while keeping live terminal observations",
+    async (version) => {
+      const { storage, name } = useRightPanelStore.persist.getOptions();
+      const spec = { id: "spec", kind: "spec", unread: true };
+      const terminal = {
+        id: "terminal:term-1",
+        kind: "terminal",
+        resourceId: "term-1",
+        terminalIds: ["term-1"],
+        activeTerminalId: "term-1",
+      };
+      const observation = { ids: ["term-1"], snapshotId: "manager-1" };
+      const state = {
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "spec",
+            surfaces: [spec, terminal, { kind: "future", id: "future" }],
+          },
+          "env-1:thread-B": { isOpen: true, activeSurfaceId: "spec", surfaces: [spec] },
+          "env-1:thread-C": { isOpen: true, activeSurfaceId: "spec", surfaces: [terminal] },
+        },
+        threadPanelVisibilityByThreadKey: {},
+        terminalObservationsByThreadKey: {
+          "env-1:thread-A": observation,
+          "env-1:thread-B": { ids: [42], snapshotId: "manager-1" },
+          invalid: { ids: [] },
+        },
+      };
+      await storage!.setItem(name!, { state, version });
+      await reloadRightPanelStore();
+      const hydrated = useRightPanelStore.getState();
+      expect(hydrated.byThreadKey["env-1:thread-A"]).toEqual({
+        isOpen: true,
+        activeSurfaceId: terminal.id,
+        surfaces: [terminal],
+      });
+      expect(hydrated.byThreadKey["env-1:thread-B"]).toEqual({
+        isOpen: false,
+        activeSurfaceId: null,
+        surfaces: [],
+      });
+      expect(hydrated.byThreadKey["env-1:thread-C"]?.activeSurfaceId).toBe(terminal.id);
+      expect(hydrated.terminalObservationsByThreadKey).toEqual({ "env-1:thread-A": observation });
+      hydrated.reconcileTerminalSurfaces(refA, [], "manager-1");
+      const saved = await storage!.getItem(name!);
+      expect(saved?.version).toBe(19);
+      expect(JSON.stringify(saved)).not.toContain("spec");
+      await reloadRightPanelStore();
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA),
+      ).toBeNull();
+    },
+  );
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

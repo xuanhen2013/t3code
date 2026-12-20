@@ -93,6 +93,23 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import {
+  continueRestartedRun,
+  restartContinuationBlocked,
+  restartContinuationRun,
+} from "./RestartContinuation.ts";
+import {
+  makeMessage,
+  makeProviderSession,
+  makeProviderThread,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  providerThreadUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -5500,6 +5517,218 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
   );
 });
 
+it.layer(layerTest)("RestartContinuation", (it) => {
+  it.effect.each(["workbench/wave/attempt", "team/build/coder/1/thread", "workflow/step"] as const)(
+    "reconciles %s without waking a retired worker or losing its history",
+    (id) =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make(id);
+        const parent = ThreadId.make("coordinator");
+        const native = id === "workflow/step";
+        const session = makeProviderSession(ProviderSessionId.make(`session:${id}`), now);
+        const provider = makeProviderThread(
+          threadId,
+          ProviderThreadId.make(`provider:${id}`),
+          now,
+          {
+            providerSessionId: session.id,
+            status: "active",
+            nativeThreadRef: { driver: session.driver, nativeId: id, strength: "strong" },
+          },
+        );
+        const thread = makeThread(threadId, now, {
+          creationSource: "server",
+          createdBy: "system",
+          activeProviderThreadId: provider.id,
+          worktreePath: `/workspace/${id}`,
+          lineage: {
+            rootThreadId: native ? threadId : parent,
+            parentThreadId: native ? null : parent,
+            relationshipToParent: null,
+            workflowStep: true,
+          },
+          ...(native
+            ? {
+                workflowRun: {
+                  environmentId: EnvironmentId.make("here"),
+                  runId: "run",
+                  workflow: "ci",
+                  step: "build",
+                },
+              }
+            : {}),
+        });
+        const run = makeRun(threadId, RunId.make(`run:${id}`), now, {
+          status: "running",
+          activeAttemptId: RunAttemptId.make(`attempt:${id}`),
+          rootNodeId: NodeId.make(`node:${id}`),
+          providerThreadId: provider.id,
+        });
+        const providerTurnId = ProviderTurnId.make(`turn:${id}`);
+        yield* sink.write({
+          events: [
+            threadCreatedEvent(`thread:${id}`, thread),
+            runEvent(`run:${id}`, "run.created", run),
+            {
+              id: EventId.make(`session:${id}`),
+              type: "provider-session.attached",
+              threadId,
+              occurredAt: now,
+              payload: session,
+            },
+            providerThreadUpdatedEvent(`provider:${id}`, provider),
+            {
+              id: EventId.make(`attempt:${id}`),
+              type: "run-attempt.created",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                id: run.activeAttemptId!,
+                runId: run.id,
+                attemptOrdinal: 1,
+                rootNodeId: run.rootNodeId!,
+                providerInstanceId: run.providerInstanceId,
+                providerThreadId: provider.id,
+                providerTurnId,
+                reason: "initial",
+                status: "running",
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            {
+              id: EventId.make(`turn:${id}`),
+              type: "provider-turn.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: providerTurnId,
+                providerThreadId: provider.id,
+                nodeId: run.rootNodeId!,
+                runAttemptId: run.activeAttemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running",
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        const state = yield* projections.getRuntimeRecoveryProjection(threadId);
+        assert.equal(restartContinuationRun(state, now)?.id, native ? run.id : undefined);
+        // The id prefix is not reserved for worker threads.
+        for (const other of [
+          { ...thread, creationSource: "web" },
+          { ...thread, lineage: { ...thread.lineage, parentThreadId: null } },
+          { ...thread, lineage: { ...thread.lineage, workflowStep: false } },
+          { ...thread, lineage: { ...thread.lineage, relationshipToParent: "subagent" } },
+          { ...thread, id: ThreadId.make("ordinary-worker") },
+        ] as const) {
+          assert.isFalse(restartContinuationBlocked({ ...state, thread: other }, run, now, false));
+        }
+        const pending = outbox.get(`effect:restart-continuation:${run.id}`);
+        yield* recovery.prepareForShutdown;
+        assert.equal(Option.isSome(yield* pending), native);
+        yield* recovery.reconcile("startup");
+        assert.equal(Option.isSome(yield* pending), native);
+        // A previous binary could already have queued this effect before the upgrade.
+        yield* continueRestartedRun({ threadId, sourceRunId: run.id });
+        const recovered = yield* projections.getThreadProjection(threadId);
+        assert.equal(recovered.thread.worktreePath, thread.worktreePath);
+        assert.isNull(recovered.thread.deletedAt);
+        assert.deepEqual(
+          recovered.runs.map((row) => row.status),
+          native ? ["cancelled", "starting"] : ["cancelled"],
+        );
+      }),
+  );
+
+  it.effect("leaves retired workers' unread steers and queued prompts for manual recovery", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("team/build/queued");
+      const parent = ThreadId.make("coordinator");
+      const thread = makeThread(threadId, now, {
+        createdBy: "system",
+        creationSource: "server",
+        lineage: {
+          rootThreadId: parent,
+          parentThreadId: parent,
+          relationshipToParent: null,
+          workflowStep: true,
+        },
+      });
+      yield* seedProject({
+        projectId: thread.projectId,
+        title: "Queue recovery",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: thread.modelSelection,
+        createdAt: DateTime.formatIso(now),
+      });
+      yield* sink.write({ events: [threadCreatedEvent("queued-thread", thread)] });
+      for (const type of ["start_immediately", "queue_after_active"] as const) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make(`dispatch:${type}`),
+          messageId: MessageId.make(`message:${type}`),
+          createdBy: "user",
+          creationSource: "web",
+          text: type,
+          attachments: [],
+          dispatchMode: { type },
+        });
+      }
+      const active = yield* orchestrator.getThreadProjection(threadId);
+      const run = active.runs[0]!;
+      const prompt = active.turnItems.find((item) => item.type === "user_message")!;
+      const steer = makeMessage(threadId, MessageId.make("unread"), now, {
+        role: "user",
+        runId: run.id,
+      });
+      yield* sink.write({
+        events: [
+          runEvent("cancel", "run.updated", { ...run, status: "cancelled", completedAt: now }),
+          messageUpdatedEvent("steer", steer),
+          turnItemUpdatedEvent("unread-steer", {
+            ...prompt,
+            id: TurnItemId.make("unread-steer"),
+            ordinal: prompt.ordinal + 1,
+            inputIntent: "steer",
+            messageId: steer.id,
+            text: steer.text,
+            status: "pending",
+            completedAt: null,
+          }),
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.resumeQueuedRuns;
+      const recovered = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        recovered.runs.map((row) => row.status),
+        ["cancelled", "queued"],
+      );
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        threadId,
+        commandId: CommandId.make("manual-resume"),
+      });
+      const resumed = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(resumed.runs[1]?.status, "starting");
+    }),
+  );
+});
+
 it.layer(layerTest)("usage-limit recovery", (it) => {
   it.effect.each([
     "resume",
@@ -5508,11 +5737,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "manual-snooze",
     "auto-settle",
     "auto-settle-disabled",
+    "retired-worker",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
-      const threadId = ThreadId.make(`recovery:${scenario}`);
+      const threadId = ThreadId.make(
+        scenario === "retired-worker" ? "workbench/limited" : `recovery:${scenario}`,
+      );
       const projectId = ProjectId.make(`recovery:project:${scenario}`);
       yield* seedProject({
         projectId,
@@ -5733,6 +5965,38 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           commandId: CommandId.make(`recovery:stop:${scenario}`),
           threadId,
         });
+      }
+      if (scenario === "retired-worker") {
+        const { thread } = yield* orchestrator.getThreadProjection(threadId);
+        const parent = ThreadId.make("coordinator");
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("recovery:worker-lineage"),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...thread,
+                createdBy: "system",
+                creationSource: "server",
+                lineage: {
+                  rootThreadId: parent,
+                  parentThreadId: parent,
+                  relationshipToParent: null,
+                  workflowStep: true,
+                },
+              },
+            },
+          ],
+        });
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const candidates = yield* store.getLimitRecoveryCandidates({
+          now: yield* DateTime.now,
+          autoResume: true,
+          snooze: false,
+        });
+        assert.isFalse(candidates.some((row) => row.id === threadId));
       }
       const before = yield* orchestrator.getThreadProjection(threadId);
       yield* orchestrator.dispatch(resume!);

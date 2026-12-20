@@ -131,6 +131,15 @@ const renamedSideChatTab = (entry: unknown): unknown => {
   return { ...view, surface: decodeThreadSurface(view.surface) };
 };
 
+function readClosedViews(persisted: unknown) {
+  const entries = (persisted as { entries?: unknown } | null)?.entries;
+  return {
+    entries: Array.isArray(entries)
+      ? entries.map(renamedSideChatTab).filter(isClosedViewEntry).filter(isPersistentView)
+      : [],
+  };
+}
+
 export const useClosedViewStore = create<ClosedViewStoreState>()(
   persist(
     (set) => ({
@@ -169,16 +178,10 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
-      migrate: (persisted) => {
-        const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
-          ?.entries;
-        return {
-          entries: Array.isArray(entries)
-            ? entries.map(renamedSideChatTab).filter(isClosedViewEntry).filter(isPersistentView)
-            : [],
-        };
-      },
+      version: 4,
+      migrate: readClosedViews,
+      merge: (persisted, current) =>
+        persisted == null ? current : { ...current, ...readClosedViews(persisted) },
       partialize: ({ entries }) => ({ entries: entries.filter(isPersistentView) }),
     },
   ),

@@ -35,6 +35,8 @@ const RIGHT_PANEL_KINDS = [
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
+const isRightPanelKind = (kind: unknown): kind is RightPanelKind =>
+  (RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind);
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "artifacts";
 
@@ -143,7 +145,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+const RIGHT_PANEL_STORAGE_VERSION = 19;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -768,12 +770,20 @@ function normalizeRevealLine(line: number | undefined): number | null {
   return Math.max(1, Math.trunc(line));
 }
 
-export function migratePersistedRightPanelState(persistedState: unknown): {
+export function migratePersistedRightPanelState(
+  persistedState: unknown,
+  version?: number,
+): {
   byThreadKey: Record<string, ThreadRightPanelState>;
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
+  terminalObservationsByThreadKey: Record<string, PanelTerminalObservation>;
 } {
   if (!persistedState || typeof persistedState !== "object") {
-    return { byThreadKey: {}, threadPanelVisibilityByThreadKey: {} };
+    return {
+      byThreadKey: {},
+      threadPanelVisibilityByThreadKey: {},
+      terminalObservationsByThreadKey: {},
+    };
   }
   const byThreadKey =
     "byThreadKey" in persistedState &&
@@ -785,6 +795,18 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
             .map(([threadKey, threadState]) => {
               const validThreadState =
                 threadState && typeof threadState === "object" ? threadState : null;
+              // A different build may have saved an extra kind at the same storage version.
+              if (
+                version === RIGHT_PANEL_STORAGE_VERSION &&
+                Array.isArray(validThreadState?.surfaces) &&
+                validThreadState.surfaces.every((surface) => isRightPanelKind(surface?.kind)) &&
+                (validThreadState.activeSurfaceId === null
+                  ? !validThreadState.isOpen
+                  : validThreadState.surfaces.some(
+                      (surface) => surface.id === validThreadState.activeSurfaceId,
+                    ))
+              )
+                return [threadKey, validThreadState];
               const renamedSurfaceIds = new Map<unknown, string>();
               const savedIdOf = new Map<RightPanelSurface, unknown>();
               const migratedSurfaces = Array.isArray(validThreadState?.surfaces)
@@ -796,7 +818,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                       return decoded === null ? [] : [decoded];
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
-                    if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                    if (!isRightPanelKind(kind)) return [];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -996,7 +1018,23 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
           }),
         )
       : {};
-  return { byThreadKey, threadPanelVisibilityByThreadKey };
+  const observations =
+    "terminalObservationsByThreadKey" in persistedState
+      ? persistedState.terminalObservationsByThreadKey
+      : undefined;
+  const terminalObservationsByThreadKey = Object.fromEntries(
+    Object.entries(observations && typeof observations === "object" ? observations : {}).filter(
+      (entry): entry is [string, PanelTerminalObservation] => {
+        const observation = entry[1] as Partial<PanelTerminalObservation> | null;
+        return (
+          typeof observation?.snapshotId === "string" &&
+          Array.isArray(observation.ids) &&
+          observation.ids.every((id) => typeof id === "string")
+        );
+      },
+    ),
+  );
+  return { byThreadKey, threadPanelVisibilityByThreadKey, terminalObservationsByThreadKey };
 }
 
 // One counter for every file tab, so a reopened tab never reuses a request a viewer already handled.
@@ -1797,6 +1835,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       }),
       migrate: migratePersistedRightPanelState,
+      merge: (persisted, current) =>
+        persisted == null
+          ? current
+          : {
+              ...current,
+              ...migratePersistedRightPanelState(persisted, RIGHT_PANEL_STORAGE_VERSION),
+            },
       onRehydrateStorage: () => (state) => {
         for (const thread of Object.values(state?.byThreadKey ?? {})) {
           for (const surface of thread.surfaces) {

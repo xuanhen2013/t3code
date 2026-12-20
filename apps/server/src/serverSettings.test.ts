@@ -193,6 +193,57 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect(
+    "removes retired preferences while preserving other settings across saves and reloads",
+    () =>
+      Effect.gen(function* () {
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const future = { workbenchPreferences: "unrelated nested key" };
+        const mixed = { defaultAutoPull: true, future };
+        yield* fs.writeFileString(
+          settingsPath,
+          JSON.stringify({
+            projectSettingsFolded: true,
+            responseStreamingMode: "turn",
+            future,
+            workbenchPreferences: {
+              models: { execute: null, challenge: null, explore: null },
+              diversity: "prefer",
+              habits: "old note",
+            },
+            projectSettingsOverrides: {
+              only: { workbenchPreferences: { diversity: "require" } },
+              mixed: { ...mixed, workbenchPreferences: { models: { challenge: null } } },
+              untouched: { defaultAutoPull: false },
+            },
+          }),
+        );
+        const overrides = { mixed, untouched: { defaultAutoPull: false } };
+        const loaded = yield* service.getSettings;
+        assert.equal(loaded.responseStreamingMode, "turn");
+        assert.deepEqual(loaded.projectSettingsOverrides, overrides);
+        assert.notProperty(loaded, "workbenchPreferences");
+        assert.notProperty(loaded, "future");
+        const readStored = fs
+          .readFileString(settingsPath)
+          .pipe(Effect.map((raw) => JSON.parse(raw)));
+        assert.notProperty(yield* readStored, "workbenchPreferences");
+        yield* service.updateSettings({ environmentName: "Upgraded" });
+        const saved = yield* readStored;
+        assert.notProperty(saved, "workbenchPreferences");
+        assert.deepEqual(saved.future, future);
+        assert.deepEqual(saved.projectSettingsOverrides, overrides);
+        const reloaded = yield* ServerSettingsModule.readServerSettingsFromDisk.pipe(
+          Effect.provide(ManagedPolicy.layerTest()),
+        );
+        assert.equal(reloaded.environmentName, "Upgraded");
+        assert.equal(reloaded.responseStreamingMode, "turn");
+        assert.deepEqual(reloaded.projectSettingsOverrides, overrides);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -1882,8 +1933,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect.each([
-    { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
-    { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },
+    { label: "malformed JSON", broken: '{"workbenchPreferences": {}, "defaultAutoPull": tru' },
+    {
+      label: "invalid retention",
+      broken: '{"workbenchPreferences": {}, "usageHistoryRetentionDays": 0}',
+    },
   ])("leaves settings.json with $label untouched and disables destructive defaults", ({ broken }) =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -1912,6 +1966,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 
+      const error = yield* Effect.flip(serverSettings.updateSettings({ defaultAutoPull: true }));
+      assert.equal(error.operation, "read-file");
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),
   );

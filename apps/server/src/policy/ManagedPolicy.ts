@@ -75,15 +75,30 @@ export function deniedBy(
   return policy.document?.limits?.[capability] === false ? policy.document.organization : undefined;
 }
 
-/** Links were once a setting; a policy that locked it off still switches them off. */
-const withRetiredLinksSetting = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
-  const retired = document.settings?.linkedEnvironmentsEnabled;
-  if (retired === undefined) return document;
-  const { linkedEnvironmentsEnabled: _retired, ...settings } = document.settings ?? {};
+// Only paths the retired schema could manage. Misspellings must still fail validation.
+const retiredWorkbenchPaths = new Set([
+  "workbenchPreferences",
+  "workbenchPreferences.diversity",
+  "workbenchPreferences.habits",
+  "workbenchPreferences.models",
+  "workbenchPreferences.models.execute",
+  "workbenchPreferences.models.challenge",
+  "workbenchPreferences.models.explore",
+]);
+
+const withRetiredSettings = (document: ManagedPolicyDocument): ManagedPolicyDocument => {
+  if (!document.settings) return document;
+  const { linkedEnvironmentsEnabled } = document.settings;
+  const settings = Object.fromEntries(
+    Object.entries(document.settings).filter(
+      ([path]) => path !== "linkedEnvironmentsEnabled" && !retiredWorkbenchPaths.has(path),
+    ),
+  );
   return {
     ...document,
     settings,
-    ...(retired.locked && retired.value === false
+    // A policy that locked links off still switches them off.
+    ...(linkedEnvironmentsEnabled?.locked && linkedEnvironmentsEnabled.value === false
       ? { limits: { linkedEnvironments: false, ...document.limits } }
       : {}),
   };
@@ -94,7 +109,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   path: string,
   input: ManagedPolicyDocument | undefined,
 ) {
-  const document = input === undefined ? undefined : withRetiredLinksSetting(input);
+  const document = input === undefined ? undefined : withRetiredSettings(input);
   if (document === undefined) {
     return ManagedPolicy.of({
       path,

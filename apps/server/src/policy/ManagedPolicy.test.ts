@@ -65,6 +65,47 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     }),
   );
 
+  it.effect("retires only the former Workbench paths and still enforces other locks", () =>
+    Effect.gen(function* () {
+      const document = {
+        schemaVersion: 1,
+        organization: "Example Corp",
+        settings: {
+          workbenchPreferences: {
+            value: {
+              models: { execute: null, challenge: null, explore: null },
+              diversity: "prefer",
+            },
+            locked: true,
+          },
+          "workbenchPreferences.models.execute": { value: null, locked: true },
+          "workbenchPreferences.diversity": { value: "require", locked: false },
+          defaultAutoPull: { value: true, locked: true },
+          linkedEnvironmentsEnabled: { value: false, locked: true },
+        },
+      };
+      const policy = yield* loadFrom(JSON.stringify(document));
+      assert.deepEqual(policy.document?.settings, {
+        defaultAutoPull: document.settings.defaultAutoPull,
+      });
+      assert.deepEqual(policy.summary?.lockedSettings, ["defaultAutoPull"]);
+      assert.isTrue(policy.settings.applyLocks(DEFAULT_SERVER_SETTINGS).defaultAutoPull);
+      assert.isFalse(policy.summary?.limits?.linkedEnvironments);
+      for (const path of [
+        "workbenchPreferences.models.typo",
+        "workbenchPreferencesExtra",
+        "unknown",
+      ]) {
+        const invalid = {
+          ...document,
+          settings: { ...document.settings, [path]: { value: true, locked: true } },
+        };
+        const error = yield* Effect.flip(loadFrom(JSON.stringify(invalid)));
+        assert.include(error.reason, path);
+      }
+    }),
+  );
+
   it.effect("keeps new speech providers locked by a policy written before they existed", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(

@@ -28,6 +28,23 @@ const snapshot: PreviewSessionSnapshot = {
 };
 
 describe("closedViewStore", () => {
+  it.each([3, 4])("keeps only restorable closed views from v%i", async (version) => {
+    const { storage, name } = useClosedViewStore.persist.getOptions();
+    const valid = { ...diff(refA), id: "kept" };
+    const entries = [
+      { ...valid, id: "old", surface: { kind: "spec", id: "spec" } },
+      { ...valid, id: "future", kind: "future" },
+      valid,
+    ];
+    await storage!.setItem(name!, { state: { entries }, version });
+    await useClosedViewStore.persist.rehydrate();
+    expect(useClosedViewStore.getState().entries).toEqual([valid]);
+    useClosedViewStore.getState().defer(valid.id);
+    expect(await storage!.getItem(name!)).toEqual({ version: 4, state: { entries: [valid] } });
+    await useClosedViewStore.persist.rehydrate();
+    expect(useClosedViewStore.getState().entries).toEqual([valid]);
+  });
+
   it("keeps private tabs available in memory without saving their metadata", async () => {
     const store = useClosedViewStore.getState();
     const publicId = store.remember(diff(refA));
