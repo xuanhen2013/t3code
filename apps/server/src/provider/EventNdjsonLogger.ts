@@ -320,7 +320,7 @@ const summaryFields = [
   "content",
 ] as const;
 
-function summarizeProviderEvent(event: unknown): unknown {
+function summarizeProviderEvent(event: unknown, metadataOnly = false): unknown {
   let remainingFields = 128;
   let remainingCharacters = 8 * 1024;
   const summarize = (value: unknown, depth: number): unknown => {
@@ -340,6 +340,13 @@ function summarizeProviderEvent(event: unknown): unknown {
       if (remainingFields <= 0) break;
       const nested = Reflect.get(value, key);
       if (nested === undefined) continue;
+      // If part of the record was never inspected, keep only structural identifiers and counts.
+      if (
+        metadataOnly &&
+        typeof nested === "string" &&
+        !/^(?:id|threadId|turnId|requestId)$/.test(key)
+      )
+        continue;
       remainingFields -= 1;
       summary[key] = summarize(nested, depth + 1);
     }
@@ -356,12 +363,34 @@ export function boundProviderEventForLogging(event: unknown): unknown {
   let remainingCharacters = MAX_RECORD_CHARACTERS;
   let remainingFields = MAX_RECORD_FIELDS;
   const ancestors = new WeakSet<object>();
-  const fits = (value: unknown, depth: number): boolean => {
+  // Native SDKs may echo the prompt or wrap an MCP page in JSON without its tool name.
+  // Suppress the entire record, including any provider-supplied summaries or duplicate fields.
+  let privateContent = false;
+  const inspect = (value: unknown, depth: number): boolean => {
     if (typeof value === "string") {
+      // Keep inspecting beyond the serialization limit. A later field can mark an earlier
+      // message as private. Bound this work independently, falling back to metadata only.
       remainingCharacters -= value.length;
-      return remainingCharacters >= 0;
+      if (remainingCharacters < -MEBIBYTE) return false;
+      if (
+        value.includes("Shared notes r") ||
+        value.includes('"modelPresets"') ||
+        value.includes("t3_memory_") ||
+        (value.includes('"revision"') && value.includes('"text"'))
+      ) {
+        privateContent = true;
+        return false;
+      }
+      return true;
     }
     if (typeof value !== "object" || value === null) return true;
+    if (
+      Object.hasOwn(value, "modelPresets") ||
+      (Object.hasOwn(value, "revision") && Object.hasOwn(value, "text"))
+    ) {
+      privateContent = true;
+      return false;
+    }
     if (depth > MAX_RECORD_DEPTH || ancestors.has(value)) return false;
     if (Array.isArray(value) && value.length > remainingFields) return false;
     ancestors.add(value);
@@ -371,8 +400,8 @@ export function boundProviderEventForLogging(event: unknown): unknown {
       remainingCharacters -= key.length;
       if (
         remainingFields < 0 ||
-        remainingCharacters < 0 ||
-        !fits(Reflect.get(value, key), depth + 1)
+        remainingCharacters < -MEBIBYTE ||
+        !inspect(Reflect.get(value, key), depth + 1)
       )
         return false;
     }
@@ -380,9 +409,9 @@ export function boundProviderEventForLogging(event: unknown): unknown {
     return true;
   };
   try {
-    if (fits(event, 0)) return event;
+    if (inspect(event, 0)) return remainingCharacters < 0 ? summarizeProviderEvent(event) : event;
   } catch {}
-  return summarizeProviderEvent(event);
+  return privateContent ? { redacted: true } : summarizeProviderEvent(event, true);
 }
 
 const writeBatchedMessages = Effect.fnUntraced(function* (
@@ -817,11 +846,12 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
 
     const write = Effect.fnUntraced(function* (event: unknown, threadId: ThreadId | null) {
       if (!shouldPersistProviderEvent(stream, event)) return;
-      let payload = yield* serializeEvent(boundProviderEventForLogging(event));
+      const bounded = boundProviderEventForLogging(event);
+      let payload = yield* serializeEvent(bounded);
       if (payload === undefined) return;
       // Escaping can expand strings beyond their input size.
       if (Buffer.byteLength(payload) > MAX_RECORD_CHARACTERS) {
-        payload = yield* serializeEvent(summarizeProviderEvent(event));
+        payload = yield* serializeEvent(summarizeProviderEvent(bounded));
         if (payload === undefined) return;
       }
 

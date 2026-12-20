@@ -4091,6 +4091,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Gemeinsame Notizen gelesen",
+        "declined": "Lesen der gemeinsamen Notizen abgelehnt",
+        "failed": "Gemeinsame Notizen konnten nicht gelesen werden",
+        "inProgress": "Gemeinsame Notizen werden gelesen",
+        "other": "Gemeinsame Notizen werden gelesen",
+        "stopped": "Lesen der gemeinsamen Notizen gestoppt"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Gemeinsame Notizen ergänzt",
+        "declined": "Ergänzen der gemeinsamen Notizen abgelehnt",
+        "failed": "Gemeinsame Notizen konnten nicht ergänzt werden",
+        "inProgress": "Gemeinsame Notizen werden ergänzt",
+        "other": "Gemeinsame Notizen werden ergänzt",
+        "stopped": "Ergänzen der gemeinsamen Notizen gestoppt"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

@@ -65,7 +65,7 @@ export const OrchestratorMcpClientRequestId = TrimmedNonEmptyString.check(Schema
         : "clientRequestId must contain valid paired Unicode surrogates.",
     ),
   )
-  .annotate({ description: "Reuse it to retry the same call. A new call gets a new key." });
+  .annotate({ description: "Reuse only for retries." });
 
 // OpenCode 1.15 serializes nested MCP union objects as JSON strings; decode that form at the boundary.
 const OrchestratorMcpScheduleFromJsonString = Schema.fromJsonString(
@@ -121,7 +121,7 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
-      description: "Provider instance id from `orchestrator_capabilities`.",
+      description: "From orchestrator_capabilities.",
     }),
   ),
   driverKind: Schema.optional(
@@ -139,13 +139,12 @@ export const OrchestratorMcpTarget = Schema.Struct({
   environmentId: Schema.optional(
     EnvironmentId.annotate({
       description:
-        "Linked environment to run in. Provider and model default to yours; others come from `orchestrator_capabilities` with this `environmentId`.",
+        "Linked machine. Defaults to your provider and model. Query its catalog for others.",
     }),
   ),
   projectId: Schema.optional(
     ProjectId.annotate({
-      description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
+      description: "Remote project. Defaults to matching repository.",
     }),
   ),
 });
@@ -192,6 +191,9 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  preset: Schema.optional(
+    TrimmedNonEmptyString.annotate({ description: "Alias instead of target." }),
+  ),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
@@ -202,27 +204,31 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "shared (default): parent checkout. worktree: prepared checkout at parent commit, excluding uncommitted edits.",
     }),
   ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
-      description:
-        "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait.",
+      description: "Default async. Wait only if needed now. Questions and approvals end waits.",
     }),
   ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({
-    description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
+    description: "Wait only, max 45s. Timeout leaves child running.",
   }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
       description:
-        "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected.",
+        "Omit unless supervision requested. Narrow modes pause for approval. Cannot exceed yours.",
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
-});
+}).check(
+  Schema.makeFilter(
+    ({ preset, target }) =>
+      preset === undefined || target === undefined || "Use either preset or target.",
+  ),
+);
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
 /** Why `t3_thread_send` refused a thread whose turn waits on these live questions. */
@@ -736,7 +742,7 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
-      description: "Match model ids and labels. Replaces the short list.",
+      description: "Match preset aliases, provider IDs and model names.",
     }),
   ),
   refresh: Schema.optional(
@@ -906,6 +912,7 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  presets: Schema.optional(Schema.Array(Schema.String)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

@@ -1167,6 +1167,9 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
+  presetId: Schema.optional(Schema.String),
+  presetAlias: Schema.optional(Schema.String),
+  isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -4073,6 +4076,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    presetId: Schema.optional(Schema.String),
+    presetAlias: Schema.optional(Schema.String),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4262,6 +4267,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
+    isolation: Schema.optional(Schema.Literals(["shared", "worktree"])),
     commandId: CommandId,
     parentThreadId: ThreadId,
     parentRunId: RunId,

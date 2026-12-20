@@ -56,6 +56,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type ProviderInstanceId,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -75,10 +76,12 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { normalizePresetAlias } from "@t3tools/shared/modelPresets";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -391,6 +394,7 @@ function listCapabilityModels(input: {
   readonly preferences: ModelPreferences;
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
+  readonly presetTargets: ReadonlySet<string>;
 }) {
   const visible = visibleModels(input.provider, input.preferences);
   const { instanceId, driver, displayName } = input.provider;
@@ -412,10 +416,13 @@ function listCapabilityModels(input: {
   );
   if (modelTerms.length > 0) {
     const matches = visible.filter((model) => {
+      if (input.presetTargets.has(model.slug)) return true;
       const text = modelText(model);
       return modelTerms.every((term) => text.includes(term));
     });
-    const listed = matches.slice(0, LISTED_MODEL_LIMIT);
+    const listed = matches.filter(
+      (model, index) => index < LISTED_MODEL_LIMIT || input.presetTargets.has(model.slug),
+    );
     return { listed, omitted: matches.length - listed.length };
   }
   const current = visible.filter((model) => !model.isLegacy);
@@ -424,7 +431,9 @@ function listCapabilityModels(input: {
       ? current
       : current.slice(0, LISTED_MODEL_LIMIT),
   );
-  const listed = visible.filter((model) => input.isPinned(model) || shown.has(model));
+  const listed = visible.filter(
+    (model) => input.presetTargets.has(model.slug) || input.isPinned(model) || shown.has(model),
+  );
   return { listed, omitted: visible.length - listed.length };
 }
 
@@ -1984,6 +1993,8 @@ const make = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    /** Presets use the saved slug and selections verbatim, without target shorthand or inherited options. */
+    readonly replaceOptions?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -2062,7 +2073,9 @@ const make = Effect.gen(function* () {
     const inheritedSelection = input.parent.thread.modelSelection;
     const requestedModel = input.target?.model;
     const antigravityTarget =
-      requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+      requestedModel === undefined || input.replaceOptions
+        ? undefined
+        : antigravitySuffixedModel(provider, requestedModel);
     const model =
       antigravityTarget?.model ??
       requestedModel ??
@@ -2110,6 +2123,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
+      !input.replaceOptions &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -3255,7 +3269,24 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const presetSearch = normalizePresetAlias(input.search ?? "").split(/\s+/);
+      // Only explicit searches expand aliases to their catalog rows, including legacy models.
+      const presetTargets = new Map<ProviderInstanceId, Set<string>>();
+      const listedPresets =
+        searchTerms.length === 0
+          ? settings.modelPresets.slice(0, LISTED_MODEL_LIMIT)
+          : settings.modelPresets.filter((preset) => {
+              const text = normalizePresetAlias(
+                [preset.alias, preset.providerInstanceId, preset.model].join(" "),
+              );
+              if (!presetSearch.every((term) => text.includes(term))) return false;
+              const targets = presetTargets.get(preset.providerInstanceId) ?? new Set<string>();
+              targets.add(preset.model);
+              presetTargets.set(preset.providerInstanceId, targets);
+              return true;
+            });
       return {
+        ...(listedPresets.length ? { presets: listedPresets.map((preset) => preset.alias) } : {}),
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
         inheritedModel: inherited?.model ?? null,
@@ -3285,6 +3316,7 @@ const make = Effect.gen(function* () {
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
+            presetTargets: presetTargets.get(provider.instanceId) ?? new Set(),
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
@@ -3328,6 +3360,9 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      if (input.preset !== undefined && input.target !== undefined) {
+        return yield* failure("invalid_request", "Use either preset or target.");
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3377,9 +3412,39 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      // A committed delegation outlives edits to the preset and its provider catalog.
+      if (isRetryOfAcceptedDelegation && input.preset !== undefined) {
+        const taskId = derive.delegatedTaskNode({ commandId });
+        return yield* input.mode === "wait"
+          ? awaitTask(scope, taskId, key, input.timeoutMs)
+          : readTask(scope, taskId, false, true);
+      }
+      const alias = input.preset === undefined ? undefined : normalizePresetAlias(input.preset);
+      const preset =
+        alias === undefined
+          ? undefined
+          : (yield* serverSettings.getSettings.pipe(
+              Effect.mapError(() =>
+                failure("orchestration_error", "Unable to read server settings."),
+              ),
+            )).modelPresets.find((item) => normalizePresetAlias(item.alias) === alias);
+      if (alias !== undefined && preset === undefined) {
+        return yield* failure(
+          "invalid_request",
+          "Unknown preset. Check orchestrator_capabilities.",
+        );
+      }
       const target = yield* resolveTargetRechecking({
         parent,
-        target: input.target,
+        replaceOptions: preset !== undefined,
+        target:
+          preset === undefined
+            ? input.target
+            : {
+                providerInstanceId: preset.providerInstanceId,
+                model: preset.model,
+                options: preset.options,
+              },
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
@@ -3487,6 +3552,7 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
+              ...(preset === undefined ? {} : { presetId: preset.id, presetAlias: preset.alias }),
               createdBy: "agent",
               creationSource: "mcp",
               commandId,

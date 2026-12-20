@@ -48,6 +48,66 @@ function orderKey(subagent: Subagent): number {
   return DateTime.toEpochMillis(subagent.startedAt ?? subagent.updatedAt);
 }
 
+interface SubagentBoardGroup {
+  readonly environmentId: EnvironmentId;
+  readonly parentThreadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly subagents: readonly Subagent[];
+  readonly parallel: boolean;
+}
+
+export function deriveSubagentBoardGroups(input: {
+  readonly environmentId: EnvironmentId;
+  readonly subagents: readonly Subagent[];
+  readonly view?: "current" | "history";
+}): readonly SubagentBoardGroup[] {
+  const { environmentId, subagents } = input;
+  const latest =
+    input.view === "history" ? undefined : selectLatestSubagentsByChildThread(subagents);
+  const remote = new Map<string, Subagent>();
+  const remoteKey = (agent: Subagent) =>
+    JSON.stringify([agent.threadId, agent.remoteChild?.environmentId, agent.remoteChild?.threadId]);
+  if (latest) {
+    for (const agent of subagents) {
+      if (!agent.remoteChild) continue;
+      const key = remoteKey(agent);
+      const previous = remote.get(key);
+      if (!previous || isPreferredRemoteSubagent(agent, previous)) remote.set(key, agent);
+    }
+  }
+  const sorted = copySorted(
+    subagents,
+    (left, right) => orderKey(left) - orderKey(right) || left.id.localeCompare(right.id),
+  );
+  const groups: Array<{ parentThreadId: ThreadId; runId: RunId | null; subagents: Subagent[] }> =
+    [];
+  // Each lane keeps the furthest end of its open group, including transitive overlaps.
+  const lanes = new Map<string, { end: number; members: Subagent[] }>();
+  for (const agent of sorted) {
+    if (latest && agent.childThreadId !== null && latest.get(agent.childThreadId) !== agent)
+      continue;
+    if (latest && agent.remoteChild && remote.get(remoteKey(agent)) !== agent) continue;
+    const key = JSON.stringify([environmentId, agent.threadId, agent.runId]);
+    const start = orderKey(agent);
+    const end =
+      agent.completedAt !== null
+        ? dateTimeMillis(agent.completedAt)
+        : isActiveSubagentStatus(agent.status)
+          ? Infinity
+          : dateTimeMillis(agent.updatedAt);
+    const lane = lanes.get(key);
+    if (lane && start < lane.end) {
+      lane.members.push(agent);
+      lane.end = Math.max(lane.end, end);
+    } else {
+      const members = [agent];
+      groups.push({ parentThreadId: agent.threadId, runId: agent.runId, subagents: members });
+      lanes.set(key, { end, members });
+    }
+  }
+  return groups.map((group) => ({ ...group, environmentId, parallel: group.subagents.length > 1 }));
+}
+
 export function deriveThreadTurnSubagents(
   projection: Pick<Projection, "runs" | "subagents">,
 ): ThreadTurnSubagents | null {

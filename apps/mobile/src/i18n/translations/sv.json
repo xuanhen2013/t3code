@@ -8462,6 +8462,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Läste delade anteckningar",
+        "declined": "Nekade läsning av delade anteckningar",
+        "failed": "Kunde inte läsa delade anteckningar",
+        "inProgress": "Läser delade anteckningar",
+        "other": "Läser delade anteckningar",
+        "stopped": "Avbröt läsningen av delade anteckningar"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Lade till text i delade anteckningar",
+        "declined": "Nekade tillägg i delade anteckningar",
+        "failed": "Kunde inte lägga till text i delade anteckningar",
+        "inProgress": "Lägger till text i delade anteckningar",
+        "other": "Lägger till text i delade anteckningar",
+        "stopped": "Avbröt tillägget i delade anteckningar"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

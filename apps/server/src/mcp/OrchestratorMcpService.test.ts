@@ -2487,6 +2487,380 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     );
   });
 
+  it.effect("advertises searchable preset aliases without disclosing their notes", () =>
+    Effect.gen(function* () {
+      const presets = Array.from({ length: 12 }, (_, index) => ({
+        id: `preset-${index}`,
+        alias: `Role${String(index).padStart(2, "0")}`,
+        providerInstanceId: codexInstanceId,
+        model: index === 11 ? "precise-model" : "gpt-5.4",
+        options: [],
+        note: "private preset note",
+      }));
+      const layerFor = (modelPresets: typeof presets) =>
+        layerOrchestratorMcp({
+          settings: { modelPresets },
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadRecords: () => Effect.succeed(parentProjection([])),
+            }),
+        });
+
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const listed = yield* service.capabilities(scope);
+        assert.include(listed.presets ?? [], "Role00");
+        assert.notInclude(JSON.stringify(listed), "private preset note");
+        const byAdvertisedAlias = yield* service.capabilities(scope, { search: "@role00" });
+        assert.include(byAdvertisedAlias.presets ?? [], "Role00");
+        assert.deepEqual(
+          byAdvertisedAlias.providers
+            .find((provider) => provider.providerInstanceId === codexInstanceId)
+            ?.models.map((model) => model.id),
+          ["gpt-5.4"],
+        );
+        const byAlias = yield* service.capabilities(scope, { search: "role11" });
+        assert.include(byAlias.presets ?? [], "Role11");
+        const byModel = yield* service.capabilities(scope, { search: "precise-model" });
+        assert.include(byModel.presets ?? [], "Role11");
+        assert.notInclude(JSON.stringify(byAlias), "private preset note");
+        assert.notInclude(JSON.stringify(byModel), "private preset note");
+      }).pipe(Effect.provide(layerFor(presets)));
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        assert.notProperty(yield* service.capabilities(scope), "presets");
+      }).pipe(Effect.provide(layerFor([])));
+    }),
+  );
+
+  it.effect.each(["newly advertised", "still unavailable", "provider disconnected"] as const)(
+    "rechecks the preset's exact target once when it is %s",
+    (availability) =>
+      Effect.gen(function* () {
+        const museInstanceId = ProviderInstanceId.make("muse");
+        const model = "muse-wonder-1.0";
+        const provider = (advertisedModel: string) =>
+          providerSnapshot({
+            instanceId: museInstanceId,
+            driver: ProviderDriverKind.make("muse"),
+            model: advertisedModel,
+            enabled: availability !== "provider disconnected",
+          });
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const refreshedInstances: Array<ProviderInstanceId> = [];
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: museInstanceId,
+          driver: ProviderDriverKind.make("muse"),
+          model,
+          status: "running",
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const delegation = service.delegateTask(scope, {
+            task: "Review the change.",
+            preset: "@ASTRA",
+            mode: "async",
+            clientRequestId: availability,
+          });
+          if (availability !== "newly advertised") {
+            assert.equal(
+              (yield* delegation.pipe(Effect.flip)).code,
+              availability === "provider disconnected"
+                ? "provider_unavailable"
+                : "model_unavailable",
+            );
+            assert.deepEqual(commands, []);
+          } else {
+            const result = yield* delegation;
+            assert.equal(result.model, model);
+            assert.equal(commands.length, 1);
+            assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+              instanceId: museInstanceId,
+              model,
+              options: [],
+            });
+          }
+          assert.deepEqual(refreshedInstances, [museInstanceId]);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                modelPresets: [
+                  {
+                    id: "preset-a",
+                    alias: "Astra",
+                    providerInstanceId: museInstanceId,
+                    model,
+                    options: [],
+                  },
+                ],
+              },
+              providers: [provider("muse-spark-1.3")],
+              wrapProviderRegistry: (real) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...real,
+                  refreshInstance: (instanceId) =>
+                    Effect.sync(() => {
+                      refreshedInstances.push(instanceId);
+                      return [
+                        provider(availability === "still unavailable" ? "muse-spark-1.3" : model),
+                      ];
+                    }),
+                }),
+              adapterInstanceIds: [museInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(commands.length > 0 ? [task] : [])
+                        : {
+                            ...childProjection,
+                            thread: {
+                              ...childProjection.thread,
+                              providerInstanceId: museInstanceId,
+                              modelSelection: { instanceId: museInstanceId, model, options: [] },
+                            },
+                          },
+                    ),
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      commands.push(command);
+                      return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                    }),
+                }),
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "preserves preset snapshots and receipt identity through rename, removal, and permission changes",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const cwd = yield* checkpointWorkspace("mcp-preset-receipt");
+        const inheritedOptions = [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+        ];
+        const preset = {
+          id: "stable-preset-id",
+          alias: "Astra",
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "max" }],
+          note: "private preset note",
+        };
+        const provider = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver,
+          model: preset.model,
+        });
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-preset-receipt",
+          runtimePolicyOverride: { cwd },
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver, enabled: true } },
+            modelPresets: [preset],
+          },
+          providers: [
+            {
+              ...provider,
+              models: [
+                {
+                  ...provider.models[0]!,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "reasoningEffort",
+                        label: "Reasoning",
+                        type: "select",
+                        options: [
+                          { id: "high", label: "High" },
+                          { id: "max", label: "Max" },
+                        ],
+                      },
+                      {
+                        id: "serviceTier",
+                        label: "Tier",
+                        type: "select",
+                        options: [{ id: "priority", label: "Priority" }],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const projects = yield* ProjectService.ProjectService;
+          yield* projects.create({
+            commandId: CommandId.make("preset:project:create"),
+            projectId,
+            title: "MCP preset project",
+            workspaceRoot: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("preset:parent:create"),
+            threadId: parentThreadId,
+            projectId,
+            title: "MCP parent",
+            modelSelection: {
+              instanceId: codexInstanceId,
+              model: preset.model,
+              options: inheritedOptions,
+            },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("preset:parent:start"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("preset:parent:message"),
+            text: "Delegate a review.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          const request = {
+            task: "Review the change.",
+            preset: "@aStRa",
+            isolation: "shared",
+            mode: "async",
+            clientRequestId: "preset-receipt",
+          } as const;
+          const conflict = yield* service
+            .delegateTask(scope, {
+              ...request,
+              target: { model: "gpt-5.4" },
+              clientRequestId: "conflicting-preset-target",
+            })
+            .pipe(Effect.flip);
+          assert.equal(conflict.code, "invalid_request");
+          const escalated = yield* service
+            .delegateTask(scope, {
+              ...request,
+              runtimeMode: "full-access",
+              clientRequestId: "preset-mode-escalation",
+            })
+            .pipe(Effect.flip);
+          assert.equal(escalated.code, "runtime_mode_escalation_denied");
+
+          const first = yield* service.delegateTask(scope, request);
+          assert.notInclude(JSON.stringify(first), preset.note);
+          const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+          const snapshot = parent.subagents.find((task) => task.id === first.taskId);
+          assert.include(snapshot, {
+            presetId: preset.id,
+            presetAlias: preset.alias,
+            isolation: "shared",
+          });
+          assert.isNotNull(first.childThreadId);
+          const child = yield* orchestrator.getThreadProjection(first.childThreadId!);
+          assert.deepEqual(child.thread.modelSelection, {
+            instanceId: codexInstanceId,
+            model: preset.model,
+            options: preset.options,
+          });
+
+          yield* settings.updateSettings({
+            modelPresets: [{ ...preset, id: "empty-options", alias: "Clear", options: [] }],
+          });
+          const clearOptions = yield* service.delegateTask(scope, {
+            ...request,
+            preset: "clear",
+            isolation: "worktree",
+            clientRequestId: "preset-empty-options",
+          });
+          assert.isNotNull(clearOptions.childThreadId);
+          const emptyChild = yield* orchestrator.getThreadProjection(clearOptions.childThreadId!);
+          assert.deepEqual(emptyChild.thread.modelSelection.options, []);
+          const worktreeSnapshot = (yield* orchestrator.getThreadProjection(
+            parentThreadId,
+          )).subagents.find((task) => task.id === clearOptions.taskId);
+          assert.include(worktreeSnapshot, {
+            presetId: "empty-options",
+            presetAlias: "Clear",
+            isolation: "worktree",
+          });
+
+          yield* settings.updateSettings({
+            modelPresets: [{ ...preset, options: [{ id: "serviceTier", value: "invalid" }] }],
+          });
+          const invalidOption = yield* service
+            .delegateTask(scope, { ...request, clientRequestId: "invalid-preset-option" })
+            .pipe(Effect.flip);
+          assert.equal(invalidOption.code, "invalid_request");
+          assert.notInclude(JSON.stringify(invalidOption), preset.note);
+
+          yield* settings.updateSettings({
+            modelPresets: [preset],
+            projectSettingsOverrides: {
+              [projectId]: { providerInstances: { [codexInstanceId]: { enabled: false } } },
+            },
+          });
+          const disabled = yield* service
+            .delegateTask(scope, { ...request, clientRequestId: "disabled-preset-provider" })
+            .pipe(Effect.flip);
+          assert.equal(disabled.code, "invalid_request");
+          assert.equal((yield* service.delegateTask(scope, request)).taskId, first.taskId);
+
+          yield* settings.updateSettings({ modelPresets: [{ ...preset, alias: "Renamed" }] });
+          let stored = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (task) => task.id === first.taskId,
+          );
+          assert.include(stored, {
+            presetId: preset.id,
+            presetAlias: "Astra",
+            isolation: "shared",
+          });
+          yield* settings.updateSettings({ modelPresets: [] });
+          const repeated = yield* service.delegateTask(scope, request);
+          assert.equal(repeated.taskId, first.taskId);
+          stored = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (task) => task.id === first.taskId,
+          );
+          assert.include(stored, {
+            presetId: preset.id,
+            presetAlias: "Astra",
+            isolation: "shared",
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.length,
+            2,
+          );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
   it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(
     "rechecks a delegated model that is %s",
     (availability) =>

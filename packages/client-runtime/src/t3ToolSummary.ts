@@ -1,6 +1,10 @@
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
-import type { T3McpToolSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
+import { t3ToolSentence } from "./work-log/t3ToolSentences.ts";
+import {
+  resolveT3McpToolDefinition,
+  type T3McpToolSummaryAction,
+} from "@t3tools/shared/t3McpToolPresentation";
 
 export interface T3ToolSummaryCall {
   readonly input: unknown;
@@ -164,6 +168,21 @@ export function summarizeT3ToolCalls(
   });
   let label: string;
   switch (action) {
+    case "memory-read":
+    case "memory-append": {
+      const tool = action === "memory-read" ? "t3_memory_read" : "t3_memory_append";
+      const definition = resolveT3McpToolDefinition(tool)!;
+      const sentence = t3ToolSentence(definition.labels);
+      label =
+        sentence === undefined
+          ? definition.displayName
+          : resolve(
+              sentence.detail({
+                status: done ? "completed" : failedCount > 0 ? "failed" : "inProgress",
+              }),
+            );
+      break;
+    }
     case "delegate": {
       const count = countEntities(entityIds("taskId"));
       label = done

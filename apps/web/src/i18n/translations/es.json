@@ -4054,6 +4054,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Notas compartidas leídas",
+        "declined": "Se rechazó leer las notas compartidas",
+        "failed": "No se pudieron leer las notas compartidas",
+        "inProgress": "Leyendo notas compartidas",
+        "other": "Leyendo notas compartidas",
+        "stopped": "Se detuvo la lectura de las notas compartidas"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Contenido añadido a las notas compartidas",
+        "declined": "Se rechazó añadir contenido a las notas compartidas",
+        "failed": "No se pudo añadir contenido a las notas compartidas",
+        "inProgress": "Añadiendo contenido a las notas compartidas",
+        "other": "Añadiendo contenido a las notas compartidas",
+        "stopped": "Se detuvo la adición de contenido a las notas compartidas"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

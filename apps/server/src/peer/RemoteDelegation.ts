@@ -416,6 +416,7 @@ const make = Effect.gen(function* () {
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
+          isolation: input.isolation ?? "shared",
           commandId,
           parentThreadId: scope.thread.threadId,
           parentRunId: parentRun.id,
@@ -506,6 +507,7 @@ const make = Effect.gen(function* () {
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
+          ...(finished.isolation === undefined ? {} : { isolation: finished.isolation }),
           commandId,
           parentThreadId,
           parentRunId: parentRun.id,

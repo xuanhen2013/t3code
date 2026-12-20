@@ -1,7 +1,9 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadMemoryError } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import * as ThreadMemoryService from "../../../orchestration-v2/ThreadMemoryService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
@@ -26,7 +28,38 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
 } as const;
 
+const memoryFailure = (error: ThreadMemoryError) =>
+  new OrchestratorMcpFailure({
+    code: error.code === "unavailable" ? "orchestration_error" : "invalid_request",
+    message: error.message,
+  });
+
 const handlers = {
+  t3_memory_read: McpToolAccess.readsAsCaller(({ cursor }) =>
+    Effect.gen(function* () {
+      const { scope } = yield* readCaller();
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_memory_read");
+      const memory = yield* ThreadMemoryService.ThreadMemoryService;
+      return yield* memory.readPage(thread.threadId, cursor).pipe(Effect.mapError(memoryFailure));
+    }),
+  ),
+  t3_memory_append: McpToolAccess.actsAsCaller(({ text, clientRequestId }, runId) =>
+    Effect.gen(function* () {
+      const { scope, limits } = yield* readCaller();
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "t3_memory_append");
+      if (limits.interactionMode === "plan") {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Shared notes are read-only in plan mode.",
+        });
+      }
+      const memory = yield* ThreadMemoryService.ThreadMemoryService;
+      const key = clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
+      return yield* memory
+        .append(thread.threadId, text, key, runId)
+        .pipe(Effect.mapError(memoryFailure));
+    }),
+  ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

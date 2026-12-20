@@ -1494,6 +1494,51 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    threadMemory: {
+      enabledAtom: Atom.family((environmentId: EnvironmentId) =>
+        Atom.make((get) => get(configValueAtom(environmentId))?.nativeCollaboration === true),
+      ),
+      get: createEnvironmentRpcQueryAtomFamily(runtime, {
+        label: "environment-data:thread-memory:get",
+        tag: WS_METHODS.threadMemoryGet,
+        idleTtlMs: 0,
+        staleTimeMs: 0,
+      }),
+      subscribe: createEnvironmentSubscriptionAtomFamily(runtime, {
+        label: "environment-data:thread-memory:live",
+        idleTtlMs: 0,
+        subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.threadMemorySubscribe>) =>
+          Stream.suspend(() => {
+            let revision = -1;
+            return subscribe(WS_METHODS.threadMemorySubscribe, input).pipe(
+              // A single fetch can cover later notifications in the same stream chunk.
+              Stream.mapEffect((event) => {
+                if (event.type === "revision" && event.revision <= revision)
+                  return Effect.undefined;
+                const load =
+                  event.type === "snapshot"
+                    ? Effect.succeed(event.snapshot)
+                    : request(WS_METHODS.threadMemoryGet, input);
+                return load.pipe(
+                  Effect.map((snapshot) => {
+                    revision = snapshot.revision;
+                    return snapshot;
+                  }),
+                );
+              }),
+              Stream.filter((snapshot) => snapshot !== undefined),
+            );
+          }),
+      }),
+      update: createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:thread-memory:update",
+        tag: WS_METHODS.threadMemoryUpdate,
+        concurrency: {
+          mode: "serial",
+          key: ({ environmentId, input }) => JSON.stringify([environmentId, input.threadId]),
+        },
+      }),
+    },
     skillMentionsAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",

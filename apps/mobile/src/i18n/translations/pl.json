@@ -9313,6 +9313,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Odczytano wspólne notatki",
+        "declined": "Odrzucono odczyt wspólnych notatek",
+        "failed": "Nie udało się odczytać wspólnych notatek",
+        "inProgress": "Odczytywanie wspólnych notatek",
+        "other": "Odczytywanie wspólnych notatek",
+        "stopped": "Zatrzymano odczyt wspólnych notatek"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Dopisano treść do wspólnych notatek",
+        "declined": "Odrzucono dopisanie treści do wspólnych notatek",
+        "failed": "Nie udało się dopisać treści do wspólnych notatek",
+        "inProgress": "Dopisywanie treści do wspólnych notatek",
+        "other": "Dopisywanie treści do wspólnych notatek",
+        "stopped": "Zatrzymano dopisywanie treści do wspólnych notatek"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

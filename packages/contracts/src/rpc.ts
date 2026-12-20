@@ -5,6 +5,14 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import {
+  ThreadMemoryError,
+  ThreadMemoryEvent,
+  ThreadMemoryInput,
+  ThreadMemorySnapshot,
+  ThreadMemoryUpdateInput,
+  ThreadMemoryUpdateResult,
+} from "./threadMemory.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -669,6 +677,9 @@ export const WS_METHODS = {
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
   peerLinksAnswerRequest: "peerLinks.answerRequest",
+  threadMemoryGet: "threadMemory.get",
+  threadMemoryUpdate: "threadMemory.update",
+  threadMemorySubscribe: "threadMemory.subscribe",
   peerLinksSubscribeThread: "peerLinks.subscribeThread",
   peerLinksThreadHistoryPage: "peerLinks.threadHistoryPage",
   peerLinksThreadItem: "peerLinks.threadItem",
@@ -1118,6 +1129,24 @@ const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
   payload: Schema.Struct({}),
   error: Schema.Union([DatabaseReclaimError, EnvironmentAuthorizationError]),
+});
+
+const memoryErrors = Schema.Union([ThreadMemoryError, EnvironmentAuthorizationError]);
+const WsThreadMemoryGetRpc = Rpc.make(WS_METHODS.threadMemoryGet, {
+  payload: ThreadMemoryInput,
+  success: ThreadMemorySnapshot,
+  error: memoryErrors,
+});
+const WsThreadMemoryUpdateRpc = Rpc.make(WS_METHODS.threadMemoryUpdate, {
+  payload: ThreadMemoryUpdateInput,
+  success: ThreadMemoryUpdateResult,
+  error: memoryErrors,
+});
+const WsThreadMemorySubscribeRpc = Rpc.make(WS_METHODS.threadMemorySubscribe, {
+  payload: ThreadMemoryInput,
+  success: ThreadMemoryEvent,
+  error: memoryErrors,
+  stream: true,
 });
 
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
@@ -2829,6 +2858,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
+  WsThreadMemoryGetRpc,
+  WsThreadMemoryUpdateRpc,
+  WsThreadMemorySubscribeRpc,
   WsPeerLinksSubscribeThreadRpc,
   WsPeerLinksThreadHistoryPageRpc,
   WsPeerLinksThreadItemRpc,

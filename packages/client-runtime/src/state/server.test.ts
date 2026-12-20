@@ -1,27 +1,36 @@
 import {
   EnvironmentId,
   ProviderInstanceId,
+  ThreadId,
   UsageDay,
+  WS_METHODS,
+  type AuthEnvironmentScope,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type ThreadMemoryEvent,
+  type ThreadMemorySnapshot,
   type UsageSummary,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { AtomRegistry } from "effect/reactivity";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { RpcClientError } from "effect/rpc";
 import * as Socket from "effect/socket/Socket";
 
 import {
   diagnosticsHistorySinceTimestamp,
+  createServerEnvironmentAtoms,
   hydrateUsageSummary,
   isLegacyUpdateHandoffLoss,
   matchesServerUpdateReadyEvent,
@@ -37,6 +46,18 @@ import {
   resolveServerConfigValue,
   withFetchedWorkspaceSnapshots,
 } from "./environmentServers.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as Persistence from "../platform/persistence.ts";
+import * as RpcHttp from "../rpc/http.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import * as EnvironmentServers from "./environmentServers.ts";
 
 const CONFIG = {
   availableEditors: [],
@@ -56,6 +77,239 @@ const snapshotEvent = (config: ServerConfig): ServerConfigStreamEvent => ({
 });
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
+
+const MEMORY_TARGET = new PrimaryConnectionTarget({
+  environmentId: ENVIRONMENT_ID,
+  label: "Memory environment",
+  httpBaseUrl: "https://memory.example.test",
+  wsBaseUrl: "wss://memory.example.test",
+});
+const MEMORY_INPUT = { threadId: ThreadId.make("thread-1") };
+const memorySnapshot = (revision: number): ThreadMemorySnapshot => ({
+  revision,
+  blocks: [],
+  canUndo: false,
+});
+
+const makeThreadMemoryHarness = Effect.fn("TestThreadMemory.makeHarness")(function* (
+  client: RpcSession["client"],
+  scopes: ReadonlyArray<AuthEnvironmentScope> = ["orchestration:read"],
+) {
+  const session = { client, closed: Effect.never } as unknown as RpcSession;
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target: MEMORY_TARGET,
+    state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+      ...AVAILABLE_CONNECTION_STATE,
+      desired: true,
+      network: "online",
+      phase: "connected",
+      attempt: 1,
+      generation: 1,
+    }),
+    session: yield* SubscriptionRef.make(Option.some(session)),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+      Option.some({
+        environmentId: ENVIRONMENT_ID,
+        label: MEMORY_TARGET.label,
+        httpBaseUrl: "https://memory.example.test",
+        socketUrl: "wss://memory.example.test/ws",
+        httpAuthorization: { _tag: "Bearer" as const, token: "test-token" },
+        target: MEMORY_TARGET,
+      }),
+    ),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+  const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+    Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+    _id,
+    stream,
+  ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+    run,
+    followStream,
+    stateChanges: () => SubscriptionRef.changes(supervisor.state),
+  } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+  const environmentServers = EnvironmentServers.EnvironmentServers.of({
+    projection: () => Stream.succeed(Option.none()),
+    workspaceSnapshots: () => Stream.succeed([]),
+  } as unknown as EnvironmentServers.EnvironmentServers["Service"]);
+  const runtime = Atom.runtime(
+    Layer.mergeAll(
+      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+      Layer.succeed(EnvironmentServers.EnvironmentServers, environmentServers),
+      Layer.succeed(
+        Persistence.EnvironmentCacheStore,
+        {} as Persistence.EnvironmentCacheStore["Service"],
+      ),
+      RpcHttp.layerRemoteHttpClient(() =>
+        Promise.resolve(
+          Response.json({
+            authenticated: true,
+            auth: {
+              policy: "remote-reachable",
+              bootstrapMethods: [],
+              sessionMethods: [],
+              sessionCookieName: "t3_session",
+            },
+            scopes,
+          }),
+        ),
+      ),
+    ),
+  );
+  const config = Atom.make<ServerConfig | null>(null);
+  const atoms = createServerEnvironmentAtoms(runtime, { initialConfigValueAtom: () => config });
+  const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
+    Effect.sync(() => registry.dispose()),
+  );
+  return { atoms, config, registry };
+});
+
+describe("thread memory", () => {
+  it.effect("enables the feature only when the current server advertises it", () =>
+    Effect.gen(function* () {
+      const { atoms, config, registry } = yield* makeThreadMemoryHarness(
+        {} as RpcSession["client"],
+      );
+      const enabled = atoms.threadMemory.enabledAtom(ENVIRONMENT_ID);
+      const unmount = registry.mount(enabled);
+      yield* Effect.addFinalizer(() => Effect.sync(unmount));
+
+      expect(registry.get(enabled)).toBe(false);
+      registry.set(config, CONFIG);
+      expect(registry.get(enabled)).toBe(false);
+      registry.set(config, { ...CONFIG, nativeCollaboration: true });
+      expect(registry.get(enabled)).toBe(true);
+      registry.set(config, { ...CONFIG, nativeCollaboration: false });
+      expect(registry.get(enabled)).toBe(false);
+    }),
+  );
+
+  it.effect(
+    "shares a snapshot stream, refreshes newer revisions, and closes after its last reader",
+    () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<ThreadMemoryEvent>();
+        const detached = yield* Deferred.make<void>();
+        const firstSnapshot = yield* Deferred.make<void>();
+        const lastSnapshot = yield* Deferred.make<void>();
+        const reads: Array<{ readonly threadId: typeof MEMORY_INPUT.threadId }> = [];
+        let subscriptions = 0;
+        const client = {
+          [WS_METHODS.threadMemorySubscribe]: () => {
+            subscriptions += 1;
+            return Stream.fromQueue(events).pipe(
+              Stream.ensuring(Deferred.succeed(detached, undefined)),
+            );
+          },
+          [WS_METHODS.threadMemoryGet]: (input: typeof MEMORY_INPUT) =>
+            Effect.sync(() => {
+              reads.push(input);
+              return memorySnapshot(reads.length === 1 ? 8 : 9);
+            }),
+        } as unknown as RpcSession["client"];
+        const { atoms, registry } = yield* makeThreadMemoryHarness(client);
+        const atom = atoms.threadMemory.subscribe({
+          environmentId: ENVIRONMENT_ID,
+          input: MEMORY_INPUT,
+        });
+        const seen: number[] = [];
+        const firstUnsubscribe = registry.subscribe(atom, () => {}, { immediate: true });
+        const secondUnsubscribe = registry.subscribe(
+          atom,
+          (result) => {
+            if (!AsyncResult.isSuccess(result)) return;
+            seen.push(result.value.revision);
+            if (result.value.revision === 5) Deferred.doneUnsafe(firstSnapshot, Exit.void);
+            if (result.value.revision === 10) Deferred.doneUnsafe(lastSnapshot, Exit.void);
+          },
+          { immediate: true },
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            firstUnsubscribe();
+            secondUnsubscribe();
+          }),
+        );
+
+        yield* Queue.offer(events, { type: "snapshot", snapshot: memorySnapshot(5) });
+        yield* Deferred.await(firstSnapshot);
+        firstUnsubscribe();
+        yield* Queue.offerAll(events, [
+          { type: "revision", revision: 4 },
+          { type: "revision", revision: 5 },
+          { type: "revision", revision: 6 },
+          { type: "revision", revision: 7 },
+          { type: "revision", revision: 8 },
+          { type: "revision", revision: 9 },
+          { type: "snapshot", snapshot: memorySnapshot(10) },
+        ]);
+        yield* Deferred.await(lastSnapshot);
+
+        expect(subscriptions).toBe(1);
+        expect(reads).toEqual([MEMORY_INPUT, MEMORY_INPUT]);
+        expect(seen).toEqual([5, 8, 9, 10]);
+        secondUnsubscribe();
+        yield* Deferred.await(detached);
+      }),
+  );
+
+  it.effect("allows reads but requires operate permission for updates and exposes conflicts", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = [];
+      const snapshot = memorySnapshot(4);
+      const client = {
+        [WS_METHODS.threadMemoryGet]: () => Effect.succeed(snapshot),
+        [WS_METHODS.threadMemoryUpdate]: (input: unknown) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return { status: "revision_conflict" as const, snapshot };
+          }),
+      } as unknown as RpcSession["client"];
+      const update = {
+        threadId: MEMORY_INPUT.threadId,
+        change: { kind: "replace" as const, requestId: "edit-1", expectedRevision: 3, text: "new" },
+      };
+      const readOnly = yield* makeThreadMemoryHarness(client);
+      const query = readOnly.atoms.threadMemory.get({
+        environmentId: ENVIRONMENT_ID,
+        input: MEMORY_INPUT,
+      });
+      const unmount = readOnly.registry.mount(query);
+      yield* Effect.addFinalizer(() => Effect.sync(unmount));
+      expect(
+        yield* AtomRegistry.getResult(readOnly.registry, query, { suspendOnWaiting: true }),
+      ).toEqual(snapshot);
+      const denied = yield* readOnly.atoms.threadMemory.update
+        .run(readOnly.registry, { environmentId: ENVIRONMENT_ID, input: update })
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(denied)).toBe(true);
+      if (Exit.isFailure(denied)) {
+        expect(Option.getOrNull(Cause.findErrorOption(denied.cause))).toMatchObject({
+          requiredScope: "orchestration:operate",
+        });
+      }
+      expect(
+        readOnly.registry.get(readOnly.atoms.threadMemory.update.permissionAtom(ENVIRONMENT_ID)),
+      ).toBe(false);
+      expect(calls).toEqual([]);
+
+      const operator = yield* makeThreadMemoryHarness(client, ["orchestration:operate"]);
+      const result = yield* operator.atoms.threadMemory.update.run(operator.registry, {
+        environmentId: ENVIRONMENT_ID,
+        input: update,
+      });
+      expect(
+        operator.registry.get(operator.atoms.threadMemory.update.permissionAtom(ENVIRONMENT_ID)),
+      ).toBe(true);
+      expect(result).toEqual({ status: "revision_conflict", snapshot });
+      expect(calls).toEqual([update]);
+    }),
+  );
+});
 
 describe("update restart reconnect nudges", () => {
   it.effect("retries a desktop commit that was lost before delivery", () =>

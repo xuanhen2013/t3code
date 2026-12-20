@@ -19,6 +19,40 @@ export function t3ToolSentence(labels: ReadonlyArray<string>): T3ToolSentence | 
 
 const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T3ToolSentence>([
   [
+    "Read\nReading\nRead\nshared notes",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Reading shared notes",
+            completed: "Read shared notes",
+            failed: "Failed to read shared notes",
+            declined: "Declined to read shared notes",
+            stopped: "Stopped reading shared notes",
+            other: "Reading shared notes",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Append\nAppending\nAppended\nshared notes",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Appending shared notes",
+            completed: "Appended shared notes",
+            failed: "Failed to append shared notes",
+            declined: "Declined to append shared notes",
+            stopped: "Stopped appending shared notes",
+            other: "Appending shared notes",
+          },
+        )}`,
+    },
+  ],
+  [
     "Link\nLinking\nLinked\na pull request",
     {
       detail: ({ status }: { status: string }) =>

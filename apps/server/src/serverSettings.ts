@@ -171,7 +171,7 @@ const normalizeServerSettings = (
         new ServerSettingsError({
           settingsPath: "<memory>",
           operation: "normalize",
-          cause,
+          cause: settings.modelPresets?.length ? new Error("Invalid server settings.") : cause,
         }),
     ),
   );
@@ -653,11 +653,18 @@ function decodeSettingsFile(
         managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(file))),
       );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
-  const failure = Exit.isFailure(decoded)
+  const decodeFailure = Exit.isFailure(decoded)
     ? decoded.cause
     : Exit.isFailure(legacy)
       ? legacy.cause
       : undefined;
+  // Parse causes can retain the input document, including private notes in an unrelated field.
+  const failure =
+    decodeFailure !== undefined &&
+    (raw.includes("modelPresets") ||
+      (Predicate.isObject(file) && Object.hasOwn(file, "modelPresets")))
+      ? Cause.fail(new Error("Invalid settings document containing model presets."))
+      : decodeFailure;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
       ? decoded.value
@@ -845,6 +852,7 @@ function fallbackTextGenerationProvider(
 }
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "modelPresets",
   "backgroundActivity",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",

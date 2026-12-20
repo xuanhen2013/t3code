@@ -86,6 +86,33 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
+  it("replaces the entire preset list, including options and an explicit empty list", () => {
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const preset = {
+      id: "preset-astra",
+      alias: "Astra",
+      providerInstanceId,
+      model: "gpt-5.4",
+      options: [{ id: "serviceTier", value: "priority" }],
+      note: "old note",
+    };
+    const other = { ...preset, id: "preset-other", alias: "Other" };
+    const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      modelPresets: [preset, other],
+    });
+    const renamed = {
+      id: preset.id,
+      alias: "Renamed",
+      providerInstanceId,
+      model: preset.model,
+      options: [],
+    };
+    const updated = applyServerSettingsPatch(saved, { modelPresets: [renamed] });
+    expect(updated.modelPresets).toEqual([renamed]);
+    expect(applyServerSettingsPatch(updated, { modelPresets: [] }).modelPresets).toEqual([]);
+    expect(saved.modelPresets).toEqual([preset, other]);
+  });
+
   it("translates a shipped client's idle compaction switch into a mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });
     expect([off.idleCompaction, off.compactIdleThreads]).toEqual(["off", false]);

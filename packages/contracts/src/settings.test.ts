@@ -38,6 +38,40 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+describe("model preset settings", () => {
+  const preset = {
+    id: "preset-astra",
+    alias: "Astra",
+    providerInstanceId: "disconnected-provider",
+    model: "retired-model",
+    options: [{ id: "reasoningEffort", value: "max" }],
+    note: "A human-facing reminder",
+  };
+
+  it("defaults to no presets and round-trips a preset whose provider or model is unavailable", () => {
+    expect(decodeServerSettings({}).modelPresets).toEqual([]);
+    const settings = decodeServerSettings({ modelPresets: [preset] });
+    expect(settings.modelPresets).toEqual([preset]);
+    expect(decodeServerSettings(encodeServerSettings(settings)).modelPresets).toEqual([preset]);
+    expect(decodeServerSettingsPatch({ modelPresets: [] }).modelPresets).toEqual([]);
+  });
+
+  it("rejects duplicate identities or Unicode-normalized aliases and invalid preset fields", () => {
+    const duplicateAlias = { ...preset, id: "another", alias: "ＡＳＴＲＡ" };
+    const duplicateId = { ...preset, alias: "Other" };
+    for (const modelPresets of [
+      [preset, duplicateAlias],
+      [preset, duplicateId],
+      [{ ...preset, alias: "@Astra" }],
+      [{ ...preset, alias: "x".repeat(25) }],
+      [{ ...preset, note: "x".repeat(81) }],
+    ]) {
+      expect(() => decodeServerSettings({ modelPresets })).toThrow();
+      expect(() => decodeServerSettingsPatch({ modelPresets })).toThrow();
+    }
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

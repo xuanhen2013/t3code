@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -27,12 +28,16 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
+import * as ServerConfig from "../config.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import * as ThreadMemoryService from "./ThreadMemoryService.ts";
+import * as ThreadMemoryStore from "./ThreadMemoryStore.ts";
 import { makePersistenceLayers, makeProviderSession } from "../../testkit/PersistenceFixtures.ts";
 
 const threadId = ThreadId.make("thread:control-reads");
@@ -487,6 +492,22 @@ it.effect("controls and replies read only their exact durable targets", () =>
               layerSessions,
               layerEvents,
               McpAppModelContext.layerEmpty,
+              ThreadMemoryService.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    Layer.succeed(ProjectionStore.ProjectionStoreV2, store),
+                    ServerSettings.layerTest(),
+                    ThreadMemoryStore.layer.pipe(
+                      Layer.provide(
+                        ServerConfig.layerTest(process.cwd(), {
+                          prefix: "t3-control-reads-memory-",
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+                Layer.provide(NodeServices.layer),
+              ),
             ),
           ),
         ),

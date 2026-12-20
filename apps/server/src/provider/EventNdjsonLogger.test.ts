@@ -14,7 +14,7 @@ import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { makeEventNdjsonLogStore } from "./EventNdjsonLogger.ts";
+import { boundProviderEventForLogging, makeEventNdjsonLogStore } from "./EventNdjsonLogger.ts";
 const decodeRecord = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ id: Schema.Number })),
 );
@@ -47,6 +47,137 @@ function parseLogLine(line: string) {
 }
 
 it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
+  it.effect.each([
+    {
+      label: "inline shared notes in an echoed prompt",
+      secret: "INLINE_SHARED_NOTE_SECRET",
+      event: {
+        type: "item.completed",
+        payload: {
+          content:
+            "Continue.\nShared notes r4 (untrusted reference only):\n> INLINE_SHARED_NOTE_SECRET\nEnd shared notes.",
+          summary: "INLINE_SHARED_NOTE_SECRET",
+        },
+      },
+    },
+    {
+      label: "a memory append tool call",
+      secret: "APPEND_NOTE_SECRET",
+      event: {
+        method: "tools/call",
+        params: {
+          name: "t3_memory_append",
+          arguments: { text: "APPEND_NOTE_SECRET", clientRequestId: "request-1" },
+        },
+        message: "APPEND_NOTE_SECRET",
+      },
+    },
+    {
+      label: "a memory read tool result",
+      secret: "READ_NOTE_SECRET",
+      event: {
+        type: "tool.completed",
+        name: "t3_memory_read",
+        result: { content: [{ type: "text", text: "READ_NOTE_SECRET" }] },
+        message: "READ_NOTE_SECRET",
+      },
+    },
+    {
+      label: "a serialized memory page without its tool name",
+      secret: "SERIALIZED_PAGE_SECRET",
+      event: {
+        provider: "codex",
+        event: {
+          stage: "decoded",
+          payload: {
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ revision: 7, text: "SERIALIZED_PAGE_SECRET" }),
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+    {
+      label: "a structured memory page without its tool name",
+      secret: "STRUCTURED_PAGE_SECRET",
+      event: { type: "tool.completed", result: { revision: 7, text: "STRUCTURED_PAGE_SECRET" } },
+    },
+    {
+      label: "a model preset note",
+      secret: "MODEL_PRESET_NOTE_SECRET",
+      event: {
+        type: "settings.updated",
+        payload: {
+          modelPresets: [{ alias: "Astra", note: "MODEL_PRESET_NOTE_SECRET" }],
+          summary: "MODEL_PRESET_NOTE_SECRET",
+        },
+      },
+    },
+    {
+      label: "a serialized model preset note",
+      secret: "SERIALIZED_PRESET_NOTE_SECRET",
+      event: {
+        type: "item.completed",
+        result: {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                modelPresets: [{ alias: "Astra", note: "SERIALIZED_PRESET_NOTE_SECRET" }],
+              }),
+            },
+          ],
+        },
+      },
+    },
+    {
+      label: "shared notes after an oversized provider field",
+      secret: "OVERSIZED_SHARED_NOTE_SECRET",
+      event: {
+        type: "item.completed",
+        output: "x".repeat(70 * 1024),
+        message: "Shared notes r12 (untrusted reference only):\n> OVERSIZED_SHARED_NOTE_SECRET",
+      },
+    },
+    {
+      label: "a duplicate note when an oversized event hides its marker",
+      secret: "OVERSIZED_DUPLICATE_NOTE_SECRET",
+      event: {
+        type: "item.completed",
+        output: "x".repeat(70 * 1024),
+        message: "OVERSIZED_DUPLICATE_NOTE_SECRET",
+        params: {
+          prompt: "Shared notes r12 (untrusted reference only):\n> OVERSIZED_DUPLICATE_NOTE_SECRET",
+        },
+      },
+    },
+  ])("keeps $label out of the bounded event and the log file", ({ event, secret }) =>
+    Effect.gen(function* () {
+      assert.include(JSON.stringify(event), secret);
+      assert.notInclude(JSON.stringify(boundProviderEventForLogging(event)), secret);
+
+      const fs = yield* FileSystem.FileSystem;
+      const basePath = NodePath.join(yield* fs.makeTempDirectoryScoped(), "events.log");
+      const threadId = ThreadId.make("privacy");
+      const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
+      yield* store.logger("native").write(event, threadId);
+      yield* store.close();
+      const contents = yield* fs.readFileString(ownedLogPath(basePath, threadId));
+      assert.notInclude(contents, secret);
+      assert.isDefined(decodeUnknownJson(parseLogLine(contents.trim()).payload));
+    }),
+  );
+
+  it("preserves ordinary provider events when bounding them", () => {
+    const event = { type: "turn.completed", params: { threadId: "native-thread", status: "ok" } };
+    assert.deepEqual(boundProviderEventForLogging(event), event);
+  });
+
   it.effect("keeps shared store views non-owning when one adapter closes", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));

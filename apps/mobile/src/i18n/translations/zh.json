@@ -7734,6 +7734,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已读取共享笔记",
+        "declined": "已拒绝读取共享笔记",
+        "failed": "读取共享笔记失败",
+        "inProgress": "正在读取共享笔记",
+        "other": "正在读取共享笔记",
+        "stopped": "已停止读取共享笔记"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已追加共享笔记",
+        "declined": "已拒绝追加共享笔记",
+        "failed": "追加共享笔记失败",
+        "inProgress": "正在追加共享笔记",
+        "other": "正在追加共享笔记",
+        "stopped": "已停止追加共享笔记"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

@@ -3955,6 +3955,34 @@
       }
     ]
   ],
+  "1a4b31f59d3a268f": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Read shared notes",
+        "declined": "Declined to read shared notes",
+        "failed": "Failed to read shared notes",
+        "inProgress": "Reading shared notes",
+        "other": "Reading shared notes",
+        "stopped": "Stopped reading shared notes"
+      }
+    ]
+  ],
+  "7ff5e5179f7354c0": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Appended shared notes",
+        "declined": "Declined to append shared notes",
+        "failed": "Failed to append shared notes",
+        "inProgress": "Appending shared notes",
+        "other": "Appending shared notes",
+        "stopped": "Stopped appending shared notes"
+      }
+    ]
+  ],
   "e8f8c6d9d4065968": [
     [
       "status",

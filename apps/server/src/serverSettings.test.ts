@@ -112,6 +112,89 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect(
+    "persists preset replacement and clearing even with managed defaults and a disconnected provider",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const providerInstanceId = ProviderInstanceId.make("codex_preset");
+        const managedPreset = {
+          id: "preset-managed",
+          alias: "Managed",
+          providerInstanceId,
+          model: "managed-model",
+          options: [],
+        };
+        const first = {
+          id: "preset-user",
+          alias: "Astra",
+          providerInstanceId,
+          model: "retired-model",
+          options: [{ id: "reasoningEffort", value: "max" }],
+          note: "old note",
+        };
+        const other = { ...first, id: "preset-other", alias: "Other" };
+        const renamed = {
+          id: first.id,
+          alias: "Renamed",
+          providerInstanceId,
+          model: first.model,
+          options: [],
+        };
+        assert.deepEqual((yield* service.getSettings).modelPresets, [managedPreset]);
+        yield* service.updateSettings({ modelPresets: [first, other] });
+        yield* service.updateSettings({ modelPresets: [renamed] });
+        yield* service.updateSettings({
+          providerInstances: {
+            [providerInstanceId]: { driver: ProviderDriverKind.make("codex"), enabled: false },
+          },
+        });
+        yield* service.updateSettings({ providerInstances: {} });
+        assert.deepEqual((yield* service.getSettings).modelPresets, [renamed]);
+        const saved = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(saved.modelPresets, [renamed]);
+
+        yield* service.updateSettings({ modelPresets: [] });
+        const disk = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(disk.modelPresets, []);
+        const reloaded = yield* ServerSettingsModule.readServerSettingsFromDisk.pipe(
+          Effect.provide(
+            ManagedPolicy.layerTest({
+              schemaVersion: 1,
+              organization: "Example Corp",
+              settings: { modelPresets: { value: [managedPreset], locked: false } },
+            }),
+          ),
+        );
+        assert.deepEqual(reloaded.modelPresets, []);
+      }).pipe(
+        Effect.provide(
+          layerServerSettings({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: {
+              modelPresets: {
+                value: [
+                  {
+                    id: "preset-managed",
+                    alias: "Managed",
+                    providerInstanceId: ProviderInstanceId.make("codex_preset"),
+                    model: "managed-model",
+                    options: [],
+                  },
+                ],
+                locked: false,
+              },
+            },
+          }),
+        ),
+      ),
+  );
+
   it.effect("persists and revokes one Codex tool approval without losing another", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -1933,6 +2016,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect.each([
+    {
+      label: "a schema error",
+      broken: JSON.stringify({
+        modelPresets: [
+          {
+            id: "preset-private",
+            alias: "Astra",
+            providerInstanceId: "codex",
+            model: "test-model",
+            options: [],
+            note: "PRIVATE_PRESET_NOTE_IN_INVALID_SETTINGS",
+          },
+        ],
+        usageHistoryRetentionDays: 0,
+      }),
+    },
+    {
+      label: "malformed JSON",
+      broken:
+        '{"modelPresets":[{"note":"PRIVATE_PRESET_NOTE_IN_INVALID_SETTINGS"}],"defaultAutoPull":tru',
+    },
+  ])("does not expose preset notes when settings have $label", ({ broken }) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const secret = "PRIVATE_PRESET_NOTE_IN_INVALID_SETTINGS";
+      yield* fs.writeFileString(config.settingsPath, broken);
+
+      const failure = yield* ServerSettingsModule.readServerSettingsFileFailure.pipe(
+        Effect.provide(ManagedPolicy.layerTest()),
+      );
+      assert.isTrue(Option.isSome(failure));
+      const diagnostic = Option.getOrThrow(failure);
+      assert.equal(diagnostic.settingsPath, config.settingsPath);
+      assert.isNotEmpty(diagnostic.reason);
+      assert.notInclude(JSON.stringify(diagnostic), secret);
+      assert.equal(yield* fs.readFileString(config.settingsPath), broken);
+
+      const error = yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }));
+      assert.equal(error.operation, "read-file");
+      assert.notInclude(String(error), secret);
+      assert.notInclude(String(error.cause), secret);
+      assert.equal(yield* fs.readFileString(config.settingsPath), broken);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect.each([
     { label: "malformed JSON", broken: '{"workbenchPreferences": {}, "defaultAutoPull": tru' },
     {
       label: "invalid retention",
@@ -2579,6 +2710,7 @@ it.effect("publishes edits made before the restored settings watch is registered
     const replaced = yield* Deferred.make<void>();
     const registering = yield* Deferred.make<void>();
     const allowRegistration = yield* Deferred.make<void>();
+    let settingsDirectory: string | undefined;
     const settingsLayer = layerServerSettings().pipe(
       Layer.provide(
         Layer.succeed(
@@ -2594,6 +2726,11 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.as({ _tag: "Create", path: "active" } as const),
                       Stream.concat(Stream.never),
                     );
+                  }
+                  // The link's parent can deliver unrelated real events during this controlled race.
+                  if (directory === settingsDirectory) {
+                    options?.onReady?.();
+                    return Stream.never;
                   }
                   if (directory !== active) return fs.watch(directory, options);
                   if (yield* Deferred.isDone(replaced)) {
@@ -2611,6 +2748,7 @@ it.effect("publishes edits made before the restored settings watch is registered
 
     yield* Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
+      settingsDirectory = path.dirname(config.settingsPath);
       const service = yield* ServerSettingsModule.ServerSettingsService;
       yield* fs.symlink(target, config.settingsPath);
       yield* service.start;

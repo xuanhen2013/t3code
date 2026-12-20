@@ -117,6 +117,16 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });
+
+  it("allows readers to inspect and subscribe to shared notes but requires operate scope to edit them", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.threadMemoryGet)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.threadMemorySubscribe)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.threadMemoryUpdate)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {

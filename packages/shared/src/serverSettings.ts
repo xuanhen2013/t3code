@@ -418,6 +418,7 @@ export function applyServerSettingsPatch(
   const patch = translateLegacyProjectOverridePatch(current, rawPatch);
   const selectionPatch = patch.textGenerationModelSelection;
   const {
+    modelPresets,
     migrateModelPreferences,
     setModelFavorites,
     setModelsHidden,
@@ -559,6 +560,7 @@ export function applyServerSettingsPatch(
           ? [...disabled, setAgentMcpServerOff.name]
           : disabled.filter((name) => name !== setAgentMcpServerOff.name),
     favorites,
+    modelPresets: modelPresets ?? current.modelPresets,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
       ? {}

@@ -41,6 +41,7 @@ import {
   CustomModelSetting,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+  ProviderOptionSelection,
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -1476,7 +1477,44 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+// Kept with the schema so settings validation and the shared mention parser agree.
+export function normalizePresetAlias(alias: string): string {
+  return alias.trim().normalize("NFKC").replace(/^@/, "").toUpperCase().toLowerCase();
+}
+
+export const ModelPreset = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  alias: TrimmedNonEmptyString.check(
+    Schema.makeFilter(
+      (value) =>
+        Array.from(value).length <= 24 && !/[@\p{Cc}\p{Zl}\p{Zp}]/u.test(value.normalize("NFKC")),
+    ),
+  ),
+  providerInstanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  options: Schema.Array(ProviderOptionSelection),
+  note: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter(
+        (value) => Array.from(value).length <= 80 || "Preset note exceeds 80 characters.",
+      ),
+    ),
+  ),
+});
+export type ModelPreset = typeof ModelPreset.Type;
+
+const ModelPresets = Schema.Array(ModelPreset).check(
+  Schema.makeFilter(
+    (presets) =>
+      (new Set(presets.map((preset) => preset.id)).size === presets.length &&
+        new Set(presets.map((preset) => normalizePresetAlias(preset.alias))).size ===
+          presets.length) ||
+      "Preset IDs and aliases must be unique.",
+  ),
+);
+
 export const ServerSettings = Schema.Struct({
+  modelPresets: ModelPresets.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -2265,6 +2303,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  modelPresets: Schema.optionalKey(ModelPresets),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
