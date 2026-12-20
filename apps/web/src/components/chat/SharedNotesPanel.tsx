@@ -85,7 +85,7 @@ function NoteBlock({
       {latest ? (
         <div className="mb-1 flex min-w-0 items-center justify-end gap-1 text-2xs text-muted-foreground">
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
-          <span className="truncate">@{block.author}</span> ·{" "}
+          <span className="truncate">@{block.author.replace(/^@+/, "")}</span> ·{" "}
           <RelativeTime timestamp={DateTime.formatIso(block.createdAt)} />
         </div>
       ) : null}
@@ -202,7 +202,9 @@ export function SharedNotesPanel({
     editor.current?.focus();
   };
   const author =
-    last && newestAgent === last ? `@${last.author}` : gt({ context: "notes author" })`You`;
+    last && newestAgent === last
+      ? `@${last.author.replace(/^@+/, "")}`
+      : gt({ context: "notes author" })`You`;
   const mergeLabel = gt`Keep my draft and append changes`;
   const diffLabel = gt`View changes`;
   return (

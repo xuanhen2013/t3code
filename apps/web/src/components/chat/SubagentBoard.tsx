@@ -111,6 +111,14 @@ function agentLabel(agent: Agent) {
         .at(-1);
 }
 
+function plainSummary(raw: string) {
+  return raw
+    .replace(/\[([^\]]+)\]\([^)\s]*(?:\)|$)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/[*`~]+/g, "")
+    .trim();
+}
+
 function AgentCard({
   agent,
   row,
@@ -185,7 +193,7 @@ function AgentCard({
   return (
     <article
       data-subagent-panel-row={child ?? agent.id}
-      className="@container/card min-w-0 rounded-lg border border-border/60 bg-background px-3 py-2.5"
+      className="@container/card flex h-full min-w-0 flex-col rounded-lg border border-border/60 bg-background px-3 py-2.5"
     >
       <div className="flex min-w-0 items-center gap-2">
         <EnvironmentSubagentAvatar
@@ -252,7 +260,7 @@ function AgentCard({
             running ? "truncate text-muted-foreground" : "line-clamp-4",
           )}
         >
-          {body}
+          {plainSummary(body)}
         </p>
       ) : null}
       {!running && available ? (
@@ -275,7 +283,7 @@ function AgentCard({
           className="text-xs text-destructive"
         >{gt`Could not load the full result.`}</p>
       ) : null}
-      <div className="mt-1 flex min-w-0 flex-nowrap items-center gap-1">
+      <div className="mt-auto flex min-w-0 flex-nowrap items-center gap-1 pt-1">
         {open ? (
           <Action label={gt`View conversation`} icon={MessagesSquareIcon} onClick={open} />
         ) : null}
