@@ -1908,10 +1908,7 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (input.runtimePolicy?.workbenchReadOnly
-          ? (input.mcpServerNames?.all ?? [])
-          : (tools.disabledAgentMcpServers ?? [])
-        )
+        (tools.disabledAgentMcpServers ?? [])
           .filter(
             (name) =>
               (input.mcpServerNames?.all ?? []).includes(name) &&

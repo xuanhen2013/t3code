@@ -460,9 +460,6 @@ export type SettingField = string | readonly string[];
 export function pickSettingField(value: unknown, field: SettingField | undefined): unknown {
   if (field === undefined || typeof value !== "object" || value === null) return value;
   const record = value as Record<string, unknown>;
-  if (typeof field === "string" && field.startsWith("models.")) {
-    return isPlainObject(record.models) ? record.models[field.slice(7)] : undefined;
-  }
   return typeof field === "string"
     ? record[field]
     : Object.fromEntries(field.map((name) => [name, record[name]]));
@@ -482,20 +479,6 @@ function clearProjectOverrideField(
   const names = typeof field === "string" ? [field] : field;
   const next: Record<string, unknown> = { ...current };
   for (const key of keys) {
-    if (key === "workbenchPreferences" && current.workbenchPreferences) {
-      const kept: Record<string, unknown> = { ...current.workbenchPreferences };
-      for (const name of names) {
-        if (name.startsWith("models.") && isPlainObject(kept.models)) {
-          const models = { ...kept.models };
-          delete models[name.slice(7)];
-          if (Object.keys(models).length) kept.models = models;
-          else delete kept.models;
-        } else delete kept[name];
-      }
-      if (Object.keys(kept).length || Object.keys(next).length > 1) next[key] = kept;
-      else delete next[key];
-      continue;
-    }
     const override = next[key];
     const inherited: unknown = settings[key];
     if (
@@ -556,8 +539,7 @@ export function overrideChangesField(
   field: SettingField | undefined,
 ): boolean {
   if (field === undefined) return true;
-  const value = pickSettingField(override, field);
-  return value !== undefined && !Equal.equals(value, pickSettingField(inherited, field));
+  return !Equal.equals(pickSettingField(override, field), pickSettingField(inherited, field));
 }
 
 export function listProjectOverrides(

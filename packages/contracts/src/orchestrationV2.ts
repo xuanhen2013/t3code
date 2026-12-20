@@ -250,8 +250,6 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   sideChat: Schema.optional(Schema.Boolean),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
-  teamWorker: Schema.optional(Schema.Boolean),
-  workbenchWorker: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
@@ -262,9 +260,7 @@ export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLin
 export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage): boolean =>
   lineage.relationshipToParent !== "subagent" &&
   lineage.sideChat !== true &&
-  lineage.workflowStep !== true &&
-  lineage.teamWorker !== true &&
-  lineage.workbenchWorker !== true;
+  lineage.workflowStep !== true;
 
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",
@@ -719,9 +715,7 @@ export const isDelegatedAppThread = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
 ): boolean =>
   // MCP-launched threads store `delegatedFrom: null` at runtime, so check both absent shapes.
-  thread.lineage.relationshipToParent === "subagent" ||
-  thread.lineage.workbenchWorker === true ||
-  thread.delegatedFrom != null;
+  thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null;
 
 /** Provider-native children cannot receive messages; T3 delegate_task children can. */
 export function isProviderNativeSubagentThread(thread: {
@@ -3593,7 +3587,6 @@ export const OrchestrationV2Command = Schema.Union([
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
-    workbenchCoordinatorId: Schema.optionalKey(ThreadId),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

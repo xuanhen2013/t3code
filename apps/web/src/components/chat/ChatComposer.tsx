@@ -492,10 +492,7 @@ export interface ChatComposerHandle {
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
 }
 
-const WaveChip = lazy(() => import("../workbench/WaveChip"));
 export interface ChatComposerProps {
-  workbenchAvailable?: boolean;
-  onOpenSpec?: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -831,10 +828,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
-  const waveDraft = useComposerDraftStore(
-    (state) => state.getComposerDraft(composerDraftTarget)?.waveDraft,
-  );
-  const setWaveDraft = useComposerDraftStore((state) => state.setWaveDraft);
   const {
     heldRequestIds,
     onDraftChange: onTypingGuardDraftChange,
@@ -1530,7 +1523,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestProjectId,
     pullRequestRepository,
     threadPullRequests,
-    workbenchAvailable: props.workbenchAvailable === true,
     sideChatAvailable: props.sideChatAvailable === true,
     sideChatDisabledReason: props.sideChatDisabledReason ?? null,
     forkAvailable: props.onForkLatest !== undefined,
@@ -2651,27 +2643,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         };
         if (item.command === "fork") void props.onForkLatest?.(clearCommand);
         else if (clearCommand()) props.onFreshSession?.();
-        return;
-      }
-      if (
-        (item.command === "council" ||
-          item.command === "probe" ||
-          item.command === "build" ||
-          item.command === "arena" ||
-          item.command === "spec") &&
-        props.workbenchAvailable
-      ) {
-        if (
-          applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
-          })
-        ) {
-          if (item.command === "spec") props.onOpenSpec?.();
-          else if (item.command === "arena")
-            setWaveDraft(composerDraftTarget, { kind: "arena", arena: { intent: "" } });
-          else setWaveDraft(composerDraftTarget, { kind: item.command });
-          setComposerHighlightedItemId(null);
-        }
         return;
       }
       if (item.command === "side" || item.command === "btw") {
@@ -5295,21 +5266,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
               </div>
             ) : null}
-            {/* A persisted choice must remain removable if the server loses support. */}
-            {waveDraft &&
-              waveDraft.kind !== "arena" &&
-              (!waveDraft.launch || !props.workbenchAvailable) &&
-              !isEditingQueuedMessage && (
-                <Suspense fallback={null}>
-                  <WaveChip
-                    environmentId={environmentId}
-                    projectId={activeProjectId}
-                    wave={waveDraft}
-                    disabled={!props.workbenchAvailable}
-                    onChange={(next) => setWaveDraft(composerDraftTarget, next)}
-                  />
-                </Suspense>
-              )}
             <ComposerPromptLengthValidation
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />

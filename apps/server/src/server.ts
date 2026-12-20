@@ -147,8 +147,6 @@ import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
-import * as WorkbenchService from "./workbench/WorkbenchService.ts";
-import * as WorkbenchStore from "./workbench/WorkbenchStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
@@ -703,7 +701,6 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
-  Layer.provideMerge(WorkbenchStore.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -1458,16 +1455,6 @@ const layerMakeServer = Layer.unwrap(
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );
     const layerServerApplication = Layer.mergeAll(
-      Layer.effectDiscard(
-        Effect.gen(function* () {
-          const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-          const workbench = yield* WorkbenchService.WorkbenchService;
-          yield* startup.awaitCommandReady.pipe(
-            Effect.andThen(workbench.recover.pipe(Effect.ignoreCause({ log: true }))),
-            Effect.forkScoped,
-          );
-        }),
-      ),
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
       layerRoutes,
@@ -1480,12 +1467,6 @@ const layerMakeServer = Layer.unwrap(
 
     return layerServerApplication.pipe(
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(
-        WorkbenchService.layer.pipe(
-          Layer.provide(RuntimeLayer.layerEventSink),
-          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-        ),
-      ),
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),

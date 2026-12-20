@@ -39,7 +39,6 @@ export interface ThreadNowItem {
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
   readonly details?: ReactNode;
-  readonly pill?: boolean;
 }
 
 /** Matches ThreadStatusLine, so every line at the end of the timeline reads as one family. */
@@ -74,38 +73,32 @@ function ThreadNowLine({
   return (
     <ThreadNowDisclosureContext value={{ open, setOpen, panelId }}>
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">
-        {item.pill ? (
-          <div role={announce ? "alert" : undefined} data-thread-now-line="true" className="pb-2">
-            {item.title}
-          </div>
-        ) : (
-          <div
-            role={announce ? "alert" : undefined}
-            className={cn(lineClassName, "items-baseline", open && item.details && "pb-0.5")}
-            data-thread-now-line="true"
+        <div
+          role={announce ? "alert" : undefined}
+          className={cn(lineClassName, "items-baseline", open && item.details && "pb-0.5")}
+          data-thread-now-line="true"
+        >
+          <span
+            aria-hidden
+            className="flex size-3.5 shrink-0 self-center items-center justify-center"
           >
-            <span
-              aria-hidden
-              className="flex size-3.5 shrink-0 self-center items-center justify-center"
-            >
-              {item.icon}
-            </span>
-            <span ref={textRef} className="min-w-0 truncate">
-              {item.title}
-              {item.description ? (
-                <>
-                  {" "}
-                  <span className="ms-0.5 text-muted-foreground/60 light:text-muted-foreground/80">
-                    {item.description}
-                  </span>
-                </>
-              ) : null}
-            </span>
-            {item.actions ? (
-              <span className="ms-1.5 flex shrink-0 items-baseline gap-2.5">{item.actions}</span>
+            {item.icon}
+          </span>
+          <span ref={textRef} className="min-w-0 truncate">
+            {item.title}
+            {item.description ? (
+              <>
+                {" "}
+                <span className="ms-0.5 text-muted-foreground/60 light:text-muted-foreground/80">
+                  {item.description}
+                </span>
+              </>
             ) : null}
-          </div>
-        )}
+          </span>
+          {item.actions ? (
+            <span className="ms-1.5 flex shrink-0 items-baseline gap-2.5">{item.actions}</span>
+          ) : null}
+        </div>
         {item.details}
       </div>
     </ThreadNowDisclosureContext>
@@ -127,25 +120,22 @@ export function ThreadSyncStatus({ phase }: { readonly phase: ThreadSyncPhase })
 }
 
 /**
- * At the end of the timeline, put requests for attention above
- * background work and goal.
+ * What the thread is doing now, at the end of the timeline: what needs you, background work,
+ * then the goal.
  */
 export function ThreadNow({
-  build,
   attention,
   work,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
-  readonly build?: ThreadNowItem | null;
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
-      {attention ? <ThreadNowLine key={attention.id} item={attention} announce /> : null}
-      {build ? <ThreadNowLine item={build} /> : null}
+      {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>

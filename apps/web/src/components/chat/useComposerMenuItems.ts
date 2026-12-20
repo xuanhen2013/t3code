@@ -64,13 +64,6 @@ const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
 const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
 // React Compiler will not cache `items` around inline gt`` calls, which re-rendered every row per keypress.
 const MODEL_COMMAND_DESCRIPTION = msg("Switch response model for this thread");
-const workbenchCommands = [
-  { command: "arena", description: msg("Compare implementations from two or three models") },
-  { command: "build", description: msg("Build and audit changes in isolated worktrees") },
-  { command: "council", description: msg("Compare independent model opinions") },
-  { command: "probe", description: msg("Gather evidence from code") },
-  { command: "spec", description: msg("Open Living Spec") },
-] as const;
 const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const FORK_COMMAND_DESCRIPTION = msg("Fork from the last response");
@@ -88,7 +81,6 @@ export function useComposerMenuItems({
   pullRequestProjectId,
   pullRequestRepository,
   threadPullRequests,
-  workbenchAvailable,
   sideChatAvailable,
   sideChatDisabledReason,
   freshSessionAvailable,
@@ -111,7 +103,6 @@ export function useComposerMenuItems({
   readonly pullRequestProjectId: ProjectId | null;
   readonly pullRequestRepository: string | null;
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
-  readonly workbenchAvailable?: boolean;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly freshSessionAvailable: boolean;
@@ -296,15 +287,6 @@ export function useComposerMenuItems({
           label: "/model",
           description: messages(MODEL_COMMAND_DESCRIPTION),
         },
-        ...(workbenchAvailable
-          ? workbenchCommands.map(({ command, description }) => ({
-              type: "slash-command" as const,
-              command,
-              id: "slash:" + command,
-              label: "/" + command,
-              description: messages(description),
-            }))
-          : []),
         ...(sideChatAvailable
           ? ([
               {
@@ -380,7 +362,6 @@ export function useComposerMenuItems({
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           item.command.name !== "fork" &&
-          !workbenchCommands.some((entry) => entry.command === item.command.name.toLowerCase()) &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(

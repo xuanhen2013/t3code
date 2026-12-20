@@ -1,9 +1,3 @@
-import type { ArenaLaunch } from "../workbench/ArenaLaunch";
-import { armBuild, specSlices, type BuildLaunch } from "../workbench/BuildLaunch";
-import { councilLead } from "@t3tools/shared/workbench";
-import { readyModels, isReadOnlyModel } from "../workbench/modelPool";
-import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
-import { useRightPanelStore } from "../../rightPanelStore";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -41,7 +35,6 @@ import {
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
-  type Spec,
   type ThreadContextRecord,
   type ThreadId,
   ProviderInteractionMode,
@@ -72,7 +65,6 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  parseWorkbenchSlashCommand,
   type ComposerSubmissionIntent,
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
@@ -245,9 +237,6 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
-  readonly workbenchEnabled: boolean;
-  readonly workbenchSpec?: Spec | null | undefined;
-  readonly workerManaged: boolean;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -436,8 +425,6 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
-  const createThread = useOrchestrationCommand(threadEnvironment.create, { reportFailure: false });
-  const startWave = useAtomCommand(serverEnvironment.workbench.startWave, { reportFailure: false });
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -478,132 +465,6 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
 
-  const workbenchUnavailable = () => {
-    toastManager.add({
-      type: "warning",
-      title: m(
-        msg(
-          "This command needs a project and a server that supports Council, Probe and Living Spec.",
-        ),
-      ),
-    });
-  };
-  const ensureWorkbenchThread = async (modelSelection: ModelSelection, intent: string) => {
-    if (!activeThread || !input.workbenchEnabled) return null;
-    const ref = scopeThreadRef(environmentId, activeThread.id);
-    if (!isLocalDraftThread) return ref;
-    if (!activeProject || !draftId || !draftThread) return null;
-    markPromotedDraftThreadByRef(ref);
-    const group = draftSendGroup(draftThread.group, environmentId);
-    const result = await createThread({
-      environmentId,
-      input: {
-        threadId: ref.threadId,
-        projectId: activeProject.id,
-        title: deriveThreadTitleSeed({ text: intent, attachments: [] }, m),
-        modelSelection,
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-        branch: activeThreadBranch,
-        worktreePath: activeThread.worktreePath,
-        ...(group ? { group } : {}),
-      },
-    });
-    if (result._tag === "Failure") {
-      const error = squashAtomCommandFailure(result);
-      restoreFailedDraftThread(
-        draftId,
-        draftThread,
-        wasLaunchThreadIdTaken(error) ? newThreadId() : ref.threadId,
-      );
-      setThreadError(
-        ref.threadId,
-        thrownErrorMessage(error, m) ?? m(msg("Could not create thread.")),
-      );
-      return null;
-    }
-    // An idle thread has no first message or run to trigger normal draft promotion.
-    finalizePromotedDraftThreadByRef(ref);
-    return ref;
-  };
-  const withWorkbenchSend = <T>(send: () => Promise<T>) => {
-    sendInFlightRef.current = true;
-    return send().finally(() => {
-      sendInFlightRef.current = false;
-    });
-  };
-  const showThreadSpec = (selection: ModelSelection) =>
-    withWorkbenchSend(async () => {
-      const ref = await ensureWorkbenchThread(selection, m(msg("Living Spec")));
-      if (ref) useRightPanelStore.getState().open(ref, "spec");
-      return ref;
-    });
-  const startImplementation = useStableCallback(async (launch: BuildLaunch | ArenaLaunch) => {
-    if (!activeThread || !input.workbenchEnabled || sendInFlightRef.current) return false;
-    const selection =
-      composerRef.current?.getSendContext()?.selectedModelSelection ?? activeThread.modelSelection;
-    return withWorkbenchSend(async () => {
-      const ref = await ensureWorkbenchThread(selection, launch.intent);
-      if (!ref) return false;
-      const result = await startWave({
-        environmentId,
-        input: {
-          threadId: ref.threadId,
-          requestId: newMessageId(),
-          ...("participants" in launch
-            ? {
-                kind: "arena" as const,
-                intent: launch.intent,
-                ...(launch.blockId
-                  ? { target: { kind: "block" as const, blockId: launch.blockId } }
-                  : {}),
-                overrides: { participants: launch.participants, includeDirty: launch.includeDirty },
-              }
-            : {
-                kind: "build" as const,
-                intent: launch.intent,
-                ...(launch.fromSpec ? { target: { kind: "spec" as const } } : {}),
-                overrides: {
-                  slices: launch.slices,
-                  gate: launch.gate,
-                  ...(launch.execute ? { participants: [launch.execute] } : {}),
-                  ...(launch.challenge ? { challenge: launch.challenge } : {}),
-                },
-              }),
-        },
-      });
-      if (result._tag === "Failure") {
-        setThreadError(
-          ref.threadId,
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-            ("participants" in launch
-              ? m(msg("Could not start Arena."))
-              : m(msg("Could not start build."))),
-        );
-        return false;
-      }
-      acknowledgeActiveThreadWoke();
-      return true;
-    });
-  });
-  const openSpec = useStableCallback(async () => {
-    if (!activeThread || !input.workbenchEnabled) return;
-    if (!isLocalDraftThread) {
-      useRightPanelStore.getState().open(scopeThreadRef(environmentId, activeThread.id), "spec");
-      return;
-    }
-    const ctx = composerRef.current?.getSendContext();
-    if (
-      !ctx ||
-      sendInFlightRef.current ||
-      isSendBusy ||
-      activeEnvironmentUnavailable ||
-      input.workspaceMissing
-    )
-      return;
-    await showThreadSpec(ctx.selectedModelSelection);
-  });
-
   const onSend = async (
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
@@ -622,28 +483,14 @@ export function useComposerSend(input: ComposerSendInput) {
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
-    const storedWave =
-      !queuedRunEdit.isEditing && !directAnnotation
-        ? useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.waveDraft
-        : undefined;
-    const waveDraft = storedWave?.launch || storedWave?.arena ? undefined : storedWave;
-    let slash = directAnnotation ? null : parseWorkbenchSlashCommand(promptAtSend);
-    if ((!input.workbenchEnabled || queuedRunEdit.isEditing) && (slash || waveDraft)) {
-      workbenchUnavailable();
-      return;
-    }
     const fork =
-      !waveDraft &&
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
       pendingApprovals.length === 0 &&
       isForkComposerCommand(promptAtSend);
     if (
       (fork ||
-        (!waveDraft &&
-          usageLimitsOffered &&
-          usageLimitsKey !== null &&
-          isUsageLimitsCommand(promptAtSend))) &&
+        (usageLimitsOffered && usageLimitsKey !== null && isUsageLimitsCommand(promptAtSend))) &&
       !directAnnotation &&
       !draftHasNonPromptContent(composerDraftTarget) &&
       countPreparingComposerImages(composerTargetKey(composerDraftTarget)) === 0
@@ -690,14 +537,13 @@ export function useComposerSend(input: ComposerSendInput) {
       onSideChat !== undefined && sideChatCommand !== null && sideChatDisabledReason === null;
     // An answer responds to the open request rather than starting a turn, so the new-message
     // guards below (loading, busy, provider) must not swallow it.
-    if (answeringQuestion && !startsSideChat && !directAnnotation && !slash) {
+    if (answeringQuestion && !startsSideChat && !directAnnotation) {
       if (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && activeThread) {
         onAdvanceActivePendingUserInput();
       }
       return;
     }
 
-    if (input.workerManaged) return;
     const notifyDirectAnnotationAttached = () => {
       if (!directAnnotation) return;
       toastManager.add(
@@ -794,7 +640,6 @@ export function useComposerSend(input: ComposerSendInput) {
       if (!draftAfterHold) return;
       // A dictation sent after leaving the thread carries its transcript outside the draft.
       promptAtSend = detachedOverride ? detachedOverride.prompt : draftAfterHold.prompt;
-      slash = parseWorkbenchSlashCommand(promptAtSend);
       if (sendCtx) {
         sendCtx = {
           ...sendCtx,
@@ -973,129 +818,12 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       return;
     }
-    if (answeringQuestion && !slash) {
+    if (answeringQuestion) {
       if (directAnnotation) {
         notifyDirectAnnotationAttached();
         return;
       }
       onAdvanceActivePendingUserInput();
-      return;
-    }
-    if ((slash || waveDraft) && !sideChatCommand) {
-      if (!input.workbenchEnabled || queuedRunEdit.isEditing || !sendCtx) {
-        workbenchUnavailable();
-        return;
-      }
-      const drafts = useComposerDraftStore.getState();
-      const clearPrompt = (target: ComposerThreadTarget) => {
-        if ((drafts.getComposerDraft(target)?.prompt ?? "") !== promptAtSend) return;
-        setComposerDraftPrompt(target, "");
-        if (isCurrentRouteThread() && promptRef.current === promptAtSend) {
-          promptRef.current = "";
-          composerRef.current?.resetCursorState();
-        }
-      };
-      if (slash?.kind === "spec") {
-        const ref = await showThreadSpec(sendCtx.selectedModelSelection);
-        if (ref && !slash.intent) clearPrompt(ref);
-        return;
-      }
-      const kind = slash?.kind ?? waveDraft?.kind;
-      if (!kind) return;
-      const intent = slash?.intent ?? promptAtSend.trim();
-      if (kind === "arena") {
-        if (
-          draftHasNonPromptContent(composerDraftTarget) ||
-          sendCtx.multipleModelSelections !== null
-        ) {
-          toastManager.add({
-            type: "warning",
-            title: m(msg("Use text only and choose models in Arena.")),
-          });
-          return;
-        }
-        drafts.setWaveDraft(composerDraftTarget, { kind, arena: { intent } });
-        clearPrompt(composerDraftTarget);
-        return;
-      }
-      if (!intent) {
-        const spec = input.workbenchSpec;
-        if (kind === "build" && spec) {
-          const slices = specSlices(spec.blocks);
-          if (slices.length) {
-            armBuild(composerDraftTarget, {
-              fromSpec: true,
-              slices,
-              intent: spec.title,
-              execute: waveDraft?.model ?? null,
-            });
-            clearPrompt(composerDraftTarget);
-            return;
-          }
-        }
-        drafts.setWaveDraft(composerDraftTarget, { kind });
-        clearPrompt(composerDraftTarget);
-        return;
-      }
-      if (
-        draftHasNonPromptContent(composerDraftTarget) ||
-        sendCtx.multipleModelSelections !== null
-      ) {
-        toastManager.add({
-          type: "warning",
-          title: m(msg("Use text only and choose models in the Council or Probe menu.")),
-        });
-        return;
-      }
-      const model = waveDraft?.kind === kind ? waveDraft.model : undefined;
-      if (kind === "build") {
-        armBuild(composerDraftTarget, {
-          intent,
-          slices: [{ id: "task", title: intent.slice(0, 240).trim(), task: intent, dependsOn: [] }],
-          execute: model ?? null,
-        });
-        clearPrompt(composerDraftTarget);
-        return;
-      }
-      let participants: ModelSelection[] | undefined;
-      if (model && kind === "council") {
-        const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
-        const pool = config
-          ? readyModels(config, activeProject?.id ?? null).filter(isReadOnlyModel)
-          : [];
-        const lead = councilLead(pool, sendCtx.selectedModelSelection, model);
-        if (!lead) {
-          workbenchUnavailable();
-          return;
-        }
-        participants = [lead, model];
-      } else if (model) participants = [model];
-      const selection = sendCtx.selectedModelSelection;
-      await withWorkbenchSend(async () => {
-        setThreadError(activeThread.id, null);
-        const ref = await ensureWorkbenchThread(selection, intent);
-        if (!ref) return;
-        const result = await startWave({
-          environmentId,
-          input: {
-            threadId: ref.threadId,
-            requestId: newMessageId(),
-            kind,
-            intent,
-            ...(participants ? { overrides: { participants } } : {}),
-          },
-        });
-        if (result._tag === "Success") {
-          if (drafts.getComposerDraft(ref)?.waveDraft === waveDraft) drafts.setWaveDraft(ref, null);
-          clearPrompt(ref);
-          acknowledgeActiveThreadWoke();
-        } else
-          setThreadError(
-            activeThread.id,
-            thrownErrorMessage(squashAtomCommandFailure(result), m) ??
-              m(msg("Could not start Council or Probe.")),
-          );
-      });
       return;
     }
     if (!sendCtx?.providerAvailable) {
@@ -2340,5 +2068,5 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend, openSpec, startImplementation };
+  return { onSend: onSendWithRouting, captureDetachedSend };
 }

@@ -77,39 +77,6 @@ describe("storage cleanup settings", () => {
   });
 });
 
-describe("workbench preferences", () => {
-  it("upgrades old settings with automatic models and round-trips sparse project overrides", () => {
-    expect(decodeServerSettings({}).workbenchPreferences).toEqual({
-      models: { execute: null, challenge: null, explore: null },
-      diversity: "prefer",
-    });
-    const source = {
-      workbenchPreferences: {
-        models: {
-          execute: { instanceId: "codex", model: "gpt-6" },
-          challenge: null,
-          explore: null,
-        },
-        diversity: "require",
-        habits: "Keep changes small",
-      },
-      projectSettingsOverrides: {
-        "project-a": {
-          workbenchPreferences: {
-            models: { challenge: { instanceId: "claudeAgent", model: "claude-sonnet" } },
-          },
-        },
-      },
-    };
-    const decoded = decodeServerSettings(source);
-    const roundTrip = decodeServerSettings(encodeServerSettings(decoded));
-    expect(roundTrip.workbenchPreferences).toEqual(source.workbenchPreferences);
-    expect(
-      roundTrip.projectSettingsOverrides[ProjectId.make("project-a")]?.workbenchPreferences,
-    ).toEqual(source.projectSettingsOverrides["project-a"].workbenchPreferences);
-  });
-});
-
 describe("ServerSettings secret providers", () => {
   it("stores a provider environment secret reference in a layout older builds still decode", () => {
     const providerInstances = (secret: unknown) => ({

@@ -1,4 +1,3 @@
-import * as WorkbenchRpc from "./workbenchRpc.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -540,7 +539,6 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
-  ...WorkbenchRpc.WORKBENCH_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -2772,50 +2770,7 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
   { error: EnvironmentAuthorizationError },
 ) {}
 
-const workbenchRpcError = Schema.Union([
-  WorkbenchRpc.WorkbenchRpcError,
-  EnvironmentAuthorizationError,
-]);
-const workbenchRpcs = [
-  Rpc.make(WS_METHODS.workbenchGet, {
-    payload: WorkbenchRpc.WorkbenchGetInput,
-    success: WorkbenchRpc.WorkbenchGetResult,
-    error: workbenchRpcError,
-  }),
-  Rpc.make(WS_METHODS.workbenchSubscribe, {
-    payload: WorkbenchRpc.WorkbenchSubscribeInput,
-    success: WorkbenchRpc.WorkbenchFrame,
-    error: workbenchRpcError,
-    stream: true,
-  }),
-  Rpc.make(WS_METHODS.workbenchPatchSpec, {
-    payload: WorkbenchRpc.WorkbenchPatchSpecInput,
-    success: WorkbenchRpc.WorkbenchMutationResult,
-    error: workbenchRpcError,
-  }),
-  Rpc.make(WS_METHODS.workbenchStartWave, {
-    payload: WorkbenchRpc.WorkbenchStartWaveInput,
-    success: WorkbenchRpc.WorkbenchMutationResult,
-    error: workbenchRpcError,
-  }),
-  Rpc.make(WS_METHODS.workbenchControl, {
-    payload: WorkbenchRpc.WorkbenchControlInput,
-    success: WorkbenchRpc.WorkbenchMutationResult,
-    error: workbenchRpcError,
-  }),
-  Rpc.make(WS_METHODS.workbenchResolveAction, {
-    payload: WorkbenchRpc.WorkbenchResolveActionInput,
-    success: WorkbenchRpc.WorkbenchMutationResult,
-    error: workbenchRpcError,
-  }),
-  Rpc.make(WS_METHODS.workbenchReadArtifact, {
-    payload: WorkbenchRpc.WorkbenchReadArtifactInput,
-    success: WorkbenchRpc.WorkbenchReadArtifactResult,
-    error: workbenchRpcError,
-  }),
-] as const;
 export const WsRpcGroup = RpcGroup.make(
-  ...workbenchRpcs,
   WsIssuesListRpc,
   WsIssuesSummariesRpc,
   WsIssuesDetailRpc,

@@ -42,11 +42,6 @@ import {
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
-const LivingSpecPanel = lazy(() =>
-  trackRequiredChunkLoad(() => import("../workbench/LivingSpecPanel")).then((module) => ({
-    default: module.LivingSpecPanel,
-  })),
-);
 const DiffPanel = lazy(() => import("../DiffPanel"));
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
@@ -267,16 +262,6 @@ export function RightPanelSurfaceContent(props: {
       return (
         <Suspense fallback={null}>
           <ThreadPullRequestsPanel threadRef={threadRef} />
-        </Suspense>
-      );
-    case "spec":
-      return (
-        <Suspense fallback={null}>
-          <LivingSpecPanel
-            key={scopedThreadKey(threadRef)}
-            {...threadRef}
-            onClose={() => onCloseSurface(surface)}
-          />
         </Suspense>
       );
     case "subagents":

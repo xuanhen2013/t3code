@@ -42,24 +42,6 @@ beforeEach(() => {
 });
 
 describe("reopenClosedView", () => {
-  it("restores the Spec in a panel that has since opened another tab", async () => {
-    const panels = useRightPanelStore.getState();
-    panels.open(threadRef, "spec");
-    panels.closeSurface(threadRef, "spec");
-    await useClosedViewStore.persist.rehydrate();
-    panels.open(threadRef, "files");
-    const entry = useClosedViewStore.getState().entries[0]!;
-    expect(await reopenClosedView(entry, { openPreview: vi.fn(), workspaceAvailable: false })).toBe(
-      true,
-    );
-    expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
-    ).toMatchObject({
-      activeSurfaceId: "spec",
-      surfaces: [{ kind: "spec", id: "spec" }, { kind: "files" }],
-    });
-  });
-
   it.each([{ relativePath: "src/app.ts", line: 18, folderTrail: undefined }])(
     "restores the captured file or folder tab at '$relativePath'",
     async ({ relativePath, line, folderTrail }) => {

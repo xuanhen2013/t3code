@@ -144,7 +144,6 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
-  readonly workbenchCoordinatorId?: ThreadId;
 }
 
 type PreparationInput = Pick<
@@ -155,7 +154,6 @@ type PreparationInput = Pick<
   | "initialMessage"
   | "linkOrigin"
   | "projectCheckStartedAt"
-  | "workbenchCoordinatorId"
 > & {
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
@@ -417,14 +415,12 @@ const make = Effect.gen(function* () {
 
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
   const askedByAgent = (
-    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy" | "lineage">,
+    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
     message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
   ): Pick<PreparationInput, "askedByAgent"> =>
-    thread.lineage.teamWorker === true || thread.lineage.workbenchWorker === true
-      ? { askedByAgent: { threadId: thread.lineage.parentThreadId ?? undefined } }
-      : (message?.createdBy ?? thread.createdBy) === "agent"
-        ? { askedByAgent: { threadId: message?.senderThreadId } }
-        : {};
+    (message?.createdBy ?? thread.createdBy) === "agent"
+      ? { askedByAgent: { threadId: message?.senderThreadId } }
+      : {};
 
   const recordBranchRenameFailure = Effect.fn("ThreadLaunchService.recordBranchRenameFailure")(
     function* (threadId: ThreadId, runId: RunId, branch: string, cause: Cause.Cause<unknown>) {
@@ -1200,9 +1196,7 @@ const make = Effect.gen(function* () {
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
-        input.workbenchCoordinatorId !== undefined ||
-        worktreePath === null ||
-        (yield* projectCommandsNow) !== "permitted"
+        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
           : yield* setupScripts
               .runForThread({
@@ -1706,9 +1700,6 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
-              ...(input.workbenchCoordinatorId === undefined
-                ? {}
-                : { workbenchCoordinatorId: input.workbenchCoordinatorId }),
               createdBy: input.createdBy,
               creationSource: input.creationSource,
               ...(initialMessage === undefined
@@ -1760,7 +1751,7 @@ const make = Effect.gen(function* () {
               // launch with the same key, created with broader modes. The orchestrator
               // refuses the message under the thread's lock; the user's own clients
               // launch into their own drafts, whatever modes those hold.
-              input.createdBy === "agent" || input.workbenchCoordinatorId !== undefined
+              input.createdBy === "agent"
                 ? Effect.provideService(DispatchModeLimit, {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
@@ -1855,15 +1846,9 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
           const askedBy =
             current === null || acceptedRun === undefined || acceptedMessages === null
-              ? input.workbenchCoordinatorId !== undefined
-                ? {
-                    askedByAgent: {
-                      threadId: input.workbenchCoordinatorId,
-                    },
-                  }
-                : input.createdBy === "agent"
-                  ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
-                  : {}
+              ? input.createdBy === "agent"
+                ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
+                : {}
               : askedByAgent(
                   current.thread,
                   acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
@@ -1995,9 +1980,6 @@ const make = Effect.gen(function* () {
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
-        ...(thread.lineage.workbenchWorker && thread.lineage.parentThreadId
-          ? { workbenchCoordinatorId: thread.lineage.parentThreadId }
-          : {}),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined
           ? {}

@@ -608,15 +608,6 @@ export const layerWithOptions = (
             const settings = yield* serverSettings.value.getSettings;
             settingsRead = settings;
             const thread = yield* projectionStore.getThread(threadId);
-            if (thread.lineage.workbenchWorker) {
-              const tools = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
-              return {
-                mcpProject: undefined,
-                browser: false,
-                device: false,
-                tools: agentTools([], tools.disabledSkills, tools.disabledAgentMcpServers),
-              };
-            }
             const mcpProject = {
               id: thread.projectId,
               servers: new Set(

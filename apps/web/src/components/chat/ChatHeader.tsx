@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon, ClipboardListIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -56,7 +56,6 @@ import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
-  specBadge?: { version: number | undefined; active: number; onOpen: () => void } | undefined;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -83,7 +82,6 @@ function resolveRenameCommit(input: {
 }
 
 export const ChatHeader = memo(function ChatHeader({
-  specBadge,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -456,23 +454,6 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {specBadge && (
-        <button
-          type="button"
-          aria-label={gt`Open Living Spec`}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border bg-muted/50 px-2 py-0.5 text-xs tabular-nums hover:bg-muted [-webkit-app-region:no-drag]"
-          onClick={specBadge.onOpen}
-        >
-          <ClipboardListIcon className="size-3.5" />
-          {specBadge.version !== undefined && <span>V{specBadge.version}</span>}
-          {specBadge.active > 0 && (
-            <span className="flex items-center gap-1 text-info-foreground">
-              <span className="size-1.5 rounded-full bg-info" />
-              {specBadge.active}
-            </span>
-          )}
-        </button>
-      )}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

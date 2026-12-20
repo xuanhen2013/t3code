@@ -1768,54 +1768,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("disables native external MCP servers for read-only workbench workers", () =>
-    Effect.gen(function* () {
-      const scenario = "workbench-read-only-mcp";
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-codex-mcp"),
-        threadId: ThreadId.make(`thread-${scenario}`),
-        providerSessionId: `provider-session-${scenario}`,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer test-token",
-        browserToolsAvailable: false,
-        tools: {
-          servers: [],
-          disabledSkills: [],
-          disabledAgentMcpServers: [],
-          fingerprint: "workbench",
-        },
-      });
-      const { controller } = yield* openCodexHarness({
-        scenario,
-        runtimePolicy: {
-          runtimeMode: "approval-required",
-          workbenchReadOnly: true,
-          sandboxPolicy: { type: "readOnly" },
-        },
-        client: {
-          onRequest: (method, _params, _ctrl, fallback) =>
-            method === "config/read"
-              ? Effect.succeed({
-                  config: {
-                    mcp_servers: {
-                      local: { command: "node" },
-                      remote: { url: "https://example.test/mcp" },
-                    },
-                  },
-                  origins: {},
-                })
-              : fallback(),
-        },
-      });
-      const start = controller.requests().find((request) => request.method === "thread/start")
-        ?.params as { readonly config?: Record<string, unknown> };
-      assert.equal(start.config?.["mcp_servers.local.enabled"], false);
-      assert.equal(start.config?.["mcp_servers.remote.enabled"], false);
-      assert.property(start.config, "mcp_servers.t3-code");
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
-  );
-
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";

@@ -63,11 +63,6 @@ export function useAvailableSettingsSearchItems() {
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.fastWorktreeCheckout === true,
     ) === true;
-  const hasWorkbenchEnvironment = environments.some(
-    (environment) =>
-      environment.connection.phase === "connected" &&
-      environment.serverConfig?.workbenchProtocolVersion === 1,
-  );
   const hasAgentFeedbackEnvironment =
     environments.some(
       (environment) =>
@@ -107,7 +102,6 @@ export function useAvailableSettingsSearchItems() {
     hasCloudPublicConfig: cloudPublicConfig,
     hasEnvironment,
     hasProviderSettingsEnvironment,
-    hasWorkbenchEnvironment,
     canManageLocalBackend,
     isWslSettingsRowVisible: wslSettingsRowVisible,
     hasThreadAutoSettlement,

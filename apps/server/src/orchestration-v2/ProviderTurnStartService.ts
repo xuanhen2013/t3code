@@ -3548,9 +3548,7 @@ export const layer: Layer.Layer<
               run?.status === "starting" &&
               run.activeAttemptId !== null &&
               messages.some(
-                (message) =>
-                  message.id === run.userMessageId &&
-                  (message.createdBy === "agent" || thread.lineage.workbenchWorker === true),
+                (message) => message.id === run.userMessageId && message.createdBy === "agent",
               )
             ) {
               admission = yield* launches.acquire(

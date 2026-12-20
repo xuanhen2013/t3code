@@ -31,7 +31,6 @@ import {
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   acpPermissionDisposition,
-  isAcpReadKind,
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
@@ -58,11 +57,7 @@ export {
   legacyAntigravityFamily,
   OPEN_MODEL_ACCESS_RELEASE,
 };
-import { workbenchReadOnlyTools } from "../../workbench/WorkbenchToolPolicy.ts";
-import {
-  extractAntigravityCommand,
-  normalizeAntigravitySessionUpdate,
-} from "./AntigravityProtocol.ts";
+import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -89,7 +84,6 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
-  readonly workbenchReadOnly?: boolean;
 }
 
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
@@ -144,31 +138,6 @@ export const antigravityAuthMethodId = (
     ? "oauth-personal"
     : authMethod;
 
-export function restrictAntigravityMcp<
-  Options extends AcpSessionRuntime.AcpSessionActivationOptions,
->(
-  options: Options,
-  workbenchReadOnly: boolean,
-  profileMcpNames: ReadonlySet<string> = new Set(),
-): Options {
-  const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
-    servers?.filter((server) =>
-      workbenchReadOnly
-        ? "name" in server && server.name === "t3-code"
-        : !("name" in server && profileMcpNames.has(String(server.name))),
-    );
-  return {
-    ...options,
-    ...(options.mcpServers === undefined ? {} : { mcpServers: filter(options.mcpServers) }),
-    ...(options.acpMcpServers === undefined
-      ? {}
-      : { acpMcpServers: filter(options.acpMcpServers) }),
-    ...(options.httpMcpServers === undefined
-      ? {}
-      : { httpMcpServers: filter(options.httpMcpServers) }),
-  };
-}
-
 export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(function* (
   input: AntigravityAcpRuntimeInput,
 ): Effect.fn.Return<
@@ -177,12 +146,25 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   SecureRandom.SecureRandom | Scope.Scope
 > {
   const profileMcpNames = new Set(input.profileMcpNames);
-  const restrictMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
+  const withoutProfileMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
     options: Options,
-  ) => restrictAntigravityMcp(options, input.workbenchReadOnly === true, profileMcpNames);
+  ): Options => {
+    const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
+      servers?.filter((server) => !("name" in server && profileMcpNames.has(String(server.name))));
+    return {
+      ...options,
+      ...(options.mcpServers === undefined ? {} : { mcpServers: filter(options.mcpServers) }),
+      ...(options.acpMcpServers === undefined
+        ? {}
+        : { acpMcpServers: filter(options.acpMcpServers) }),
+      ...(options.httpMcpServers === undefined
+        ? {}
+        : { httpMcpServers: filter(options.httpMcpServers) }),
+    };
+  };
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
-      ...restrictMcp(input),
+      ...withoutProfileMcp(input),
       authMethodId: (initializeResult) =>
         antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
       authenticateEagerly: true,
@@ -195,7 +177,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
         antigravitySessionMeta(
           initializeResult,
           input.sessionSystemPromptAppend,
-          input.workbenchReadOnly ? ["t3-code"] : input.eagerMcpServers,
+          input.eagerMcpServers,
         ),
       clientCapabilities: {
         ...input.clientCapabilities,
@@ -222,16 +204,16 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
     Effect.provide(context),
   );
-  if (!input.workbenchReadOnly && profileMcpNames.size === 0) return runtime;
+  if (profileMcpNames.size === 0) return runtime;
   return {
     ...runtime,
-    newSession: (options) => runtime.newSession(options && restrictMcp(options)),
+    newSession: (options) => runtime.newSession(options && withoutProfileMcp(options)),
     loadSession: (sessionId, options) =>
-      runtime.loadSession(sessionId, options && restrictMcp(options)),
+      runtime.loadSession(sessionId, options && withoutProfileMcp(options)),
     resumeSession: (sessionId, options) =>
-      runtime.resumeSession(sessionId, options && restrictMcp(options)),
+      runtime.resumeSession(sessionId, options && withoutProfileMcp(options)),
     forkSession: (sessionId, options, meta) =>
-      runtime.forkSession(sessionId, options && restrictMcp(options), meta),
+      runtime.forkSession(sessionId, options && withoutProfileMcp(options), meta),
   };
 });
 
@@ -264,12 +246,7 @@ const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 const isAntigravityT3McpTool = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
-  workbench: boolean,
 ): boolean => {
-  if (workbench) {
-    const target = tool === TOOL_CALL ? toolArgs?.name : tool;
-    return typeof target === "string" && workbenchReadOnlyTools.includes(target);
-  }
   if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
   if (tool !== TOOL_CALL) return false;
   const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
@@ -281,10 +258,7 @@ const isAntigravityT3McpTool = (
   );
 };
 
-function isAntigravityT3McpRequest(
-  request: EffectAcpSchema.RequestPermissionRequest,
-  workbench = false,
-): boolean {
+function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
@@ -292,49 +266,18 @@ function isAntigravityT3McpRequest(
     return (
       rawInput?.ServerName === "t3-code" &&
       rawInput.ToolName === proxiedTool &&
-      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments), workbench)
+      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
     );
   }
   if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
-  if (
-    workbench &&
-    ((rawInput?.ServerName !== undefined && rawInput.ServerName !== "t3-code") ||
-      (rawInput?.ToolName !== undefined && rawInput.ToolName !== tool))
-  )
-    return false;
-  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput, workbench);
+  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }
 
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
-  if (policy.workbenchReadOnly) {
-    const { kind, title, rawInput, _meta } = request.toolCall;
-    const args = unknownRecord(rawInput);
-    const read = isAcpReadKind(kind ?? "");
-    if (
-      (request.subject && request.subject.type !== "tool_call") ||
-      extractAntigravityCommand({ data: { rawInput } }) ||
-      request.toolCall.content?.some(
-        (entry) => entry.type === "diff" || entry.type === "terminal",
-      ) ||
-      (kind != null && !read && kind !== "execute" && kind !== "other")
-    )
-      return "deny";
-    // agy reports even T3 MCP calls as execute. Require the server-qualified tool or
-    // the exact proxied target, and never trust a read label on an external MCP call.
-    if (isAntigravityT3McpRequest(request, true)) return "allow";
-    if (
-      args?.ServerName !== undefined ||
-      args?.ToolName !== undefined ||
-      _meta?.is_mcp_tool_call === true ||
-      /^(?:Run mcp_|MCP Tool )/i.test(title?.trim() ?? "")
-    )
-      return "deny";
-    return read ? "allow" : "deny";
-  }
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
   // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.

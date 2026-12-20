@@ -1,4 +1,3 @@
-import { DiffAuditButton } from "./workbench/DiffAuditButton";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -287,47 +286,7 @@ interface DiffPanelProps {
   visible: boolean;
 }
 
-type FrozenPatch = { mode: "embedded"; patch: string; baseSha: string; sealedSha: string };
-export default function DiffPanel(props: DiffPanelProps | FrozenPatch) {
-  if ("patch" in props)
-    return (
-      <DiffPanelShell
-        mode="embedded"
-        header={
-          <code dir="ltr" className="text-xs">
-            {props.baseSha.slice(0, 10)} → {props.sealedSha.slice(0, 10)}
-          </code>
-        }
-      >
-        <pre
-          className="mx-2 min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain py-2 font-mono text-xs select-text motion-safe:scroll-smooth"
-          dir="ltr"
-        >
-          <code className="block w-max min-w-full *:block *:px-1">
-            {props.patch.split("\n").map((line, index) => (
-              <span
-                // oxlint-disable-next-line react/no-array-index-key -- a frozen patch never changes line order
-                key={index}
-                className={
-                  line.startsWith("+")
-                    ? "bg-success/10 text-success-foreground"
-                    : line.startsWith("-")
-                      ? "bg-destructive/10 text-destructive-foreground"
-                      : line.startsWith("@@")
-                        ? "bg-info/10 text-info-foreground"
-                        : undefined
-                }
-              >
-                {line || " "}
-              </span>
-            ))}
-          </code>
-        </pre>
-      </DiffPanelShell>
-    );
-  return <WorkspaceDiffPanel {...props} />;
-}
-function WorkspaceDiffPanel({
+export default function DiffPanel({
   mode = "inline",
   threadRef,
   composerDraftTarget,
@@ -1861,23 +1820,6 @@ function WorkspaceDiffPanel({
           headerCommitSha !== null && "gap-0",
         )}
       >
-        {visible &&
-        threadRef &&
-        canReadFiles &&
-        isGitRepo &&
-        gitCwd === activeCwd &&
-        isGitSelection &&
-        selectedGitSource ? (
-          <DiffAuditButton
-            key={JSON.stringify([
-              threadRef.environmentId,
-              threadRef.threadId,
-              selectedGitSource.id,
-            ])}
-            thread={threadRef}
-            source={selectedGitSource}
-          />
-        ) : null}
         {(sourceLineStat !== null || !isSelectedPatchTruncated) &&
         (codeViewFiles.length > 0 || (isGitSelection && selectedGitSource?.files?.length)) ? (
           <span className={cn("contents", narrowHeaderHidden)}>

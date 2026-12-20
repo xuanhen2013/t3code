@@ -58,7 +58,6 @@ import {
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
-  ClipboardListIcon,
   WorkflowIcon,
 } from "lucide-react";
 import {
@@ -692,8 +691,6 @@ function surfaceTitle(
     case "thread":
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
-    case "spec":
-      return resolve(msg("Living Spec"));
     case "workflow-run":
       return surface.title;
     case "linked-thread":
@@ -809,18 +806,6 @@ function SurfaceIcon({
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
-    case "spec":
-      return (
-        <span className="relative inline-flex shrink-0">
-          <ClipboardListIcon className="size-3" />
-          {surface.unread && (
-            <span
-              aria-hidden
-              className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-info"
-            />
-          )}
-        </span>
-      );
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
     case "device":

@@ -596,7 +596,6 @@ function timelineEntryHistoryOrdinal(entry: TimelineEntry | undefined): number |
 }
 
 type MessagesTimelineRowContent =
-  | Extract<TimelineEntry, { kind: "wave" }>
   | {
       kind: "worktree-setup";
       id: string;
@@ -947,7 +946,6 @@ function deriveSupersededAttemptFolds(
       (entry.kind === "message" && entry.message.role === "user") ||
       (entry.kind === "event" && entry.projectedItem.item.type === "handoff") ||
       entry.kind === "html-render" ||
-      entry.kind === "wave" ||
       entry.kind === "home-widget" ||
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
@@ -2683,11 +2681,6 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
-    if (timelineEntry.kind === "wave") {
-      nextRows.push(timelineEntry);
-      continue;
-    }
-
     if (timelineEntry.kind === "proposed-plan") {
       nextRows.push({
         kind: "proposed-plan",
@@ -3359,8 +3352,6 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       );
     }
 
-    case "wave":
-      return a.environmentId === (b as typeof a).environmentId && a.wave === (b as typeof a).wave;
     case "proposed-plan":
       return a.proposedPlan === (b as typeof a).proposedPlan;
 

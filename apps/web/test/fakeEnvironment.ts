@@ -3,7 +3,6 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   AuthStandardClientScopes,
-  authScopeResponse,
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
@@ -19,7 +18,6 @@ import {
   WS_METHODS,
   WsRpcGroup,
   type VcsStatusStreamEvent,
-  type AuthEnvironmentScope,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -239,8 +237,6 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
-  /** Makes this a Workbench worker of that thread. */
-  readonly workbenchWorkerOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
@@ -290,8 +286,7 @@ export function threadWithHistory(
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
 }
 
-const parentOf = (thread: FakeThread) =>
-  thread.sideChatOf ?? thread.providerSubagentOf ?? thread.workbenchWorkerOf;
+const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -316,7 +311,6 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
       parentThreadId: parentOf(thread) ?? null,
       relationshipToParent: thread.providerSubagentOf ? "subagent" : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
-      ...(thread.workbenchWorkerOf ? { workbenchWorker: true, workflowStep: true } : {}),
     },
     forkedFrom: null,
     createdBy: thread.providerSubagentOf ? "agent" : "user",
@@ -342,7 +336,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   };
 }
 
-export function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
+function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   const shell = shellOf(thread);
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = thread.items.map(
     (item, position) => ({
@@ -470,38 +464,22 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
-        if (
-          shellSubscriber === null ||
-          (command.type !== "thread.create" &&
-            (command.type !== "thread.fork" || !command.sideChat))
-        )
+        if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
-        const created: FakeThread =
-          command.type === "thread.create"
-            ? {
-                id: command.threadId,
-                title: command.title,
-                modelSelection: command.modelSelection,
-                runs: [],
-                items: [],
-              }
-            : {
-                id: command.targetThreadId,
-                title: command.title ?? "Side chat",
-                sideChatOf: command.sourceThreadId,
-                runs: [],
-                items: [],
-              };
-        threads = [...threads, created];
+        const fork: FakeThread = {
+          id: command.targetThreadId,
+          title: command.title ?? "Side chat",
+          sideChatOf: command.sourceThreadId,
+          runs: [],
+          items: [],
+        };
+        threads = [...threads, fork];
         sequence += 1;
         return Queue.offer(shellSubscriber, {
           kind: "thread.updated",
           sequence,
           location: "active",
-          thread:
-            command.type === "thread.create"
-              ? { ...shellOf(created), latestUserMessageAt: null }
-              : shellOf(created),
+          thread: shellOf(fork),
         }).pipe(Effect.as({ sequence }));
       }
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
@@ -635,34 +613,22 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
-    readonly workspaceRoot?: string;
-    readonly workbenchProtocolVersion?: number;
-    readonly scopes?: readonly AuthEnvironmentScope[];
-    readonly capabilities?: Partial<ServerConfig["environment"]["capabilities"]>;
   },
 ): Disposable {
   threads = fixtures;
-  const config = makeServerConfig(
-    options?.providers ?? [CODEX_PROVIDER],
-    fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
-    options?.settings,
-    options?.scratchWorkspaceRoot,
-  );
   baseServerConfig = {
-    ...config,
-    environment: {
-      ...config.environment,
-      capabilities: { ...config.environment.capabilities, ...options?.capabilities },
-    },
+    ...makeServerConfig(
+      options?.providers ?? [CODEX_PROVIDER],
+      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+      options?.settings,
+      options?.scratchWorkspaceRoot,
+    ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
-    ...(options?.workbenchProtocolVersion === undefined
-      ? {}
-      : { workbenchProtocolVersion: options.workbenchProtocolVersion }),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    { ...project, workspaceRoot: options?.workspaceRoot ?? project.workspaceRoot },
+    project,
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
@@ -679,9 +645,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        ...(options?.scopes
-          ? authScopeResponse(options.scopes)
-          : { scopes: AuthStandardClientScopes }),
+        scopes: AuthStandardClientScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -736,16 +700,5 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       if (previous) handlers[method] = previous;
       else delete handlers[method];
     },
-  };
-}
-
-export function answerVcsStatus(initial: VcsStatusStreamEvent) {
-  const updates = Effect.runSync(Queue.unbounded<VcsStatusStreamEvent>());
-  const answer = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
-    Stream.concat(Stream.make(initial), Stream.fromQueue(updates)),
-  );
-  return {
-    update: (event: VcsStatusStreamEvent) => Effect.runSync(Queue.offer(updates, event)),
-    [Symbol.dispose]: () => answer[Symbol.dispose](),
   };
 }

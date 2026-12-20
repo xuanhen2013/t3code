@@ -95,9 +95,6 @@ import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
-import { WorkbenchToolkit } from "./toolkits/workbench/tools.ts";
-import * as WorkbenchHandlers from "./toolkits/workbench/handlers.ts";
-import * as TeamToolPolicy from "../team/TeamToolPolicy.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
@@ -1759,7 +1756,6 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  servedToolkitRegistration(WorkbenchToolkit, WorkbenchHandlers.layer),
 );
 
 const enabledWhenFallbackClient = {
@@ -1951,7 +1947,7 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
 /**
  * A provider session sending `MCP_TOOL_EXPOSURE_HEADER` (`deferred` or `deferred-proxy`)
  * lists only its core set (plus any tools dynamically loaded in `deferred` mode).
- * Other thread clients discover tools through their harness and omit the search and proxy tools.
+ * Calls are never gated, and every other client lists everything except `tool_search`/`tool_call`.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
@@ -1969,8 +1965,6 @@ const layerDeferredListing = McpServer.visibility(
         return false;
       }
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
-      if (Object.hasOwn(WorkbenchToolkit.tools, target) && providerSessionId === undefined)
-        return false;
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
@@ -2048,35 +2042,8 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-// Inspect the outer call before the tool_call proxy forwards its raw arguments.
-export const layerTeamToolPolicy = McpServer.middleware(
-  Effect.gen(function* () {
-    const allowed = yield* TeamToolPolicy.make;
-    return (effect, options) => {
-      if (options.method !== "tools/call") return effect;
-      return Effect.gen(function* () {
-        const caller = Option.getOrUndefined(
-          yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-        )?.thread;
-        const args = options.payload;
-        if (
-          caller &&
-          !(yield* allowed(caller.threadId, options.target, args).pipe(
-            Effect.orElseSucceed(() => false),
-          ))
-        )
-          return yield* new McpSchema.InvalidParams({
-            message: "This tool is unavailable to this worker.",
-          });
-        return yield* effect;
-      });
-    };
-  }),
-  { global: true },
-);
-
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerTeamToolPolicy).pipe(
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
     Layer.provide(ToolFailures.layer),
   ),
 );

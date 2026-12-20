@@ -571,14 +571,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
   // re-parented, in the dead shell's group, before a poll records it.
   it.effect("stops a job the CLI detached before a poll saw it when the session closes", () =>
     Effect.gen(function* () {
-      const macOS = HostProcess.Platform.defaultValue() === "darwin";
-      const node = `'${process.execPath.replaceAll("'", "'\"'\"'")}'`;
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
-          macOS
-            ? `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c '"$2" -e "function ready(){if(process.ppid!==1){setTimeout(ready,10);return}process.stdout.write(String(1));setTimeout(()=>{},600000)}ready()" > "$1/alive" & echo $! > "$1/leftover.pid"' sh "$dir" ${node}`
-            : `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c 'sleep 600 > "$1/alive" & echo $! > "$1/leftover.pid"' sh "$dir"`,
+          `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c 'sleep 600 > "$1/alive" & echo $! > "$1/leftover.pid"' sh "$dir"`,
           "cat > /dev/null",
         ].join("\n"),
       );
@@ -593,26 +589,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         }),
       );
       const alive = NodeFS.createReadStream(NodePath.join(dir, "alive"));
-      // On macOS, wait for Node to exec and write before looking for its environment marker.
-      const leftoverStarted = new Promise<void>((resolve) =>
-        alive.once(macOS ? "data" : "open", () => resolve()),
-      );
+      const leftoverStarted = new Promise<void>((resolve) => alive.once("open", () => resolve()));
       const leftoverStopped = new Promise<void>((resolve) => alive.once("close", () => resolve()));
       alive.resume();
 
       const session = yield* openFakeCli(cli).pipe(Effect.provide(realQueryRunner));
       yield* Effect.promise(() => leftoverStarted);
-      if (macOS) {
-        const pid = Number(NodeFS.readFileSync(NodePath.join(dir, "leftover.pid"), "utf8"));
-        const parentPid = NodeChildProcess.execFileSync(
-          "/bin/ps",
-          ["-o", "ppid=", "-p", String(pid)],
-          {
-            encoding: "utf8",
-          },
-        );
-        assert.strictEqual(Number(parentPid.trim()), 1);
-      }
       yield* session.close;
       yield* Effect.promise(() => leftoverStopped);
     }),

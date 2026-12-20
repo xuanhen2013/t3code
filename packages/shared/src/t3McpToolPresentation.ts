@@ -253,9 +253,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_read: tool(["Read", "Reading", "Read", "a T3 thread"], "thread-read"),
   t3_thread_send: tool(["Send", "Sending", "Sent", "to a T3 thread"], "thread-send"),
   t3_thread_wait: tool(["Wait", "Waiting", "Waited", "for a T3 thread"], "thread-wait"),
-  t3_spec_read: tool(["Read", "Reading", "Read", "the spec"], "thread-read"),
-  t3_spec_propose: tool(["Propose", "Proposing", "Proposed", "a spec edit"], "thread-update"),
-  t3_wave: tool(["Manage", "Managing", "Managed", "a wave"], "thread-update"),
   t3_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",

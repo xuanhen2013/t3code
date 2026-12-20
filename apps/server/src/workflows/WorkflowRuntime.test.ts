@@ -506,7 +506,6 @@ it.live("a load that cannot find a helper counts it among the files it imports",
       at("demo.ts"),
       'import { value } from "./helpers/value.ts";\nT3.workflow("demo", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () => Effect.succeed(value));\n',
     );
-    const canonicalFile = yield* fileSystem.realPath(at("demo.ts"));
     const twice = `
       import * as NodeFS from "node:fs";
       import * as NodePath from "node:path";
@@ -532,7 +531,7 @@ it.live("a load that cannot find a helper counts it among the files it imports",
       console.log(JSON.stringify(await Effect.runPromise(Effect.provide(program, NodeServices.layer))));
     `;
     const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", twice, canonicalFile], {
+      ChildProcess.make(process.execPath, ["--input-type=module", "--eval", twice, at("demo.ts")], {
         cwd: import.meta.dirname,
       }),
     );

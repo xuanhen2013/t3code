@@ -31,27 +31,6 @@ describe("KEYBINDINGS_DEFAULTS_DIGEST", () => {
   });
 });
 
-it("keeps the spec and settlement shortcuts distinct on Mac and Windows", () => {
-  for (const [platform, metaKey, ctrlKey] of [
-    ["MacIntel", true, false],
-    ["Win32", false, true],
-  ] as const) {
-    for (const [altKey, expected] of [
-      [false, "thread.settle"],
-      [true, "rightPanel.toggleSpec"],
-    ] as const) {
-      const event = { key: "S", code: "KeyS", metaKey, ctrlKey, shiftKey: !altKey, altKey };
-      const rules = DEFAULT_RESOLVED_KEYBINDINGS.filter((rule) =>
-        matchesKeybindingShortcut(event, rule.shortcut, platform),
-      );
-      expect(rules.map((rule) => rule.command)).toEqual([expected]);
-      expect(DEFAULT_KEYBINDINGS.find((rule) => rule.command === expected)?.when).toBe(
-        "!terminalFocus",
-      );
-    }
-  }
-});
-
 describe("extractKeybindingOverrides", () => {
   it("returns an empty override list for default keybindings", () => {
     const overrides = extractKeybindingOverrides(DEFAULT_RESOLVED_KEYBINDINGS);

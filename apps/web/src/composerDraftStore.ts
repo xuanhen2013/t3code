@@ -23,8 +23,6 @@ import {
   defaultInstanceIdForDriver,
   EnvironmentId,
   ModelSelection,
-  BuildSlice,
-  BuildGate,
   ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
@@ -368,13 +366,6 @@ function clearStaleFileUploadMetadata(
   return changed ? { ...draft, files } : draft;
 }
 
-// A model override belongs to the environment where it was selected.
-function moveDraftToEnvironment(draft: ComposerThreadDraftState, environmentId: EnvironmentId) {
-  const next = clearStaleFileUploadMetadata(draft, environmentId);
-  const { waveDraft: _wave, ...rest } = next;
-  return rest;
-}
-
 export const PersistedComposerFileAttachment = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -411,31 +402,7 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
-const WaveDraft = Schema.Struct({
-  launch: Schema.optionalKey(
-    Schema.Struct({
-      intent: Schema.String,
-      slices: Schema.Array(BuildSlice),
-      gate: BuildGate,
-      fromSpec: Schema.optionalKey(Schema.Boolean),
-      execute: Schema.NullOr(ModelSelection),
-      challenge: Schema.NullOr(ModelSelection),
-    }),
-  ),
-  kind: Schema.Literals(["council", "probe", "build", "arena"]),
-  arena: Schema.optionalKey(
-    Schema.Struct({
-      intent: Schema.String,
-      blockId: Schema.optionalKey(Schema.String),
-    }),
-  ),
-  model: Schema.optionalKey(
-    Schema.Struct({ instanceId: ProviderInstanceId, model: Schema.String }),
-  ),
-});
-export type WaveDraft = typeof WaveDraft.Type;
 const PersistedComposerThreadDraftState = Schema.Struct({
-  waveDraft: Schema.optionalKey(WaveDraft),
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
@@ -565,7 +532,6 @@ export type ComposerContextInsertionHandler = (
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
 export interface ComposerThreadDraftState {
-  waveDraft?: WaveDraft;
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
@@ -794,7 +760,6 @@ interface ComposerDraftStoreState {
       persistSticky?: boolean;
     },
   ) => void;
-  setWaveDraft: (target: ComposerThreadTarget, armed: WaveDraft | null) => void;
   setRuntimeMode: (
     threadRef: ComposerThreadTarget,
     runtimeMode: RuntimeMode | null | undefined,
@@ -1072,7 +1037,6 @@ function composerDraftContent({
   modelSelectionByProvider: _modelSelectionByProvider,
   activeProvider: _activeProvider,
   modelSelectionExplicit: _modelSelectionExplicit,
-  waveDraft: _waveDraft,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
   ...content
@@ -1177,7 +1141,6 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     draft.replyTo === null &&
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
-    !draft.waveDraft &&
     draft.runtimeMode === null &&
     draft.interactionMode === null
   );
@@ -2461,7 +2424,6 @@ function normalizePersistedDraftsByThreadId(
       environmentContexts.length === 0 &&
       replyTo === null &&
       !hasModelData &&
-      !draftCandidate.waveDraft &&
       !runtimeMode &&
       !interactionMode
     ) {
@@ -2495,9 +2457,6 @@ function normalizePersistedDraftsByThreadId(
             activeProvider,
             ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
-        : {}),
-      ...(draftCandidate.waveDraft
-        ? { waveDraft: structuredClone(draftCandidate.waveDraft) as DeepMutable<WaveDraft> }
         : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
@@ -2541,9 +2500,7 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
         modelSelectionExplicit: _modelSelectionExplicit,
         ...retained
       } = draft;
-      return retained.waveDraft || retained.runtimeMode || retained.interactionMode
-        ? [[threadKey, retained]]
-        : [];
+      return retained.runtimeMode || retained.interactionMode ? [[threadKey, retained]] : [];
     }),
   );
 }
@@ -2635,7 +2592,6 @@ export function partializeComposerDraftStoreState(
       draft.environmentContexts.length === 0 &&
       draft.replyTo === null &&
       !hasModelData &&
-      !draft.waveDraft &&
       draft.runtimeMode === null &&
       draft.interactionMode === null
     ) {
@@ -2704,9 +2660,6 @@ export function partializeComposerDraftStoreState(
             activeProvider: draft.activeProvider,
             ...(draft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           }
-        : {}),
-      ...(draft.waveDraft
-        ? { waveDraft: structuredClone(draft.waveDraft) as DeepMutable<WaveDraft> }
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
@@ -3019,7 +2972,6 @@ function toHydratedThreadDraft(
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
-    ...(persistedDraft.waveDraft ? { waveDraft: persistedDraft.waveDraft } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
   };
@@ -3230,7 +3182,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               existingThread.environmentId !== projectRef.environmentId &&
               existingDraft !== undefined
             ) {
-              const nextDraft = moveDraftToEnvironment(existingDraft, projectRef.environmentId);
+              const nextDraft = clearStaleFileUploadMetadata(
+                existingDraft,
+                projectRef.environmentId,
+              );
               if (nextDraft !== existingDraft) {
                 nextDraftsByThreadKey = {
                   ...state.draftsByThreadKey,
@@ -3394,7 +3349,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const existingDraft = state.draftsByThreadKey[threadKey];
             const nextDraft =
               existing.environmentId !== nextProjectRef.environmentId && existingDraft !== undefined
-                ? moveDraftToEnvironment(existingDraft, nextProjectRef.environmentId)
+                ? clearStaleFileUploadMetadata(existingDraft, nextProjectRef.environmentId)
                 : undefined;
             return {
               draftThreadsByThreadKey: {
@@ -3809,20 +3764,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   }
                 : {}),
             };
-          });
-        },
-        setWaveDraft: (target, armed) => {
-          const key = resolveComposerDraftKey(get(), target);
-          if (!key) return;
-          set((state) => {
-            const draft = state.draftsByThreadKey[key];
-            if ((draft?.waveDraft ?? null) === armed) return state;
-            const { waveDraft: _previous, ...rest } = draft ?? createEmptyThreadDraft();
-            const next = armed ? { ...rest, waveDraft: armed } : rest;
-            const draftsByThreadKey = { ...state.draftsByThreadKey };
-            if (shouldRemoveDraft(next)) delete draftsByThreadKey[key];
-            else draftsByThreadKey[key] = next;
-            return { draftsByThreadKey };
           });
         },
         setRuntimeMode: (threadRef, runtimeMode) => {

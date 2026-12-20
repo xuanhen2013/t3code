@@ -1533,66 +1533,6 @@ describe("MessagesTimeline citations", () => {
       .not.toBeInTheDocument();
   });
 
-  it("restores the remembered row after a delayed message is inserted above it", async () => {
-    setup();
-    const props = baseProps();
-    const entries = Array.from({ length: 24 }, (_, index) =>
-      message(`Remembered message ${index}\n\n${"Details ".repeat(30)}`, {}, `delayed-${index}`),
-    );
-    const rememberedRowId = "entry-delayed-10";
-    const offsetWithinRow = 32;
-    rememberTimelinePosition(
-      props.routeThreadKey,
-      { rowId: rememberedRowId, offsetWithinRow, scrollOffset: 0, atEnd: false },
-      false,
-    );
-    const card = message("Delayed message", {}, "delayed-message");
-    const withCard = [...entries.slice(0, 10), card, ...entries.slice(10)];
-    const timeline = (timelineEntries: Entry[], deferPositionRestore: boolean) => (
-      <div style={{ height: 480, width: 720 }}>
-        <MessagesTimeline
-          {...props}
-          timelineEntries={timelineEntries}
-          liveFollowEnabled={false}
-          deferPositionRestore={deferPositionRestore}
-        />
-      </div>
-    );
-    await using screen = await renderElement(timeline(entries, true));
-    const { viewport, previousIndex } = await vi.waitFor(() => {
-      const list = props.listRef.current;
-      const viewport = list?.getScrollableNode();
-      const previousIndex = list?.getState().indexByKey(rememberedRowId);
-      expect(viewport?.clientHeight).toBeGreaterThan(0);
-      expect(previousIndex).toBeDefined();
-      expect(getComputedStyle(viewport!).visibility).toBe("hidden");
-      expect(viewport!.scrollTop).toBe(0);
-      return { viewport: viewport!, previousIndex: previousIndex! };
-    });
-
-    await screen.rerender(timeline(withCard, true));
-    await vi.waitFor(() => {
-      expect(props.listRef.current?.getState().indexByKey(rememberedRowId)).toBe(previousIndex + 1);
-      expect(getComputedStyle(viewport).visibility).toBe("hidden");
-      expect(viewport.scrollTop).toBe(0);
-    });
-    await screen.rerender(timeline(withCard, false));
-    await vi.waitFor(() => {
-      const row = screen.container.querySelector(`[data-timeline-row-id="${rememberedRowId}"]`);
-      expect(row).not.toBeNull();
-      expect(getComputedStyle(viewport).visibility).toBe("visible");
-      expect(
-        Math.abs(
-          row!.getBoundingClientRect().top - viewport.getBoundingClientRect().top + offsetWithinRow,
-        ),
-      ).toBeLessThanOrEqual(2);
-      const cardRow = screen.container.querySelector(
-        '[data-timeline-row-id="entry-delayed-message"]',
-      );
-      expect(cardRow?.textContent).toContain("Delayed message");
-    });
-  });
-
   it("shows Scroll to end after a text selection drag scrolls the timeline up", async () => {
     setup();
     const routeThreadKey = `environment-local:thread-select-${Math.random().toString(36).slice(2)}`;
@@ -1679,19 +1619,6 @@ const SENDER_THREAD_ID = ThreadId.make("thread-sender");
 const AGENT_MESSAGE = "Review finished\n\nThe migration drops the index before backfilling it.";
 
 describe("MessagesTimeline agent messages", () => {
-  it("keeps coordinator instructions folded under T3 Code until expanded", async () => {
-    setup();
-    const guide = "You coordinate an accepted Team run.";
-    await using screen = await renderTimeline([
-      message(guide, { createdBy: "system", creationSource: "server" }),
-    ]);
-    const header = screen.button(/^T3 Code/);
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.text()).not.toContain(guide);
-    await click(header);
-    expect(screen.text()).toContain(guide);
-  });
-
   it("folds a message from another agent into a one-line preview", async () => {
     setup();
     const onOpenThread = vi.fn();

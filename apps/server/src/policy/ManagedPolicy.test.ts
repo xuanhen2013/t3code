@@ -11,7 +11,6 @@ import {
   ManagedProviderInstance,
   ManagedProviderLimits,
   ManagedUpdatesPolicy,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ServerSettings,
@@ -94,43 +93,6 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           cloudSpeechCredentials: { elevenlabs: "saved" },
         }),
         { _tag: "Locked", path: "cloudSpeechCredentials" },
-      );
-    }),
-  );
-
-  it.effect("enforces locked workbench preferences across project overrides", () =>
-    Effect.gen(function* () {
-      const preferences = {
-        models: { execute: null, challenge: null, explore: null },
-        diversity: "require" as const,
-      };
-      const policy = yield* loadFrom(
-        JSON.stringify({
-          schemaVersion: 1,
-          organization: "Example Corp",
-          settings: { workbenchPreferences: { value: preferences, locked: true } },
-        }),
-      );
-      const projectId = ProjectId.make("project-a");
-      const saved = {
-        ...DEFAULT_SERVER_SETTINGS,
-        projectSettingsOverrides: {
-          [projectId]: { workbenchPreferences: { diversity: "prefer" as const } },
-        },
-      };
-      const effective = policy.settings.applyLocks(saved);
-      assert.deepEqual(effective.workbenchPreferences, preferences);
-      assert.deepEqual(
-        effective.projectSettingsOverrides[projectId]?.workbenchPreferences,
-        preferences,
-      );
-      assert.deepEqual(
-        policy.settings.vetWrite(effective, saved, {
-          projectSettingsOverrides: {
-            [projectId]: { workbenchPreferences: { diversity: "prefer" } },
-          },
-        }),
-        { _tag: "Locked", path: "workbenchPreferences" },
       );
     }),
   );

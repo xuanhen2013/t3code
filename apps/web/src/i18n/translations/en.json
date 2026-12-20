@@ -6525,7 +6525,6 @@
       }
     ]
   ],
-  "a6939cc974d3c7de": "Send changes in the parent thread.",
   "e45dcf348dd8213e": "This connection cannot change threads.",
   "4cf9f622f256004d": "Workspace folder missing",
   "4a57287a5c4bd4c6": "Preparing machine",
@@ -7615,7 +7614,6 @@
   "1764defd1d3b1deb": "Device",
   "c3117cc485d775d5": "Watch an iOS Simulator or Android Emulator.",
   "e00d3a5841d2ccdc": "Ask a side question while this thread keeps working.",
-  "39b7f657d51237df": "Living Spec",
   "39727ba5f67a4a40": ["Thread on ", ["label"]],
   "f95dc5670367329e": "needs approval",
   "89d8a5ccb300286d": "needs input",
@@ -8266,11 +8264,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "change request",
-              "mr": "merge request",
-              "other": "pull request"
-            }
+            { "cr": "change request", "mr": "merge request", "other": "pull request" }
           ]
         ],
         "other": [
@@ -8279,11 +8273,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "change requests",
-              "mr": "merge requests",
-              "other": "pull requests"
-            }
+            { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }
           ]
         ]
       }
@@ -9002,7 +8992,6 @@
   "a1c2e064ead9e88d": "Couldn’t start a new thread",
   "c9f0735ef91f895b": "The project is still available. Try opening the draft again.",
   "b3036052b23a9f21": "Could not open the link",
-  "7488ae98138881fb": "Connect to an environment that supports Living Spec.",
   "967eb96bfc72256f": ["Reconnect ", ["label"], " to set up its providers."],
   "e005ab50ede7a5e6": "Connect an environment to set up its providers.",
   "a960069362011d15": [["title"], " requires a supporting environment. Choose one to continue."],
@@ -9389,7 +9378,6 @@
   "5ccdfad88d67abce": "Thread breadcrumb",
   "e250dd3ecc9f364a": ["Open parent thread: ", ["title"]],
   "8db02b98d4297404": ["Thread actions for ", ["title"]],
-  "3ef1cabe134f2e9d": "Open Living Spec",
   "6776c8c65bce6d94": [
     "New thread in ",
     {
@@ -10266,17 +10254,6 @@
   "1c6364f171ad0ff0": "Adds this side chat to the main thread's next message.",
   "45c215da3febd92d": "Delete side chat",
   "62f78eb2a68beddf": "Close side chat",
-  "9558cd54266f932f": "Published",
-  "162423ac89ecb0bf": "Partially published",
-  "1b97fc7a187ce4ff": "Patch kept",
-  "6acd7a058ee9ecd5": "Nothing published",
-  "0fcfe44cf5ebcae5": "Dependency graph",
-  "08ccce1a7f46af19": "Timeline",
-  "56420b91ce7b8077": "Combined changes",
-  "3a367089b05ffe0b": "Attempts",
-  "ebea59e0aef0a760": "History unavailable",
-  "aa5d4d0ae743ea97": "Requirements updated",
-  "4f2a710fb2bfebc8": "Milestones",
   "a5e57fdfde50aade": "Add to chat",
   "492a438bf9dbd45d": "This side chat was deleted.",
   "255a537ab23ddd2d": "This thread is no longer available.",
@@ -11350,10 +11327,6 @@
   "0eb20c05c6f7254f": "The attachment limit has been reached.",
   "ee0fa654072fd5eb": "The draft rejected this attachment (duplicate or attachment limit reached).",
   "9b9e4718603d7ee4": "Switch response model for this thread",
-  "aa3bd21b8568e68e": "Compare implementations from two or three models",
-  "5eafd78aa6027c39": "Build and audit changes in isolated worktrees",
-  "10d79f464adffb2f": "Compare independent model opinions",
-  "06f61cb75fef4aa6": "Gather evidence from code",
   "7622fc5f36567f48": "Ask a side question in a new side chat",
   "fc03ea4f0b8998b7": "Same as /side",
   "18617c48ad63b6fb": "Fork from the last response",
@@ -11366,10 +11339,6 @@
   "a43cf2a1a5360b1d": ["No pull request matches ", ["query"], "."],
   "44de1e00d6788061": "No pull requests found in this repository.",
   "3dfea5720723bed0": "Could not resume thread.",
-  "5248f200f5f7ae17": "This command needs a project and a server that supports Council, Probe and Living Spec.",
-  "15bdbcd20138cd9b": "Could not create thread.",
-  "7bd8dd4181fb6853": "Could not start Arena.",
-  "14ad2fa29435ba05": "Could not start build.",
   "6d933a30db34b594": "Annotation attached to draft",
   "e6df81b10404ce9e": "Sending is unavailable right now. Finish the current action, then send.",
   "02da35530eecabd3": "Still sending your previous message.",
@@ -11392,9 +11361,6 @@
   ],
   "ea46833a09cc8dd7": "Remove the attachments and context, then send it again.",
   "d55b31cfbd775004": "Could not start a side chat.",
-  "516cc09fa1c6bc05": "Use text only and choose models in Arena.",
-  "a98dc049a9a00340": "Use text only and choose models in the Council or Probe menu.",
-  "33c448061535f32d": "Could not start Council or Probe.",
   "1bd98f59414358a4": "Update this server before starting multiple models.",
   "98ff6ffef110f33d": "Choose models and a base branch",
   "7c4076aaba473d60": "Multiple models need a new thread in a Git project. Each gets its own worktree.",
@@ -13452,17 +13418,7 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "3e42814d5a07cf27": "Link",
   "2fa87a620c5db1e0": "Link pull request",
-  "d623762e04508b76": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " wants to merge into ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
+  "d623762e04508b76": [{ "i": 1, "v": "v" }, " wants to merge into ", { "i": 2, "v": "v" }],
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0132728080519974": [
     "Failed to copy ",
@@ -15142,14 +15098,7 @@
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
-  "a3d03da7c8b9912e": [
-    "linked",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "a3d03da7c8b9912e": ["linked", " ", { "i": 1, "v": "v" }],
   "3b86a20ad2f01d95": "Found in the stack",
   "edd5611a96a67013": "Dismissed",
   "3d6039f3e56f6448": "Waiting for host state",
@@ -15181,24 +15130,10 @@
   "5f029a6440de2840": "Linked items unavailable",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
   "d2645d42c8609ac7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " linked"],
-        "other": [["count"], " linked"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " linked"], "other": [["count"], " linked"] }]
   ],
   "5b244ccb8a5d771e": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " open"],
-        "other": [["count"], " open"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " open"], "other": [["count"], " open"] }]
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
@@ -15889,16 +15824,7 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "second",
-        "other": "seconds"
-      }
-    ]
-  ],
+  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
   "ec045fc4902f8611": "Provider health interval",
   "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
   "4105164e21ea3baf": "Host power monitor",
@@ -17317,7 +17243,6 @@
   "a58649c28e8f64d7": "Terminal: Close",
   "05feec65e7f5810d": "Terminal: Previous",
   "858b9ea6cbe49e7a": "Terminal: Next",
-  "7b1da33cc3186851": "Toggle Living Spec",
   "9d853fd8bf0cc584": "Right Panel: Toggle",
   "bed514eecd80caa8": "Right Panel: New",
   "c4d98b8e8539d89c": "Thread Panel: Toggle",
@@ -17759,16 +17684,6 @@
   "c25215fb0fe7b236": "Open-source notices are unavailable",
   "dfabc4c20ab78d41": "No licenses match that search.",
   "a6f0345697704afa": "Loading open-source notices…",
-  "754941db1678adf8": "Execute",
-  "c12815d664cfb20c": "Challenge and audit",
-  "b9f06d13e0301ae9": "Explore",
-  "17b7b8647d3576fa": "Orchestration",
-  "7c3a7e0dc29b96dd": "Ready publishers",
-  "17ea9af392cfec2d": "Cross-publisher diversity unavailable",
-  "718bcf60d1ff32ed": "Model diversity",
-  "2b3c98098b792353": "Require",
-  "e4ffdef865abfa9d": "Working conventions",
-  "30d16b34749f6bb2": "Council and Probe only use providers that enforce read-only access (Codex, Claude and Antigravity). Builds run in isolated worktrees. Models work independently within each round. Publishing requires your approval.",
   "b52370a0dcac31a2": "Replay panel animation preview",
   "1ecf552066a9867c": ["Send ", ["signal"]],
   "7048eb1a797cac72": [
@@ -20166,8 +20081,6 @@
   "a899361f5deb3476": "Any local files",
   "8c92f29a2b29adb5": "Uncommitted changes",
   "deb572d6e83f3818": "Edited tracked files",
-  "befafe8b2e7988ce": "Isolated worktree",
-  "2863651d37565a19": "Shared workspace",
   "d359c0e820b71a1f": "Traces endpoint",
   "e3c9ceb7fbf1f7e7": "Metrics endpoint",
   "92331a279d905231": "Logs endpoint",
@@ -20846,33 +20759,6 @@
   "745975a3581da25c": "Clean up transcripts",
   "5d9225bd1bc83965": "Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model.",
   "0e41d5b23fff4d46": "Instructions",
-  "dda0b75fc5854fda": "Delete",
-  "73e9d678760f0330": "Spec title",
-  "498919a0542a5d2b": "Goal",
-  "27f3bec7a574d82a": "Slice title",
-  "7bf80b0f25115d02": "Task",
-  "d7aa3137ac24abd8": ["Model ", ["number"]],
-  "5ff4ba17e18d5be2": "Include uncommitted changes",
-  "ce76abf0b37f505f": "Start Arena",
-  "aab6edad2e18cad9": "Choose two or three enabled models.",
-  "1417248c3e476a87": "This block has changed.",
-  "8dcb6743dc763353": "Latest",
-  "a994d4e4accede16": "Deleted",
-  "f09bf10bd6472f05": "Your draft",
-  "e871a2740cf53513": "Keep my draft",
-  "ee90358a4046ed1c": "Use latest",
-  "3219176ff4bc236c": "Goals and guardrails",
-  "a7505b93340ccf2a": "Pending slices",
-  "b901c18032ca33cd": ["Build ", ["count"], " slices in parallel"],
-  "df50912486c576e3": "Copy Markdown",
-  "19740db9ad2babf5": "Locked decisions",
-  "aabb61e30b389e72": "Auto diversity",
-  "eb51adc59cb688d6": ["Evidence found · ", ["count"]],
-  "ce2733ade855c968": "Probing",
-  "1a6a31cf9802944c": "Probe",
-  "c73454bcf6e5bceb": "Challenge model",
-  "3a430fd4804450b2": "Explore model",
-  "795f6b613f378165": "Remove",
   "ce53e96e7b145637": "Your own instructions for cleanup.",
   "0c21176a74dca79a": "Fix punctuation, numbers, lists, and spoken corrections.",
   "4ce02140c8e4c830": "Cleanup instructions",
@@ -21174,7 +21060,6 @@
   "d5a157cc8a5c372f": "confirmation desktop app exit direct hold double click press twice",
   "2446344cc0192553": "generated thread titles source control content default provider",
   "d503b7b5c884e329": "generated thread titles prompt custom style naming rename regenerate",
-  "27ef4a505c677ee3": "Living Spec Council Probe execute challenge explore models diversity working conventions",
   "4a586e2689f2d497": "about check for updates download install upgrade release",
   "44d8a71d6a8af6ff": "release channel stable latest nightly prerelease",
   "57e546f4a6e5972e": "t3 command",
@@ -21936,11 +21821,6 @@
     ["version"],
     " again from the update button."
   ],
-  "93222917228e794b": "Planning",
-  "c6d95913632d30f9": "Merging",
-  "8455fc924871e173": "Verifying",
-  "b23f85a777e5e54b": "Merge conflict",
-  "d332c49aa3b9a07b": "Parent checkout has changes",
   "9e415f0ae5ad30e1": "Provider update interrupted",
   "aed147971ae54e39": "Failed to copy",
   "6f1987ad33d55517": [["label"], " saturation and brightness"],
@@ -22256,27 +22136,6 @@
   "31d67745f32ff01e": "7 days",
   "034099202926ab1d": "30 days",
   "c641e18bae73f231": "90 days",
-  "c4fd748959497fea": "Arena",
-  "672ab188e2063784": ["Ready to choose · ", ["count"]],
-  "cd5ecc149906cb2e": "Ready to merge",
-  "c30704d04642d15e": "Spec changed",
-  "46dc6082fbbbedb2": "Audit",
-  "3c29996c03d6557d": "CLI gate",
-  "2b9e96c6e4ca7044": "Open comparison",
-  "2d032c58232d899b": "Remove third model",
-  "bde309a1d64d5236": "Add third model",
-  "800e3a6d3a61d9cb": "View and merge",
-  "559b9c2584333c37": "View",
-  "3aef1567288ad33f": "Execution model",
-  "49de2c3dd8ecbd11": "Audit model",
-  "f070eb79b70c934b": ["Build · ", ["count"]],
-  "8ef78fe345d13b43": "Start build",
-  "b72e8f72cbb9e9b3": "Start",
-  "90ccec40604a0e75": "Passed",
-  "c8a5f6014cd62bc7": "Incomplete response",
-  "cfe76d29ff0caf1f": "Read full critiques",
-  "74cd8c015c0b5570": "Could not verify that the models come from different publishers or families.",
-  "5fd3e9d8430ef53c": "Queued",
   "ce090394867122c2": "Leave without saving? Your changes to this file are lost.",
   "b2b0196ed100a298": "Unsaved changes",
   "e2c568e32501dd8e": "Saved and running",
@@ -22538,87 +22397,6 @@
   "44d2da5f43eb82da": "Back to the list of runs",
   "653d4c0672c71cf7": "Cancel run",
   "d7d74ac6a9f96f6a": "Stop",
-  "f574e91662aef3a8": "Reject",
-  "bbf1387ed348f9b7": "Choose and keep patch",
-  "bbd1f0ff713dfe01": "Unlock",
-  "0ce3d1284ef153f4": "Challenge again",
-  "5c9c638234e5cd99": "Challenge this spec block and identify risks, alternatives and missing evidence.",
-  "a84876d7c9f79f37": "Terminal permission required",
-  "30264178249a1319": "Rework",
-  "f0682b56ff6d701e": "Combine changes",
-  "a39913dc5792060e": "Document",
-  "d60b6b409d88cae5": "Merged",
-  "a30f97d7f85ecb99": "Selected",
-  "38cff4f1fa314e4a": "Restore",
-  "7f65874e38b649c9": "Model diversity is unverified.",
-  "f38767a378f4c5bb": "Choose another candidate",
-  "654ad75ffdf88d8d": "Choosing another version replaces the previous merge on a clean checkout.",
-  "5754b56d765b3518": "Auto-fix conflicts",
-  "a1a90e1308592692": "Check resolution",
-  "9f0b46a992a9ade8": "Gate interrupted. Approve a new run to retry.",
-  "61cb4cc74afdeddd": ["Exit code ", ["code"]],
-  "f2c5939c0990a4ec": [["count"], " unresolved P0/P1"],
-  "1f241560d510a233": "No blocking findings",
-  "a8f4b9c8c71d54ad": "Another conversation is using this checkout.",
-  "15391544b137cf2c": "Uncommitted input. Only the candidate patch was kept.",
-  "4cae1c1cd1452e48": "Checkout changed. Review the candidate patch.",
-  "a5b0c30ffe0d364f": "Patch kept. Review your local changes before merging.",
-  "199815e1625a6d33": "Cleanup pending",
-  "e066735fbca01262": "Keep current version",
-  "5f9d7284188860fa": "Cancel Arena",
-  "32fc0e9b7e345f51": "Approve gate",
-  "6db1d2deca6c5ac3": "Merge into current workspace",
-  "51afe55bc964fd5b": "Continue with unresolved findings",
-  "32bea3b8fb21c6f9": "Retry merge",
-  "c68f0831d5fd0c43": "Choose and merge",
-  "b0d7051ef4059051": "Committed facts and artifacts",
-  "e8eae71354dbf80e": "Declared reads",
-  "47420fb68b5fa523": "Shared keys",
-  "e3dbfcc5015372d3": "Fit view",
-  "e2409a74e480d0c1": "Blocked",
-  "3621b68bdaed7854": "Skipped",
-  "fd0a7c2b18ce228b": "Not started",
-  "c3708ae4b83c0e4d": "Retry loading output",
-  "db17b5b3aabd6f9f": "Node details",
-  "bf0d72f1d1aae1e4": "Close details",
-  "7a3ecdbd47bd6023": "Stale",
-  "be2737f38221fad0": "Council",
-  "5424f71200940e8f": "Pin to guardrails",
-  "db2a1a4e7599a628": "Council agreed",
-  "df7de2539560a991": "Missing responses",
-  "b39b660372ca9e61": "All participants agreed. Check for assumptions they may have missed.",
-  "fa257e7157c11d14": "Dissenting view",
-  "1112166bfc9fa84b": "Lock decision in Spec",
-  "e9ed61a0f940773e": "Custom decision…",
-  "02cbc2cf1c49a7a2": "Lock",
-  "e6da18425b73f900": "Another round",
-  "364453cf5c32c75b": "Dismiss without updating Spec",
-  "6d44c0448f88cd78": "Independently audit this Git diff for regressions, missing tests and safety issues. Cite affected files and lines, and recommend whether to accept the changes.",
-  "f12770c2a6b4c276": "Audit diff with Council",
-  "6ca5595fb8f04c9d": "Evidence pins",
-  "ec540e793ce3cccf": "Different claims cite the same line",
-  "a15041b8f737f1c4": "Accept",
-  "d62e303c6e290f10": "Attempt",
-  "126902b786a1150d": ["Rework ", ["round"], "/", ["max"]],
-  "7952efcffb955f3b": "Risks",
-  "5e7ade367149c2f6": "Requested changes",
-  "89121f8628ecf8f4": "Back to details",
-  "42944e7e5124528a": "View changes",
-  "4ee824f829e4aba5": "Open worker thread",
-  "add25a183d8f41d0": "Slice details",
-  "a6f9fed623384685": "Open child thread",
-  "59da3fe8a1eb637d": "Gate log",
-  "d7ce41f909b2de18": "File access required",
-  "4e192d7295e94967": "No changes yet",
-  "601e33c30365c79b": "Could not read audit findings.",
-  "e000ed2e7c4359b9": "Accepted risk",
-  "058ec5a951f6bc58": "Previous review",
-  "7b0aa21dde485b57": "Open",
-  "d9e1765307098ba6": "Started",
-  "931ceeb630e6fe9e": "Depends on",
-  "db48cb3ff2841525": "Code inheritance",
-  "db970834037387a9": "Left to right",
-  "5298e784620b2ad8": "Top to bottom",
   "3ef72248aecef948": ["took ", ["duration"]],
   "4de86ef104523c56": [["duration"], " so far"],
   "21e5f768537773a1": "What the run touched",
@@ -23642,23 +23420,8 @@
   "a0a40e4f3b7652dd": [["label"], " entries"],
   "6bfbb7478e35f0f6": "dictionary",
   "08af79b31299d04c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    {
-      "t": "span",
-      "i": 2,
-      "c": [
-        " ",
-        "via",
-        " ",
-        {
-          "i": 3,
-          "v": "v"
-        }
-      ]
-    }
+    { "i": 1, "v": "v" },
+    { "t": "span", "i": 2, "c": [" ", "via", " ", { "i": 3, "v": "v" }] }
   ],
   "1d39176684bf17b3": "Couldn't insert skill instructions. Choose a complete, readable local skill file.",
   "c626556267b04869": "Dictation wasn’t sent. Secure or remove the keys in the original draft, then send again.",
@@ -23682,21 +23445,11 @@
     " owner in Source control settings."
   ],
   "a21254b9f28477f8": [["label"], " account for ", ["repository"]],
-  "ee6b90e6f14ca6b5": [
-    "Default (",
-    {
-      "t": "RedactedLogin",
-      "i": 1
-    },
-    ")"
-  ],
+  "ee6b90e6f14ca6b5": ["Default (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Default",
   "9074ac3bf0bf490a": [
     "This login is no longer signed in, so ",
-    {
-      "i": 1,
-      "v": "v"
-    },
+    { "i": 1, "v": "v" },
     " uses the default account."
   ],
   "4e1b110c75783939": "Clear override",

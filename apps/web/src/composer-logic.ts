@@ -28,32 +28,7 @@ export {
   type ComposerTrigger,
   type ComposerTriggerKind,
 } from "@t3tools/shared/composerTrigger";
-export type ComposerSlashCommand =
-  | "model"
-  | "side"
-  | "btw"
-  | "clear"
-  | "fork"
-  | "council"
-  | "probe"
-  | "build"
-  | "arena"
-  | "spec";
-
-export function parseWorkbenchSlashCommand(
-  prompt: string,
-): { kind: "council" | "probe" | "build" | "arena" | "spec"; intent: string } | null {
-  const match = /^\/(council|probe|build|arena|spec)(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
-  const kind = match?.[1]?.toLowerCase();
-  return match &&
-    (kind === "council" ||
-      kind === "probe" ||
-      kind === "build" ||
-      kind === "arena" ||
-      kind === "spec")
-    ? { kind, intent: (match[2] ?? "").trim() }
-    : null;
-}
+export type ComposerSlashCommand = "model" | "side" | "btw" | "clear" | "fork";
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 
 export function isPathSuggestionCurrent(

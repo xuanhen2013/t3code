@@ -311,7 +311,7 @@ export function makeManagedSettings(
     if (head === undefined || segments.some((segment) => segment.length === 0)) {
       return { _tag: "Invalid", reason: `"${path}" is not a settings path` };
     }
-    if (!Object.hasOwn(ServerSettings.fields, head) || UNMANAGEABLE_KEYS.has(head)) {
+    if (!(head in ServerSettings.fields) || UNMANAGEABLE_KEYS.has(head)) {
       return { _tag: "Invalid", reason: `"${path}" is not a setting this version can manage` };
     }
     if (ENVIRONMENT_OVERRIDDEN_KEYS.has(head)) {

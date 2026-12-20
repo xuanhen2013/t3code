@@ -300,10 +300,7 @@ export default function SideThreadPane(props: {
             environmentId: parentRef.environmentId,
             input: stopTarget.input,
           })
-        : await interruptTurn({
-            environmentId: parentRef.environmentId,
-            input: stopTarget.input,
-          });
+        : await interruptTurn({ environmentId: parentRef.environmentId, input: stopTarget.input });
     setStopping(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add({
@@ -349,17 +346,6 @@ export default function SideThreadPane(props: {
       data-testid="side-thread-pane"
       className="flex h-full min-h-0 flex-col"
     >
-      {thread?.lineage.workbenchWorker && (
-        <div className="border-b px-2 py-1">
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            onClick={() => useRightPanelStore.getState().open(parentRef, "spec")}
-          >
-            ← {gt`Living Spec`}
-          </Button>
-        </div>
-      )}
       {isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
           <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>

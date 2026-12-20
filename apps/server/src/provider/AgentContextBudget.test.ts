@@ -94,8 +94,6 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkflowForge from "../workflows/WorkflowForge.ts";
-import * as WorkbenchService from "../workbench/WorkbenchService.ts";
-import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
 import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -308,10 +306,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(WorkbenchService.layer),
-  Layer.provide(WorkbenchStore.layer),
   Layer.provide(PullRequestSyncReactor.layer),
-  Layer.provide(RuntimeLayer.layerEventSink),
   Layer.provide(layerPeersAndHandoff),
 );
 
@@ -348,9 +343,6 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     () =>
       Effect.gen(function* () {
         const mcp = yield* McpServer.McpServer;
-        expect(
-          mcp.tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("t3_team_")),
-        ).toEqual([]);
         const alwaysLoad = mcp.tools
           .filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined)
           .map(({ tool }) => [tool.name, tool._meta]);

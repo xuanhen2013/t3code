@@ -32,7 +32,6 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
-  "spec",
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
@@ -114,7 +113,6 @@ export type RightPanelSurface =
    * the thread's own lineage, so the surface only names it.
    */
   | ThreadSurface
-  | { id: "spec"; kind: "spec"; unread?: true }
   /** A linked environment's thread, read through `viaEnvironmentId`; it has no thread here. */
   | LinkedThreadSurface
   /** A run opened on the Workflows page, titled as the run is for its tab. */
@@ -145,7 +143,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 18;
+const RIGHT_PANEL_STORAGE_VERSION = 17;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -173,8 +171,6 @@ export interface ThreadRightPanelState {
   surfaces: RightPanelSurface[];
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
-  presentedSpecId?: string;
-  selectedSpecSession?: string;
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
@@ -220,8 +216,6 @@ interface RightPanelStoreState {
       "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
     >,
   ) => void;
-  presentSpec: (ref: ScopedThreadRef, specId: string, wide: boolean) => void;
-  openSpecSession: (ref: ScopedThreadRef, id: string) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -359,8 +353,6 @@ const singletonSurface = (
   >,
 ): RightPanelSurface => {
   switch (kind) {
-    case "spec":
-      return { id: "spec", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -530,9 +522,7 @@ const upsertSurface = (
   isOpen: true,
   surfaces: current.surfaces.some((entry) => entry.id === surface.id)
     ? current.surfaces
-    : surface.kind === "spec"
-      ? [surface, ...current.surfaces]
-      : [...current.surfaces, surface],
+    : [...current.surfaces, surface],
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
@@ -548,7 +538,6 @@ const updateThreadStateMap = (
     next.activeSurfaceId === null &&
     next.surfaces.length === 0 &&
     !next.dismissedDeviceSurfaceIds?.length &&
-    next.presentedSpecId === undefined &&
     next.proactiveDiffTurnId === undefined &&
     next.proactiveSubagentsKey === undefined &&
     next.proactivePullRequestsKey === undefined
@@ -765,15 +754,7 @@ const withoutTerminal = (
 
 const activated = (current: ThreadRightPanelState, surfaceId: string): ThreadRightPanelState =>
   current.surfaces.some((surface) => surface.id === surfaceId)
-    ? {
-        ...current,
-        isOpen: true,
-        activeSurfaceId: surfaceId,
-        surfaces:
-          surfaceId === "spec"
-            ? current.surfaces.map((tab) => (tab.kind === "spec" ? singletonSurface("spec") : tab))
-            : current.surfaces,
-      }
+    ? { ...current, isOpen: true, activeSurfaceId: surfaceId }
     : current;
 
 const closeAction = (
@@ -816,7 +797,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
-                    if (surface.kind === "spec") return [singletonSurface("spec")];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -978,9 +958,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   isOpen,
                   surfaces,
                   activeSurfaceId,
-                  ...(typeof validThreadState?.presentedSpecId === "string"
-                    ? { presentedSpecId: validThreadState.presentedSpecId }
-                    : {}),
                   ...(typeof validThreadState?.proactiveDiffTurnId === "string"
                     ? { proactiveDiffTurnId: RunId.make(validThreadState.proactiveDiffTurnId) }
                     : {}),
@@ -1076,16 +1053,17 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         let opened = false;
         set((state) => {
           const threadKey = scopedThreadKey(ref);
-          const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
-          const canActivate =
-            activePanel !== "spec" &&
-            (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision;
           if (request.kind === "diff") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (current.proactiveDiffTurnId === request.turnId) return state;
+            const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
             const pullRequestActive =
               activePanel === "pull-request" || activePanel === "pull-requests";
-            opened = canActivate && activePanel !== "diff" && !pullRequestActive;
+            opened =
+              (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
+                expectedUserActionRevision &&
+              activePanel !== "diff" &&
+              !pullRequestActive;
             // Record the offer even when refused, so a revisit does not retry this turn.
             return automaticUpdate(state, threadKey, (thread) => ({
               ...(opened ? upsertSurface(thread, singletonSurface("diff")) : thread),
@@ -1107,7 +1085,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               !activateExisting &&
               current.isOpen &&
               current.surfaces.some((entry) => entry.id === "subagents");
-            opened = canActivate && !alreadyInSurfaces;
+            opened =
+              (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
+                expectedUserActionRevision && !alreadyInSurfaces;
             // Activating would unmount a side thread's composer mid-keystroke, so the tab joins behind it.
             const activate =
               request.activeThreadYields === true ||
@@ -1126,7 +1106,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           if (!activateExisting && current.proactivePullRequestsKey === offerKey) return state;
           // Keep an existing PR tab where the user left it when revisiting a thread.
           opened =
-            canActivate &&
+            (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision &&
             (activateExisting || !current.surfaces.some((entry) => entry.id === request.id));
           const surface: RightPanelSurface =
             request.kind === "pull-requests" ? { id: request.id, kind: request.kind } : request;
@@ -1141,8 +1121,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       open: (ref, kind) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
-            if (kind === "spec" && current.surfaces.some((s) => s.kind === "spec"))
-              return activated(current, "spec");
             if (kind === "preview") {
               const existing = current.surfaces.find((surface) => surface.kind === "preview");
               return upsertSurface(current, existing ?? browserSurface(null));
@@ -1170,26 +1148,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               existing ?? surface,
             );
-          }),
-        ),
-      openSpecSession: (ref, id) =>
-        set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => ({
-            ...activated(upsertSurface(current, singletonSurface("spec")), "spec"),
-            selectedSpecSession: id,
-          })),
-        ),
-      presentSpec: (ref, specId, wide) =>
-        set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => {
-            if (current.presentedSpecId === specId) return current;
-            const next = { ...current, presentedSpecId: specId };
-            if (!wide || current.surfaces.some((tab) => tab.kind === "spec")) return next;
-            if (!current.isOpen) return upsertSurface(next, singletonSurface("spec"));
-            return {
-              ...next,
-              surfaces: [{ kind: "spec", id: "spec", unread: true }, ...current.surfaces],
-            };
           }),
         ),
       openThread: (ref, threadId) =>

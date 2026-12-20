@@ -145,16 +145,6 @@ function resolveProjectOverrides(
     // Sparse per-name overrides: the project adds to and switches the
     // environment's entries instead of replacing the whole value, so a server
     // or skill added to the environment later still reaches the project.
-    if (key === "workbenchPreferences") {
-      const preferences = overrides.workbenchPreferences;
-      effective[key] = {
-        ...settings.workbenchPreferences,
-        ...preferences,
-        models: { ...settings.workbenchPreferences.models, ...preferences?.models },
-      };
-      sources[key] = "project";
-      continue;
-    }
     if (key === "mcpServers") {
       effective[key] = mergeProjectMcpServers(settings.mcpServers, overrides.mcpServers);
       sources[key] = "project";
@@ -296,12 +286,6 @@ export function clearProjectSettingsOverrides(
   if (current === undefined) return null;
   const next = { ...current };
   for (const key of keys) delete next[key];
-  if (
-    keys.includes("workbenchPreferences") &&
-    current.workbenchPreferences &&
-    Object.keys(next).length > 0
-  )
-    next.workbenchPreferences = {};
   return Object.keys(next).length === 0 ? null : next;
 }
 

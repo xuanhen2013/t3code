@@ -3,8 +3,6 @@ import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
   type AssetResource,
-  type EnvironmentId,
-  type WaveSummary,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
@@ -108,16 +106,7 @@ export type TimelineAttempt = Pick<
   "id" | "runId" | "attemptOrdinal" | "rootNodeId" | "status" | "completedAt"
 >;
 
-type WaveEntry = {
-  readonly kind: "wave";
-  readonly id: string;
-  readonly environmentId: EnvironmentId;
-  readonly createdAt: string;
-  readonly wave: WaveSummary;
-};
-
 export type TimelineEntry = (
-  | WaveEntry
   | {
       readonly id: string;
       readonly kind: "message";
@@ -178,35 +167,6 @@ export type TimelineEntry = (
   readonly attempt?: TimelineAttempt;
   readonly historyOrdinal?: number;
 };
-
-export function interleaveWaves(
-  entries: readonly TimelineEntry[],
-  environmentId: EnvironmentId,
-  waves: readonly WaveSummary[],
-): readonly TimelineEntry[] {
-  if (!waves.length) return entries;
-  const insertions = new Map<number, WaveEntry[]>();
-  for (const wave of waves.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-    if (wave.kind !== "council" && wave.kind !== "probe") continue;
-    const index = entries.findLastIndex((entry) => entry.createdAt <= wave.createdAt) + 1;
-    const bucket = insertions.get(index) ?? [];
-    bucket.push({
-      kind: "wave",
-      id: "wave:" + wave.id,
-      wave,
-      createdAt: wave.createdAt,
-      environmentId,
-    });
-    insertions.set(index, bucket);
-  }
-  const result: TimelineEntry[] = [...(insertions.get(0) ?? [])];
-  for (const [index, entry] of entries.entries()) {
-    result.push(entry);
-    const after = insertions.get(index + 1);
-    if (after) result.push(...after);
-  }
-  return result;
-}
 
 export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
   return (

@@ -19,11 +19,8 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -36,7 +33,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { withWorkspaceWriteReservation } from "../workspace/workspaceLease.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -507,105 +503,6 @@ it.effect.each([
         assert.equal(providerRollbackCalls, 1);
         assert.equal(yield* fs.exists(otherFile), !restoreFiles);
       }
-    }).pipe(Effect.provide(layerTest));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live("serializes publication and a real checkpoint rollback in both directions", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.realPath(
-      yield* fs.makeTempDirectoryScoped({ prefix: "t3-rollback-reservation-" }),
-    );
-    const repo = path.join(parent, "repo");
-    const worktreesDir = path.join(parent, "worktrees");
-    const worktree = path.join(worktreesDir, "feature");
-    const instanceId = ProviderInstanceId.make("rollback-reservation");
-    const threadId = ThreadId.make("rollback-reservation-thread");
-    const projectId = ProjectId.make("rollback-reservation-project");
-    const providerThreadId = ProviderThreadId.make("rollback-reservation-provider");
-    const providerSessionId = ProviderSessionId.make("rollback-reservation-session");
-    const scopeId = CheckpointScopeId.make("rollback-reservation-scope");
-    const checkpointId = CheckpointId.make("rollback-reservation-checkpoint");
-    const publicationHeld = yield* Deferred.make<void>();
-    const releasePublication = yield* Deferred.make<void>();
-    const rollbackBlocked = yield* Deferred.make<void>();
-    const rollbackEntered = yield* Deferred.make<void>();
-    const releaseRollback = yield* Deferred.make<void>();
-    const publicationBlocked = yield* Deferred.make<void>();
-    const layerTest = makeRealGitRollbackLayer({
-      worktreesDir,
-      instanceId,
-      onRollbackThread: () =>
-        Deferred.succeed(rollbackEntered, undefined).pipe(
-          Effect.andThen(Deferred.await(releaseRollback)),
-        ),
-    });
-    const observeWait = (signal: Deferred.Deferred<void>): Quiescence.QuiescenceTracker => ({
-      busy: (effect) => effect,
-      waiting: (effect) => Deferred.succeed(signal, undefined).pipe(Effect.andThen(effect)),
-      enqueue: () => () => {},
-    });
-    yield* Effect.gen(function* () {
-      const git = yield* initGitRepo(repo, { "README.md": "baseline\n" });
-      yield* fs.makeDirectory(worktreesDir);
-      yield* git("worktree", "add", "-b", "feature", worktree);
-      yield* seedRealGitRollbackThread({
-        prefix: "reservation",
-        threadId,
-        projectId,
-        workspaceRoot: repo,
-        instanceId,
-        providerThreadId,
-        providerSessionId,
-        scopeId,
-        checkpointId,
-        worktreePath: worktree,
-        branch: "feature",
-      });
-      yield* fs.writeFileString(path.join(worktree, "README.md"), "modified\n");
-      const rollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
-      const publication = yield* withWorkspaceWriteReservation(
-        fs,
-        path,
-        worktree,
-        Deferred.succeed(publicationHeld, undefined).pipe(
-          Effect.andThen(Deferred.await(releasePublication)),
-        ),
-      ).pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.await(publicationHeld);
-      const restoring = yield* rollback
-        .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles: true })
-        .pipe(
-          Effect.provideService(Quiescence.Quiescence, observeWait(rollbackBlocked)),
-          Effect.forkChild({ startImmediately: true }),
-        );
-      yield* Deferred.await(rollbackBlocked);
-      assert.isFalse(yield* Deferred.isDone(rollbackEntered));
-      yield* Deferred.succeed(releasePublication, undefined);
-      yield* Fiber.join(publication);
-      yield* Deferred.await(rollbackEntered);
-
-      let published = false;
-      const nextPublication = yield* withWorkspaceWriteReservation(
-        fs,
-        path,
-        worktree,
-        Effect.sync(() => {
-          published = true;
-        }),
-      ).pipe(
-        Effect.provideService(Quiescence.Quiescence, observeWait(publicationBlocked)),
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* Deferred.await(publicationBlocked);
-      assert.isFalse(published);
-      yield* Deferred.succeed(releaseRollback, undefined);
-      yield* Fiber.join(restoring);
-      yield* Fiber.join(nextPublication);
-      assert.isTrue(published);
-      assert.equal(yield* fs.readFileString(path.join(worktree, "README.md")), "baseline\n");
     }).pipe(Effect.provide(layerTest));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

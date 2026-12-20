@@ -35,14 +35,6 @@ const workspaceLease = makeKeyedLease();
 const checkoutLease = makeKeyedLease();
 const terminalLease = makeKeyedLease();
 const turnStartLease = makeKeyedLease();
-const registrationLease = makeKeyedLease();
-
-// Git registers linked worktrees in the common repository. Serialize only the
-// short registration/removal step, never the workers running inside them.
-export const withWorktreeRegistration = <A, E, R>(
-  repo: string,
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> => registrationLease(repo, EXCLUSIVE, effect);
 
 /** Exclusive over the folder: for work that removes, recreates or rewrites it. */
 export const withWorkspaceLease = <A, E, R>(
@@ -95,13 +87,13 @@ export const withTerminalLease = <A, E, R>(
 ): Effect.Effect<A, E, R> =>
   terminalLease(cwd, EXCLUSIVE, withSharedWorkspaceLease(cwd, turnStartLease(cwd, 1, effect)));
 
-// Publication and checkpoint restoration exclude provider startup on the
-// same checkout, its symlink aliases, parents and children.
+// A restore rewrites files under its directory, so it must exclude provider
+// startup in any overlapping workspace: symlink aliases, parents, and children.
 // Kept apart from withWorkspaceLease because that lease is non-reentrant and
 // restores call Git work that leases the project root.
 interface Reservation {
   readonly cwd: string;
-  readonly kind: "write" | "turn-start";
+  readonly kind: "restore" | "turn-start";
 }
 
 const reservations = new Set<Reservation>();
@@ -118,7 +110,7 @@ const contains = (path: Path.Path, parent: string, child: string) => {
 };
 
 const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
-  (a.kind === "write" || b.kind === "write") &&
+  (a.kind === "restore" || b.kind === "restore") &&
   (contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd));
 
 const reserve = (
@@ -185,9 +177,8 @@ const withReservation =
       }),
     );
 
-/** Excludes writes and turn startup on any overlapping workspace. */
-export const withWorkspaceWriteReservation = withReservation("write");
-export const withCheckpointRestoreReservation = withReservation("write");
+/** Exclusive over every overlapping workspace while checkpoint files are restored. */
+export const withCheckpointRestoreReservation = withReservation("restore");
 
-/** Waits out overlapping writes. Turn startups never wait on each other. */
+/** Waits out overlapping restores; turn startups never wait on each other. */
 export const withTurnStartReservation = withReservation("turn-start");

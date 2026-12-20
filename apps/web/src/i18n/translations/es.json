@@ -6654,7 +6654,6 @@
       }
     ]
   ],
-  "a6939cc974d3c7de": "Envía los cambios en el hilo principal.",
   "e45dcf348dd8213e": "Esta conexión no puede cambiar hilos.",
   "4cf9f622f256004d": "Falta la carpeta de trabajo",
   "4a57287a5c4bd4c6": "Preparando la máquina",
@@ -7754,7 +7753,6 @@
   "1764defd1d3b1deb": "Dispositivo",
   "c3117cc485d775d5": "Mira un simulador de iOS o un emulador de Android.",
   "e00d3a5841d2ccdc": "Haz una pregunta aparte mientras este hilo sigue trabajando.",
-  "39b7f657d51237df": "Especificación viva",
   "39727ba5f67a4a40": ["Hilo en ", ["label"]],
   "f95dc5670367329e": "necesita aprobación",
   "89d8a5ccb300286d": "necesita respuesta",
@@ -8405,11 +8403,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "solicitud de cambios",
-              "mr": "merge request",
-              "other": "pull request"
-            }
+            { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }
           ]
         ],
         "other": [
@@ -8418,11 +8412,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "solicitudes de cambios",
-              "mr": "merge requests",
-              "other": "pull requests"
-            }
+            { "cr": "solicitudes de cambios", "mr": "merge requests", "other": "pull requests" }
           ]
         ]
       }
@@ -9145,7 +9135,6 @@
   "a1c2e064ead9e88d": "No se pudo iniciar un hilo nuevo",
   "c9f0735ef91f895b": "El proyecto sigue disponible. Vuelve a intentar abrir el borrador.",
   "b3036052b23a9f21": "No se pudo abrir el enlace",
-  "7488ae98138881fb": "Conéctate a un entorno que admita especificaciones vivas.",
   "967eb96bfc72256f": ["Vuelve a conectar ", ["label"], " para configurar sus proveedores."],
   "e005ab50ede7a5e6": "Conecta un entorno para configurar sus proveedores.",
   "a960069362011d15": [["title"], " requiere un entorno compatible. Elige uno para continuar."],
@@ -9532,7 +9521,6 @@
   "5ccdfad88d67abce": "Ruta de navegación del hilo",
   "e250dd3ecc9f364a": ["Abrir el hilo principal: ", ["title"]],
   "8db02b98d4297404": ["Acciones del hilo ", ["title"]],
-  "3ef1cabe134f2e9d": "Abrir especificación viva",
   "6776c8c65bce6d94": [
     "Nuevo hilo en ",
     {
@@ -10423,17 +10411,6 @@
   "1c6364f171ad0ff0": "Añade este chat lateral al próximo mensaje del hilo principal.",
   "45c215da3febd92d": "Eliminar chat lateral",
   "62f78eb2a68beddf": "Cerrar chat lateral",
-  "9558cd54266f932f": "Publicado",
-  "162423ac89ecb0bf": "Publicado parcialmente",
-  "1b97fc7a187ce4ff": "Parche guardado",
-  "6acd7a058ee9ecd5": "No se publicó nada",
-  "0fcfe44cf5ebcae5": "Grafo de dependencias",
-  "08ccce1a7f46af19": "Cronología",
-  "56420b91ce7b8077": "Cambios combinados",
-  "3a367089b05ffe0b": "Intentos",
-  "ebea59e0aef0a760": "Historial no disponible",
-  "aa5d4d0ae743ea97": "Requisitos actualizados",
-  "4f2a710fb2bfebc8": "Hitos",
   "a5e57fdfde50aade": "Añadir al chat",
   "492a438bf9dbd45d": "Este chat lateral se eliminó.",
   "255a537ab23ddd2d": "Este hilo ya no está disponible.",
@@ -11521,10 +11498,6 @@
   "0eb20c05c6f7254f": "Se alcanzó el límite de adjuntos.",
   "ee0fa654072fd5eb": "El borrador rechazó este adjunto (duplicado o límite de adjuntos alcanzado).",
   "9b9e4718603d7ee4": "Cambiar el modelo de respuesta de este hilo",
-  "aa3bd21b8568e68e": "Comparar implementaciones de dos o tres modelos",
-  "5eafd78aa6027c39": "Compilar y auditar cambios en árboles de trabajo aislados",
-  "10d79f464adffb2f": "Comparar opiniones independientes de modelos",
-  "06f61cb75fef4aa6": "Recopilar pruebas del código",
   "7622fc5f36567f48": "Hacer una pregunta aparte en un chat lateral nuevo",
   "fc03ea4f0b8998b7": "Igual que /side",
   "18617c48ad63b6fb": "Bifurcar desde la última respuesta",
@@ -11537,10 +11510,6 @@
   "a43cf2a1a5360b1d": ["Ninguna pull request coincide con ", ["query"], "."],
   "44de1e00d6788061": "No se encontraron pull requests en este repositorio.",
   "3dfea5720723bed0": "No se pudo reanudar el hilo.",
-  "5248f200f5f7ae17": "Elige un proyecto y conéctate a un servidor compatible con Consejo, Explorar y Especificación viva.",
-  "15bdbcd20138cd9b": "No se pudo crear el hilo.",
-  "7bd8dd4181fb6853": "No se pudo iniciar la competición.",
-  "14ad2fa29435ba05": "No se pudo iniciar la compilación.",
   "6d933a30db34b594": "Anotación adjuntada al borrador",
   "e6df81b10404ce9e": "El envío no está disponible ahora mismo. Termina la acción actual y luego envía.",
   "02da35530eecabd3": "Aún se está enviando tu mensaje anterior.",
@@ -11563,9 +11532,6 @@
   ],
   "ea46833a09cc8dd7": "Quita los adjuntos y el contexto, y vuelve a enviarlo.",
   "d55b31cfbd775004": "No se pudo iniciar un chat lateral.",
-  "516cc09fa1c6bc05": "Usa solo texto y elige los modelos en la competición.",
-  "a98dc049a9a00340": "Usa solo texto y elige los modelos en el menú de Consejo o Explorar.",
-  "33c448061535f32d": "No se pudo iniciar el Consejo o la exploración.",
   "1bd98f59414358a4": "Actualiza este servidor antes de iniciar varios modelos.",
   "98ff6ffef110f33d": "Elige los modelos y una rama base",
   "7c4076aaba473d60": "Varios modelos necesitan un hilo nuevo en un proyecto Git. Cada uno tiene su propio worktree.",
@@ -13663,17 +13629,7 @@
   "ec4bf0bce12d6b9c": "Vinculando...",
   "3e42814d5a07cf27": "Vincular",
   "2fa87a620c5db1e0": "Vincular pull request",
-  "d623762e04508b76": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " quiere fusionar en ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
+  "d623762e04508b76": [{ "i": 1, "v": "v" }, " quiere fusionar en ", { "i": 2, "v": "v" }],
   "0c29d9cc83d6b7a4": "No se pudo guardar el acceso de los mantenedores",
   "0132728080519974": [
     "No se pudo copiar el enlace de la ",
@@ -15330,14 +15286,7 @@
   "90084d8fffa782d8": "Vinculada por ti",
   "d7ed527e069220cf": "Creada desde este hilo",
   "8f6d43742110dd63": "Vinculada por el agente",
-  "a3d03da7c8b9912e": [
-    "vinculada",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "a3d03da7c8b9912e": ["vinculada", " ", { "i": 1, "v": "v" }],
   "3b86a20ad2f01d95": "Encontrada en la pila",
   "edd5611a96a67013": "Descartada",
   "3d6039f3e56f6448": "Esperando el estado del host",
@@ -15370,24 +15319,10 @@
   "5f029a6440de2840": "Elementos vinculados no disponibles",
   "f4c3f09d10b451b3": "El entorno del hilo no está disponible.",
   "d2645d42c8609ac7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " vinculada"],
-        "other": [["count"], " vinculadas"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " vinculada"], "other": [["count"], " vinculadas"] }]
   ],
   "5b244ccb8a5d771e": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " abierta"],
-        "other": [["count"], " abiertas"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " abierta"], "other": [["count"], " abiertas"] }]
   ],
   "106c1bf3308a8c33": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos",
   "15a560968264b0ed": "Abrir",
@@ -16080,16 +16015,7 @@
   "e05df18a60c4310e": "Política compartida",
   "1a242d5421628927": "Controla si el trabajo en segundo plano puede ejecutarse cuando vence un intervalo suscrito.",
   "77fdf9a4e5c0285d": "Actualiza en segundo plano el estado de las ramas remotas.",
-  "f611fca39aa67e8f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "segundo",
-        "other": "segundos"
-      }
-    ]
-  ],
+  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
   "ec045fc4902f8611": "Intervalo de estado de los proveedores",
   "bae66b38e31db722": "Actualiza la disponibilidad, las versiones y el estado de autenticación de los proveedores. Las actualizaciones del catálogo de modelos siguen a las comprobaciones de actualización de proveedores.",
   "4105164e21ea3baf": "Monitor de energía del host",
@@ -17516,7 +17442,6 @@
   "a58649c28e8f64d7": "Terminal: cerrar",
   "05feec65e7f5810d": "Terminal: anterior",
   "858b9ea6cbe49e7a": "Terminal: siguiente",
-  "7b1da33cc3186851": "Mostrar u ocultar especificación viva",
   "9d853fd8bf0cc584": "Panel derecho: alternar",
   "bed514eecd80caa8": "Panel derecho: nuevo",
   "c4d98b8e8539d89c": "Panel del hilo: alternar",
@@ -17974,16 +17899,6 @@
   "c25215fb0fe7b236": "Los avisos de código abierto no están disponibles",
   "dfabc4c20ab78d41": "Ninguna licencia coincide con esa búsqueda.",
   "a6f0345697704afa": "Cargando avisos de código abierto…",
-  "754941db1678adf8": "Ejecución",
-  "c12815d664cfb20c": "Revisión crítica y auditoría",
-  "b9f06d13e0301ae9": "Exploración",
-  "17b7b8647d3576fa": "Orquestación",
-  "7c3a7e0dc29b96dd": "Proveedores disponibles",
-  "17ea9af392cfec2d": "No hay modelos de distintos proveedores",
-  "718bcf60d1ff32ed": "Diversidad de modelos",
-  "2b3c98098b792353": "Exigir",
-  "e4ffdef865abfa9d": "Convenciones de trabajo",
-  "30d16b34749f6bb2": "Consejo y Explorar solo usan proveedores que imponen el acceso de solo lectura (Codex, Claude y Antigravity). Las compilaciones se ejecutan en árboles de trabajo aislados. Los modelos trabajan de forma independiente en cada ronda. Se necesita tu aprobación para publicar.",
   "b52370a0dcac31a2": "Repetir la vista previa de la animación del panel",
   "1ecf552066a9867c": ["Enviar ", ["signal"]],
   "7048eb1a797cac72": [
@@ -20393,8 +20308,6 @@
   "a899361f5deb3476": "Cualquier archivo local",
   "8c92f29a2b29adb5": "Cambios sin commit",
   "deb572d6e83f3818": "Archivos con seguimiento editados",
-  "befafe8b2e7988ce": "Árbol de trabajo aislado",
-  "2863651d37565a19": "Espacio de trabajo compartido",
   "d359c0e820b71a1f": "Endpoint de trazas",
   "e3c9ceb7fbf1f7e7": "Endpoint de métricas",
   "92331a279d905231": "Endpoint de registros",
@@ -21089,33 +21002,6 @@
   "745975a3581da25c": "Limpiar transcripciones",
   "5d9225bd1bc83965": "Desactivado por defecto. Envía la transcripción y el texto cercano del borrador, nunca el audio, al modelo de limpieza.",
   "0e41d5b23fff4d46": "Instrucciones",
-  "dda0b75fc5854fda": "Eliminar",
-  "73e9d678760f0330": "Título de la especificación",
-  "498919a0542a5d2b": "Objetivo",
-  "27f3bec7a574d82a": "Título de la parte",
-  "7bf80b0f25115d02": "Tarea",
-  "d7aa3137ac24abd8": ["Modelo ", ["number"]],
-  "5ff4ba17e18d5be2": "Incluir cambios sin confirmar",
-  "ce76abf0b37f505f": "Iniciar competición",
-  "aab6edad2e18cad9": "Elige dos o tres modelos habilitados.",
-  "1417248c3e476a87": "Este bloque ha cambiado.",
-  "8dcb6743dc763353": "Versión más reciente",
-  "a994d4e4accede16": "Eliminado",
-  "f09bf10bd6472f05": "Tu borrador",
-  "e871a2740cf53513": "Conservar mi borrador",
-  "ee90358a4046ed1c": "Usar la última versión",
-  "3219176ff4bc236c": "Objetivos y límites",
-  "a7505b93340ccf2a": "Partes pendientes",
-  "b901c18032ca33cd": ["Compilar ", ["count"], " partes en paralelo"],
-  "df50912486c576e3": "Copiar Markdown",
-  "19740db9ad2babf5": "Decisiones fijadas",
-  "aabb61e30b389e72": "Diversidad automática",
-  "eb51adc59cb688d6": ["Pruebas encontradas · ", ["count"]],
-  "ce2733ade855c968": "Explorando",
-  "1a6a31cf9802944c": "Explorar",
-  "c73454bcf6e5bceb": "Modelo de revisión crítica",
-  "3a430fd4804450b2": "Modelo de exploración",
-  "795f6b613f378165": "Quitar",
   "ce53e96e7b145637": "Tus propias instrucciones para la limpieza.",
   "0c21176a74dca79a": "Corrige la puntuación, los números, las listas y las correcciones habladas.",
   "4ce02140c8e4c830": "Instrucciones de limpieza",
@@ -21423,7 +21309,6 @@
   "d5a157cc8a5c372f": "confirmación app de escritorio salir directo mantener doble clic pulsar dos veces",
   "2446344cc0192553": "títulos de hilos generados control de versiones contenido proveedor predeterminado",
   "d503b7b5c884e329": "títulos de hilos generados prompt estilo personalizado nombres renombrar regenerar",
-  "27ef4a505c677ee3": "Especificación viva consejo exploración ejecución revisión crítica modelos diversidad convenciones de trabajo",
   "4a586e2689f2d497": "acerca de buscar actualizaciones descargar instalar actualizar versión",
   "44d8a71d6a8af6ff": "canal de versiones estable latest nightly preliminar",
   "57e546f4a6e5972e": "Comando t3",
@@ -22206,11 +22091,6 @@
     ["version"],
     " desde el botón de actualizar."
   ],
-  "93222917228e794b": "Planificando",
-  "c6d95913632d30f9": "Fusionando",
-  "8455fc924871e173": "Verificando",
-  "b23f85a777e5e54b": "Conflicto de fusión",
-  "d332c49aa3b9a07b": "Hay cambios en la copia de trabajo principal",
   "9e415f0ae5ad30e1": "Actualización del proveedor interrumpida",
   "aed147971ae54e39": "No se pudo copiar",
   "6f1987ad33d55517": ["Saturación y brillo de ", ["label"]],
@@ -22536,27 +22416,6 @@
   "31d67745f32ff01e": "7 días",
   "034099202926ab1d": "30 días",
   "c641e18bae73f231": "90 días",
-  "c4fd748959497fea": "Competición",
-  "672ab188e2063784": ["Listas para elegir · ", ["count"]],
-  "cd5ecc149906cb2e": "Listo para integrar",
-  "c30704d04642d15e": "Especificación modificada",
-  "46dc6082fbbbedb2": "Auditoría",
-  "3c29996c03d6557d": "Control de CLI",
-  "2b9e96c6e4ca7044": "Abrir comparación",
-  "2d032c58232d899b": "Quitar el tercer modelo",
-  "bde309a1d64d5236": "Añadir un tercer modelo",
-  "800e3a6d3a61d9cb": "Ver e integrar",
-  "559b9c2584333c37": "Ver",
-  "3aef1567288ad33f": "Modelo de ejecución",
-  "49de2c3dd8ecbd11": "Modelo de auditoría",
-  "f070eb79b70c934b": ["Compilación · ", ["count"]],
-  "8ef78fe345d13b43": "Iniciar compilación",
-  "b72e8f72cbb9e9b3": "Iniciar",
-  "90ccec40604a0e75": "Superada",
-  "c8a5f6014cd62bc7": "Respuesta incompleta",
-  "cfe76d29ff0caf1f": "Ver críticas completas",
-  "74cd8c015c0b5570": "No se pudo verificar que los modelos procedan de distintos desarrolladores o familias.",
-  "5fd3e9d8430ef53c": "En cola",
   "ce090394867122c2": "¿Salir sin guardar? Se perderán tus cambios en este archivo.",
   "b2b0196ed100a298": "Cambios sin guardar",
   "e2c568e32501dd8e": "Guardado y en ejecución",
@@ -22826,87 +22685,6 @@
   "44d2da5f43eb82da": "Volver a la lista de ejecuciones",
   "653d4c0672c71cf7": "Cancelar ejecución",
   "d7d74ac6a9f96f6a": "Detener",
-  "f574e91662aef3a8": "Rechazar",
-  "bbf1387ed348f9b7": "Elegir y conservar el parche",
-  "bbd1f0ff713dfe01": "Desbloquear",
-  "0ce3d1284ef153f4": "Revisar de nuevo",
-  "5c9c638234e5cd99": "Cuestiona este bloque e identifica riesgos, alternativas y pruebas que faltan.",
-  "a84876d7c9f79f37": "Se requiere permiso para usar la terminal",
-  "30264178249a1319": "Corrección",
-  "f0682b56ff6d701e": "Combinar cambios",
-  "a39913dc5792060e": "Documento",
-  "d60b6b409d88cae5": "Fusionado",
-  "a30f97d7f85ecb99": "Seleccionada",
-  "38cff4f1fa314e4a": "Restaurar",
-  "7f65874e38b649c9": "No se ha confirmado la diversidad de modelos.",
-  "f38767a378f4c5bb": "Elegir otra versión",
-  "654ad75ffdf88d8d": "Si el directorio de trabajo está limpio, la nueva versión sustituirá a la última versión fusionada.",
-  "5754b56d765b3518": "Resolver conflictos automáticamente",
-  "a1a90e1308592692": "Comprobar resolución",
-  "9f0b46a992a9ade8": "Control interrumpido. Aprueba una nueva ejecución para reintentar.",
-  "61cb4cc74afdeddd": ["Código de salida ", ["code"]],
-  "f2c5939c0990a4ec": [["count"], " incidencias P0/P1 sin resolver"],
-  "1f241560d510a233": "Sin incidencias bloqueantes",
-  "a8f4b9c8c71d54ad": "Otra conversación está usando este árbol de trabajo.",
-  "15391544b137cf2c": "Se partió de cambios sin confirmar. Solo se conservó el parche de la versión.",
-  "4cae1c1cd1452e48": "El directorio de trabajo cambió. Revisa el parche de la versión.",
-  "a5b0c30ffe0d364f": "Se conservó el parche. Revisa los cambios locales antes de integrar.",
-  "199815e1625a6d33": "Limpieza pendiente",
-  "e066735fbca01262": "Mantener la versión actual",
-  "5f9d7284188860fa": "Cancelar competición",
-  "32fc0e9b7e345f51": "Aprobar control",
-  "6db1d2deca6c5ac3": "Integrar en el espacio de trabajo actual",
-  "51afe55bc964fd5b": "Continuar con incidencias pendientes",
-  "32bea3b8fb21c6f9": "Reintentar integración",
-  "c68f0831d5fd0c43": "Elegir y fusionar",
-  "b0d7051ef4059051": "Hechos y artefactos registrados",
-  "e8eae71354dbf80e": "Lecturas declaradas",
-  "47420fb68b5fa523": "Claves comunes",
-  "e3dbfcc5015372d3": "Ajustar vista",
-  "e2409a74e480d0c1": "Bloqueado",
-  "3621b68bdaed7854": "Omitido",
-  "fd0a7c2b18ce228b": "Sin iniciar",
-  "c3708ae4b83c0e4d": "Volver a cargar la salida",
-  "db17b5b3aabd6f9f": "Detalles del nodo",
-  "bf0d72f1d1aae1e4": "Cerrar detalles",
-  "7a3ecdbd47bd6023": "Obsoleto",
-  "be2737f38221fad0": "Consejo",
-  "5424f71200940e8f": "Fijar en límites",
-  "db2a1a4e7599a628": "Consejo unánime",
-  "df7de2539560a991": "Respuestas pendientes",
-  "b39b660372ca9e61": "Todos los participantes coincidieron. Comprueba si pasaron por alto algún supuesto.",
-  "fa257e7157c11d14": "Opinión discrepante",
-  "1112166bfc9fa84b": "Fijar en la especificación",
-  "e9ed61a0f940773e": "Decisión personalizada…",
-  "02cbc2cf1c49a7a2": "Bloquear",
-  "e6da18425b73f900": "Otra ronda",
-  "364453cf5c32c75b": "Descartar sin actualizar la especificación",
-  "6d44c0448f88cd78": "Revisa de forma independiente este diff de Git en busca de regresiones, pruebas ausentes y problemas de seguridad. Cita archivos y líneas e indica si recomiendas aceptar los cambios.",
-  "f12770c2a6b4c276": "Auditar diff con el consejo",
-  "6ca5595fb8f04c9d": "Pruebas fijadas",
-  "ec540e793ce3cccf": "Distintas afirmaciones citan la misma línea",
-  "a15041b8f737f1c4": "Aceptar",
-  "d62e303c6e290f10": "Intento",
-  "126902b786a1150d": ["Corrección ", ["round"], "/", ["max"]],
-  "7952efcffb955f3b": "Riesgos",
-  "5e7ade367149c2f6": "Cambios solicitados",
-  "89121f8628ecf8f4": "Volver a los detalles",
-  "42944e7e5124528a": "Ver cambios",
-  "4ee824f829e4aba5": "Abrir hilo del agente",
-  "add25a183d8f41d0": "Detalles de la parte",
-  "a6f9fed623384685": "Abrir hilo secundario",
-  "59da3fe8a1eb637d": "Registro del control",
-  "d7ce41f909b2de18": "Se requiere acceso a archivos",
-  "4e192d7295e94967": "Aún no hay cambios",
-  "601e33c30365c79b": "No se pudo leer la auditoría.",
-  "e000ed2e7c4359b9": "Riesgo aceptado",
-  "058ec5a951f6bc58": "Revisión anterior",
-  "7b0aa21dde485b57": "Pendiente",
-  "d9e1765307098ba6": "Iniciado",
-  "931ceeb630e6fe9e": "Depende de",
-  "db48cb3ff2841525": "Herencia de código",
-  "db970834037387a9": "De izquierda a derecha",
-  "5298e784620b2ad8": "De arriba abajo",
   "3ef72248aecef948": ["tardó ", ["duration"]],
   "4de86ef104523c56": [["duration"], " hasta ahora"],
   "21e5f768537773a1": "Lo que tocó la ejecución",
@@ -23950,21 +23728,8 @@
   "a0a40e4f3b7652dd": ["Entradas del ", ["label"]],
   "6bfbb7478e35f0f6": "diccionario",
   "08af79b31299d04c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    {
-      "t": "span",
-      "i": 2,
-      "c": [
-        " a través de ",
-        {
-          "i": 3,
-          "v": "v"
-        }
-      ]
-    }
+    { "i": 1, "v": "v" },
+    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "v": "v" }] }
   ],
   "1d39176684bf17b3": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
   "c626556267b04869": "No se envió el dictado. Guarda de forma segura o elimina las claves del borrador original y vuelve a enviarlo.",
@@ -23988,21 +23753,11 @@
     " en la configuración de Control de versiones."
   ],
   "a21254b9f28477f8": ["Cuenta de ", ["label"], " para ", ["repository"]],
-  "ee6b90e6f14ca6b5": [
-    "Predeterminada (",
-    {
-      "t": "RedactedLogin",
-      "i": 1
-    },
-    ")"
-  ],
+  "ee6b90e6f14ca6b5": ["Predeterminada (", { "t": "RedactedLogin", "i": 1 }, ")"],
   "affaa9baf4210546": "Predeterminada",
   "9074ac3bf0bf490a": [
     "Este inicio de sesión ya no está activo, así que ",
-    {
-      "i": 1,
-      "v": "v"
-    },
+    { "i": 1, "v": "v" },
     " usa la cuenta predeterminada."
   ],
   "4e1b110c75783939": "Quitar anulación",

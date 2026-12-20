@@ -14,7 +14,6 @@ import {
   composerStateAtPromptEnd,
   detectComposerTrigger,
   expandCollapsedComposerCursor,
-  parseWorkbenchSlashCommand,
 } from "./composer-logic";
 import { carryDisplacedCustomAnswerIntoPrompt } from "./pendingUserInput";
 import { formatTerminalContextReference } from "./lib/terminalContext";
@@ -38,39 +37,6 @@ const citation: AssistantCitation = {
   suffix: " 後",
 };
 const citationSource = serializeAssistantCitation(citation).replaceAll("+", "%20");
-
-describe("workbench slash commands", () => {
-  it("recognizes /build while leaving ordinary messages and path names alone", () => {
-    expect(parseWorkbenchSlashCommand("  /BUILD Build the login flow  ")).toEqual({
-      kind: "build",
-      intent: "Build the login flow",
-    });
-    expect(parseWorkbenchSlashCommand("/build")).toEqual({ kind: "build", intent: "" });
-    for (const text of [
-      "Build the login flow",
-      "Inspect /build before changing it",
-      "/builder runs the build",
-      "/build.sh --release",
-    ]) {
-      expect(parseWorkbenchSlashCommand(text)).toBeNull();
-    }
-  });
-
-  it("recognizes /arena without intercepting ordinary messages or paths", () => {
-    expect(parseWorkbenchSlashCommand("  /ARENA Compare login implementations  ")).toEqual({
-      kind: "arena",
-      intent: "Compare login implementations",
-    });
-    expect(parseWorkbenchSlashCommand("/arena")).toEqual({ kind: "arena", intent: "" });
-    for (const text of [
-      "Compare implementations in /arena",
-      "/arenas compare models",
-      "/arena.sh --compare",
-    ]) {
-      expect(parseWorkbenchSlashCommand(text)).toBeNull();
-    }
-  });
-});
 
 describe("composerSubmissionIntentForKey", () => {
   const input = {

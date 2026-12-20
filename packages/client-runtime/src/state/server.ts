@@ -54,7 +54,6 @@ import {
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
 } from "./runtime.ts";
-import { createWorkbenchAtoms } from "./workbench.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -1494,7 +1493,6 @@ export function createServerEnvironmentAtoms<R, E>(
   );
 
   return {
-    workbench: createWorkbenchAtoms(runtime, configValueAtom),
     configValueAtom,
     skillMentionsAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {

@@ -472,16 +472,18 @@ function inlineReferencedAttachmentIds(message: {
 }
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
-export function foldedPromptRowId(messageId: string): string {
+export function automationRowId(messageId: string): string {
   return `automation:${messageId}`;
 }
 
-export function isFoldedPrompt(
+export function isAutomationMessage(
   message: Extract<ThreadFeedEntry, { type: "message" }>["message"],
 ): boolean {
-  if (message.role !== "user" || isThreadMoveMessage(message)) return false;
-  const presentation = resolveUserMessagePresentation(message);
-  return presentation.attribution === "automation" || presentation.systemPrompt === true;
+  return (
+    message.role === "user" &&
+    !isThreadMoveMessage(message) &&
+    resolveUserMessagePresentation(message).attribution === "automation"
+  );
 }
 
 function UserMessageBubbleContent(props: {
@@ -585,7 +587,8 @@ function UserMessageBubbleContent(props: {
   );
 }
 
-const FoldedPrompt = memo(function FoldedPrompt(props: {
+/** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
+const AutomationMessage = memo(function AutomationMessage(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "message" }>;
   readonly expanded: boolean;
 }) {
@@ -613,12 +616,10 @@ const FoldedPrompt = memo(function FoldedPrompt(props: {
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
   const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
-  const summary = presentation.systemPrompt
-    ? ""
-    : (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
+  const summary = (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
-  const rowId = foldedPromptRowId(message.id);
+  const rowId = automationRowId(message.id);
   const scheduledTaskId = presentation.scheduledTaskId;
 
   return (
@@ -637,13 +638,7 @@ const FoldedPrompt = memo(function FoldedPrompt(props: {
           style={styles.userBubble}
         >
           <Pressable onPress={() => toggleRow(rowId)} layout={AUTOMATION_HEADER_LAYOUT}>
-            <Icon
-              name={
-                presentation.systemPrompt ? "bubble.left.and.bubble.right" : "calendar.badge.clock"
-              }
-              size={14}
-              color={theme.userBubbleForegroundMuted}
-            />
+            <Icon name="calendar.badge.clock" size={14} color={theme.userBubbleForegroundMuted} />
             <Text
               fontSize={14}
               fontWeight="medium"
@@ -652,7 +647,7 @@ const FoldedPrompt = memo(function FoldedPrompt(props: {
               iosRenderer="label"
               layout={NO_SHRINK}
             >
-              {presentation.systemPrompt ? "T3 Code" : m(msg("Automation"))}
+              {m(msg("Automation"))}
             </Text>
             {summary.length > 0 ? (
               <Text
@@ -1995,11 +1990,11 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       if (entry.message.role !== "user") {
         return <AssistantMessage entry={entry} showMeta={props.row.showAssistantMeta} />;
       }
-      if (isFoldedPrompt(entry.message)) {
+      if (isAutomationMessage(entry.message)) {
         return (
-          <FoldedPrompt
+          <AutomationMessage
             entry={entry}
-            expanded={props.row.expandedRowIds.includes(foldedPromptRowId(entry.message.id))}
+            expanded={props.row.expandedRowIds.includes(automationRowId(entry.message.id))}
           />
         );
       }

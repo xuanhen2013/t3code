@@ -36,46 +36,19 @@ export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean
  * or a `source` serves the output.
  * It subscribes only while mounted, so collapsed rows and other threads receive nothing.
  */
-export function CommandOutputPanel(
-  props:
-    | {
-        readonly output: { readonly text: string; readonly truncated: boolean };
-        readonly running: boolean;
-        readonly error?: string | null;
-      }
-    | CommandOutputSource,
-) {
-  if ("output" in props) return <CommandOutputBody data={props} error={props.error ?? null} />;
-  return <SubscribedCommandOutput {...props} />;
-}
-
-interface CommandOutputSource {
+export function CommandOutputPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
   readonly resizable?: "compact" | "full";
   readonly source?: TurnItemSource["commandOutput"] | undefined;
-}
-
-function SubscribedCommandOutput(props: CommandOutputSource) {
+}) {
   const input = { threadId: props.threadId, itemId: props.itemId };
   const { data, error } = useEnvironmentQuery<CommandOutputView, unknown>(
     props.source
       ? props.source(input)
       : orchestrationEnvironment.v2.commandOutput({ environmentId: props.environmentId, input }),
   );
-  return <CommandOutputBody data={data} error={error} resizable={props.resizable} />;
-}
-
-function CommandOutputBody(props: {
-  readonly data: {
-    readonly output: { readonly text: string; readonly truncated: boolean };
-    readonly running: boolean;
-  } | null;
-  readonly error: string | null;
-  readonly resizable?: "compact" | "full" | undefined;
-}) {
-  const { data, error } = props;
   const [height, setHeight] = useState<number>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);

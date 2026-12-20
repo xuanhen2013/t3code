@@ -2,8 +2,6 @@ import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
-  AuthFilesystemReadScope,
-  AuthTerminalReadScope,
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -18,11 +16,6 @@ import {
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
-import {
-  WorkbenchStartWaveInput,
-  WorkbenchReadArtifactInput,
-  WorkbenchResolveActionInput,
-} from "./workbenchRpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -102,13 +95,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
-  [WS_METHODS.workbenchSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.workbenchGet]: AuthOrchestrationReadScope,
-  [WS_METHODS.workbenchReadArtifact]: AuthOrchestrationReadScope,
-  [WS_METHODS.workbenchStartWave]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workbenchControl]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workbenchPatchSpec]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workbenchResolveAction]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
@@ -137,48 +123,11 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
-const decodeWorkbenchReadArtifact = Schema.decodeUnknownSync(WorkbenchReadArtifactInput);
-const decodeWorkbenchResolveAction = Schema.decodeUnknownSync(WorkbenchResolveActionInput);
-const decodeWorkbenchStartWave = Schema.decodeUnknownSync(WorkbenchStartWaveInput);
+
 export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
-  switch (method) {
-    case WS_METHODS.workbenchStartWave: {
-      const request = input === undefined ? undefined : decodeWorkbenchStartWave(input);
-      return request?.target?.kind === "diff" ||
-        (request?.kind === "arena" && request.overrides?.includeDirty)
-        ? [AuthOrchestrationOperateScope, AuthFilesystemReadScope]
-        : [AuthOrchestrationOperateScope];
-    }
-    case WS_METHODS.workbenchReadArtifact: {
-      const kind = input === undefined ? undefined : decodeWorkbenchReadArtifact(input).kind;
-      return [
-        AuthOrchestrationReadScope,
-        ...(kind === "diff" || kind === "candidate_diff"
-          ? [AuthFilesystemReadScope]
-          : kind === "gate_log"
-            ? [AuthTerminalReadScope]
-            : []),
-      ];
-    }
-    case WS_METHODS.workbenchResolveAction: {
-      const action = input === undefined ? undefined : decodeWorkbenchResolveAction(input);
-      return [
-        AuthOrchestrationOperateScope,
-        ...(action?.decision !== "accept"
-          ? []
-          : action.kind === "request_capability" && action.arena?.includeDirty
-            ? [AuthFilesystemReadScope]
-            : action.kind === "execute_gate"
-              ? [AuthTerminalOperateScope]
-              : action.kind === "publish_checkout" || action.kind === "choose_candidate"
-                ? [AuthSourceControlWriteScope]
-                : []),
-      ];
-    }
-  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

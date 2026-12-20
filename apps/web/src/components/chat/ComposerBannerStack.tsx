@@ -19,7 +19,6 @@ export interface ComposerBannerStackItem {
   readonly group?: ComposerBannerGroup;
   readonly icon: ReactNode;
   readonly title: ReactNode;
-  readonly controls?: ReactNode;
   readonly description?: ReactNode;
   readonly children?: ReactNode;
   readonly actions?: ReactNode;
@@ -183,23 +182,21 @@ function NoticeCard({
       density="comfortable"
       data-chat-composer-collapsed-controls="true"
     >
-      <ComposerBanner.Row layout={item.controls ? "inline" : "wrap-actions"}>
+      <ComposerBanner.Row layout="wrap-actions">
         <ComposerBanner.Icon className="h-(--composer-banner-icon-column) self-start">
           {item.icon}
         </ComposerBanner.Icon>
         <ComposerBanner.Content className="items-baseline whitespace-nowrap">
-          {item.controls ?? (
-            <NoticeText
-              detailsLabel={
-                typeof item.title === "string"
-                  ? gt`Show full title: ${{ title: item.title }}`
-                  : gt`Show title details`
-              }
-              className="min-w-0 truncate font-medium leading-7 sm:leading-6"
-            >
-              {item.title}
-            </NoticeText>
-          )}
+          <NoticeText
+            detailsLabel={
+              typeof item.title === "string"
+                ? gt`Show full title: ${{ title: item.title }}`
+                : gt`Show title details`
+            }
+            className="min-w-0 truncate font-medium leading-7 sm:leading-6"
+          >
+            {item.title}
+          </NoticeText>
           {item.description ? (
             <NoticeText
               detailsLabel={

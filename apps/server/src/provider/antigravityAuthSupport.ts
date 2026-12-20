@@ -760,32 +760,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
-// agy loads config/mcp_config.json and plugin servers itself, independently of ACP.
-// Share only the instance's authenticated application data, never its configuration tree.
-export const isolatedAntigravityProfile = Effect.fn("isolatedAntigravityProfile")(function* (
-  profile: AntigravityProfile,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const geminiHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-readonly-" });
-  const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  yield* Effect.tryPromise({
-    try: () =>
-      NodeFSP.symlink(
-        profile.acpDirectory,
-        acpDirectory,
-        profile.platform === "win32" ? "junction" : "dir",
-      ),
-    catch: () => authSupportError("Could not isolate the Antigravity read-only profile."),
-  });
-  return {
-    ...profile,
-    geminiHome,
-    acpDirectory,
-    tokenPath: path.join(acpDirectory, "acp_token.json"),
-  };
-});
-
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
@@ -793,7 +767,6 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly logFile?: string | undefined;
-  readonly workbenchReadOnly?: boolean;
 }): AcpSessionRuntime.AcpSpawnInput {
   return {
     command: input.installation.executablePath,
@@ -804,7 +777,6 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
-      ...(input.workbenchReadOnly ? ["--include-default-customizations=false"] : []),
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,

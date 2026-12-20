@@ -8,7 +8,6 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
-import { workbenchReadOnlyPolicy } from "@t3tools/shared/workbench";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,8 +19,6 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import * as WorkbenchStore from "../workbench/WorkbenchStore.ts";
-import { matchesWorker } from "../workbench/WorkbenchToolPolicy.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -144,7 +141,6 @@ export const layerFromProjectStore: Layer.Layer<
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
-    const workbench = yield* Effect.serviceOption(WorkbenchStore.WorkbenchStore);
     const projects = yield* ProjectStore.ProjectStoreV2;
     const agentEnvironment = yield* AgentSourceControlEnvironment.AgentSourceControlEnvironment;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -186,77 +182,6 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        if (input.thread.lineage.workbenchWorker) {
-          const grant = Option.isSome(workbench)
-            ? yield* workbench.value.grant(input.thread.id).pipe(Effect.orElseSucceed(() => null))
-            : null;
-          if (
-            Option.isSome(workbench) &&
-            (!grant ||
-              !matchesWorker(input.thread, grant) ||
-              ((grant.wave.kind === "build" || grant.wave.kind === "arena") &&
-                (!instance ||
-                  grant.attempt.model?.instanceId !== input.modelSelection.instanceId ||
-                  grant.attempt.model.model !== input.modelSelection.model)))
-          )
-            return yield* new RuntimePolicyResolveError({
-              projectId: input.thread.projectId,
-              providerInstanceId: input.modelSelection.instanceId,
-              cause: "Invalid workbench worker grant.",
-            });
-          if (
-            (grant?.wave.kind === "build" || grant?.wave.kind === "arena") &&
-            grant.attempt.readOnly === "isolated"
-          ) {
-            // A parent's full-access mode must not disable the provider's
-            // workspace boundary or import its tracked sibling folders.
-            const runtimeMode = providerRuntimeMode(
-              input.thread.runtimeMode === "full-access"
-                ? "auto-accept-edits"
-                : input.thread.runtimeMode,
-              supportedRuntimeModes,
-            );
-            return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-              runtimeMode,
-              interactionMode: input.thread.interactionMode,
-              cwd,
-              ...(runtimeMode === "approval-required"
-                ? {}
-                : {
-                    sandboxPolicy: {
-                      type: "workspaceWrite",
-                      writableRoots: [cwd],
-                      excludeSlashTmp: true,
-                      excludeTmpdirEnvVar: true,
-                    },
-                  }),
-              ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-            });
-          }
-          if (
-            !instance ||
-            !workbenchReadOnlyPolicy(instance.driverKind, supportedRuntimeModes) ||
-            input.thread.providerInstanceId !== input.modelSelection.instanceId ||
-            input.thread.runtimeMode !== "approval-required"
-          )
-            return yield* new RuntimePolicyResolveError({
-              projectId: input.thread.projectId,
-              providerInstanceId: input.modelSelection.instanceId,
-              cause: "Unsupported read-only worker.",
-            });
-          return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-            runtimeMode: "approval-required",
-            interactionMode: input.thread.interactionMode,
-            cwd,
-            workbenchReadOnly: true,
-            approvalPolicy: "never",
-            sandboxPolicy:
-              instance.driverKind === "claudeAgent"
-                ? { type: "readOnly", access: { type: "fullAccess" } }
-                : { type: "readOnly" },
-            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          });
-        }
         const policy = {
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,

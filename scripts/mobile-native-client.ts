@@ -950,7 +950,7 @@ export const nativeBuildMode = Effect.fn("nativeClient.buildMode")(function* (ho
     };
   const requested = (yield* HostProcess.Environment).T3_NATIVE_CLIENT_BUILD;
   if (requested === "local" || requested === "remote")
-    return { mode: requested, reason: `T3_NATIVE_CLIENT_BUILD=${requested}` } as const;
+    return { mode: requested, reason: `T3_NATIVE_CLIENT_BUILD=${requested}` };
   return { mode: "default" as const, reason: "" };
 });
 

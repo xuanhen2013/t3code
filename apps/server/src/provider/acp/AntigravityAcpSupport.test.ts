@@ -137,67 +137,6 @@ describe("Antigravity session _meta", () => {
   });
 });
 
-it("limits workbench ACP requests to native reads and qualified workbench tools", () => {
-  const policy = {
-    runtimeMode: "approval-required" as const,
-    cwd: "/repo",
-    approvalPolicy: "never",
-    sandboxPolicy: { type: "readOnly" },
-    workbenchReadOnly: true,
-  };
-  const disposition = (title: string, kind: string, rawInput?: Record<string, unknown>) =>
-    antigravityPermissionDisposition(policy, {
-      sessionId: "s",
-      toolCall: { toolCallId: "call", title, kind, rawInput },
-      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-    });
-  for (const kind of ["read", "search", "think"] as const)
-    expect(disposition("Inspect", kind)).toBe("allow");
-  for (const name of ["tool_search", "t3_spec_read", "t3_submit_output"]) {
-    expect(disposition("Run mcp_t3-code_" + name + "?", "execute")).toBe("allow");
-    expect(
-      disposition("MCP Tool " + name, "other", { ServerName: "t3-code", ToolName: name }),
-    ).toBe("allow");
-    expect(
-      disposition("MCP Tool " + name, "read", { ServerName: "external", ToolName: name }),
-    ).toBe("deny");
-  }
-  expect(disposition("Run mcp_t3-code_tool_call", "execute", { name: "t3_spec_read" })).toBe(
-    "allow",
-  );
-  expect(
-    disposition("MCP Tool tool_call", "execute", {
-      ServerName: "t3-code",
-      ToolName: "tool_call",
-      Arguments: { name: "t3_submit_output" },
-    }),
-  ).toBe("allow");
-  for (const kind of ["edit", "delete", "move", "execute", "other"] as const)
-    expect(disposition("Run start_subagent", kind)).toBe("deny");
-  expect(disposition("Run mcp_t3-code_tool_call", "execute", { name: "delegate_task" })).toBe(
-    "deny",
-  );
-  expect(disposition("Run mcp_t3-code_t3_thread_read", "execute")).toBe("deny");
-  expect(disposition("Run mcp_external_t3_spec_read", "read")).toBe("deny");
-  expect(disposition("Run mcp_t3-code_t3_spec_read", "write")).toBe("deny");
-  expect(disposition("Run mcp_t3-code_t3_spec_read", "read", { ServerName: "external" })).toBe(
-    "deny",
-  );
-  expect(
-    disposition("Run mcp_t3-code_t3_spec_read", "execute", { ToolName: "delegate_task" }),
-  ).toBe("deny");
-  expect(disposition("Read", "read", { command: "write" })).toBe("deny");
-  expect(disposition("Run mcp_t3-code_t3_submit_output", "execute", { CommandLine: "write" })).toBe(
-    "deny",
-  );
-  expect(
-    disposition("MCP Tool t3_spec_read", "execute", {
-      ServerName: "t3-code",
-      ToolName: "delegate_task",
-    }),
-  ).toBe("deny");
-});
-
 describe("Antigravity Auto", () => {
   it.each([
     { offered: ["default", "accept-edits", "auto", "plan"], expected: "auto" },
@@ -707,9 +646,9 @@ describe("readAntigravityProfileMcpNames", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([false, true])(
-    "filters profile and external servers on startup and new sessions (workbench %s)",
-    (workbenchReadOnly) =>
+  it.effect(
+    "leaves out of every session a server the profile's mcp_config.json already loads",
+    () =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const fs = yield* FileSystem.FileSystem;
@@ -732,8 +671,7 @@ describe("readAntigravityProfileMcpNames", () => {
             env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
           },
           mcpServers: [t3, echoes, other],
-          profileMcpNames: workbenchReadOnly ? [] : ["echoes"],
-          workbenchReadOnly,
+          profileMcpNames: ["echoes"],
         });
         yield* runtime.start();
         yield* runtime.newSession({ mcpServers: [t3, echoes, other] });
@@ -749,8 +687,10 @@ describe("readAntigravityProfileMcpNames", () => {
           )
           .filter((request) => request.method === "session/new")
           .map((request) => request.params?.mcpServers?.map((server) => server.name));
-        const expected = workbenchReadOnly ? ["t3-code"] : ["t3-code", "other"];
-        expect(sessionNews).toEqual([expected, expected]);
+        expect(sessionNews).toEqual([
+          ["t3-code", "other"],
+          ["t3-code", "other"],
+        ]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

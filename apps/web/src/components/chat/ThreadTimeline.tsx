@@ -1,11 +1,7 @@
-import type { ScopedThreadRef, WaveSummary } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
-import {
-  interleaveWaves,
-  type TimelineEntriesInput,
-  type TimelineEntry,
-} from "../../session-logic";
+import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
@@ -23,7 +19,6 @@ import { MessagesTimeline } from "./MessagesTimeline";
  */
 export function ThreadTimeline({
   threadDetailRef,
-  waves,
   entriesInput,
   draftEntries,
   activeThreadKey,
@@ -33,7 +28,6 @@ export function ThreadTimeline({
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
-  waves?: readonly WaveSummary[] | undefined;
   entriesInput: Omit<TimelineEntriesInput, "visibleTurnItems">;
   /** A local draft's optimistic rows; null for a server thread. */
   draftEntries: ReadonlyArray<TimelineEntry> | null;
@@ -65,12 +59,7 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
-  const timelineEntries = interleaveWaves(
-    displayedEntries,
-    timelineProps.activeThreadEnvironmentId,
-    waves ?? [],
-  );
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={timelineEntries} />
+    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
   );
 }

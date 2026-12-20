@@ -391,6 +391,7 @@ import { useOpenFavoriteEditorShortcut } from "./chat/OpenInPickerShortcut";
 import {
   PanelLayoutControls,
   type PanelLayoutControlsProps,
+  RightPanelMaximizeControl,
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
@@ -471,8 +472,6 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { useArenaBanner, arenaProgress } from "./workbench/ArenaLaunch";
-import { useBuildBanner, buildProgress } from "./workbench/BuildLaunch";
 import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -1364,20 +1363,6 @@ export default function ChatView(props: ChatViewProps) {
   if (anchorRunSettled) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
-  const workbenchAvailable = useAtomValue(serverEnvironment.workbench.availableAtom(environmentId));
-  const workbench = useAtomValue(
-    serverEnvironment.workbench.threadAtom(
-      !embedded && workbenchAvailable ? routeThreadDetailRef : null,
-    ),
-  );
-  const specId = workbench?.spec?.id;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- present each server-created spec once in its owning window
-  useEffect(() => {
-    if (specId && activeThreadRef && workbench?.threadId === activeThreadRef.threadId)
-      useRightPanelStore
-        .getState()
-        .presentSpec(activeThreadRef, specId, view.innerWidth > 980 && !prefersPlanSidebarSheet);
-  }, [specId, activeThreadRef, view, prefersPlanSidebarSheet, workbench?.threadId]);
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
@@ -2215,20 +2200,8 @@ export default function ChatView(props: ChatViewProps) {
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
-  const workerManaged =
-    activeThread?.lineage.workbenchWorker === true || activeThread?.lineage.teamWorker === true;
-  const workbenchEnabled =
-    workbenchAvailable &&
-    (isServerThread || (isLocalDraftThread && activeProject !== null)) &&
-    !embedded &&
-    !workerManaged &&
-    activeThread?.lineage.relationshipToParent !== "subagent" &&
-    activeThread?.linkOrigin == null &&
-    activeThread?.archivedAt == null;
-  const showProviderSubagentBar = isProviderSubagent && !workerManaged;
-  const composerMounted =
-    !showProviderSubagentBar &&
-    (!workerManaged || pendingUserInputs.length > 0 || pendingApprovals.length > 0);
+  const showProviderSubagentBar = isProviderSubagent;
+  const composerMounted = !showProviderSubagentBar;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -3202,7 +3175,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const otherBannerItems = (() => {
+  const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3400,14 +3373,6 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
-      "rightPanel.toggleSpec": ({ event }) => {
-        if (!workbenchEnabled || !activeThreadRef) return false;
-        if (!event.repeat) {
-          if (activeRightPanelSurface?.kind === "spec")
-            useRightPanelStore.getState().close(activeThreadRef);
-          else openSpec();
-        }
-      },
       "rightPanel.close": ({ event }) => {
         if (!activeRightPanelSurface) return false;
         if (!event.repeat) closeActiveRightPanelSurfaceStable();
@@ -3659,10 +3624,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend, openSpec, startImplementation } = useComposerSend({
-    workbenchEnabled,
-    workbenchSpec: workbench?.spec,
-    workerManaged,
+  const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -3744,30 +3706,6 @@ export default function ChatView(props: ChatViewProps) {
     linkCheckoutPullRequest,
   });
 
-  const buildBanner = useBuildBanner({
-    target: composerDraftTarget,
-    ref: workbenchEnabled && canOperateThread ? activeThreadRef : null,
-    snapshot: workbench,
-    projectId: activeProject?.id ?? null,
-    startBuild: startImplementation,
-  });
-  const arenaBanner = useArenaBanner({
-    target: composerDraftTarget,
-    thread: workbenchEnabled && canOperateThread ? activeThreadRef : null,
-    current: composerSelectedModelSelection ?? activeThread?.modelSelection,
-    projectId: activeProject?.id ?? null,
-    dirty: gitStatusQuery.data?.hasWorkingTreeChanges,
-    snapshot: workbench,
-    start: startImplementation,
-  });
-  const composerBannerItems =
-    buildBanner || arenaBanner
-      ? [
-          ...otherBannerItems,
-          ...(buildBanner ? [buildBanner] : []),
-          ...(arenaBanner ? [arenaBanner] : []),
-        ]
-      : otherBannerItems;
   const onWorktreeSetupWorkLocally = () => {
     if (!worktreeSetup || worktreeSetup.phase !== "running" || !draftId) {
       return;
@@ -3969,16 +3907,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
-  const buildNow =
-    workbench && activeThreadRef
-      ? (arenaProgress(
-          workbench,
-          (id) => useRightPanelStore.getState().openSpecSession(activeThreadRef, id),
-          messages,
-        ) ?? buildProgress(workbench, openSpec, messages))
-      : null;
-  const hasThreadNow =
-    buildNow !== null || attentionNow !== null || workNow !== null || goalNow !== null;
+  const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
@@ -4016,13 +3945,7 @@ export default function ChatView(props: ChatViewProps) {
     ) : (
       <>
         {pendingHandoff}
-        <ThreadNow
-          key={routeThreadKey}
-          attention={attentionNow}
-          build={buildNow}
-          work={workNow}
-          goal={goalNow}
-        />
+        <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
@@ -4266,24 +4189,6 @@ export default function ChatView(props: ChatViewProps) {
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
             <ChatHeader
-              specBadge={
-                workbench &&
-                (workbench.spec ||
-                  workbench.waves.some((w) =>
-                    ["running", "waiting", "queued"].includes(w.status),
-                  )) &&
-                (!rightPanelOpen ||
-                  prefersPlanSidebarSheet ||
-                  !rightPanelState.surfaces.some((tab) => tab.kind === "spec"))
-                  ? {
-                      version: workbench.spec?.specRevision,
-                      active: workbench.waves.filter((w) =>
-                        ["running", "waiting", "queued"].includes(w.status),
-                      ).length,
-                      onOpen: openSpec,
-                    }
-                  : undefined
-              }
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
@@ -4364,7 +4269,6 @@ export default function ChatView(props: ChatViewProps) {
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
-                  waves={workbench?.waves}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
                   activeThreadKey={activeThreadKey}
                   syncing={threadSyncPhase !== null}
@@ -4544,11 +4448,6 @@ export default function ChatView(props: ChatViewProps) {
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">
-                            {workerManaged ? (
-                              <div className="px-4 py-3 text-center text-xs text-muted-foreground">
-                                {gt`Send changes in the parent thread.`}
-                              </div>
-                            ) : null}
                             {showProviderSubagentBar ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
@@ -4575,10 +4474,6 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                workbenchAvailable={
-                                  workbenchEnabled && canOperateThread && !queuedRunEdit.isEditing
-                                }
-                                onOpenSpec={openSpec}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
@@ -4985,7 +4880,18 @@ export default function ChatView(props: ChatViewProps) {
           keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}
-          layoutControls={rightPanelControlsInPanel ? panelToggleControls : null}
+          layoutControls={
+            rightPanelOpen ? (
+              <div className="mr-px flex items-center gap-1">
+                <RightPanelMaximizeControl
+                  maximized={rightPanelMaximized}
+                  onToggle={toggleRightPanelMaximizedStable}
+                  shortcutLabel={rightPanelMaximizeShortcutLabel}
+                />
+                {panelToggleControls}
+              </div>
+            ) : null
+          }
           surfaces={renderedRightPanelSurfaces}
           selectionScope={activeThreadKey}
           environmentId={activeThreadRef.environmentId}
