@@ -300,26 +300,28 @@ export default function DiffPanel(props: DiffPanelProps | FrozenPatch) {
         }
       >
         <pre
-          className="min-h-0 flex-1 overflow-auto overscroll-contain p-2 font-mono text-xs select-text"
+          className="mx-2 min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain py-2 font-mono text-xs select-text motion-safe:scroll-smooth"
           dir="ltr"
         >
-          {props.patch.split("\n").map((line, index) => (
-            <span
-              // oxlint-disable-next-line react/no-array-index-key -- a frozen patch never changes line order
-              key={index}
-              className={
-                line.startsWith("+")
-                  ? "block w-fit min-w-full bg-success/10 text-success-foreground"
-                  : line.startsWith("-")
-                    ? "block w-fit min-w-full bg-destructive/10 text-destructive-foreground"
-                    : line.startsWith("@@")
-                      ? "block bg-info/10 text-info-foreground"
-                      : "block"
-              }
-            >
-              {line || " "}
-            </span>
-          ))}
+          <code className="block w-max min-w-full *:block *:px-1">
+            {props.patch.split("\n").map((line, index) => (
+              <span
+                // oxlint-disable-next-line react/no-array-index-key -- a frozen patch never changes line order
+                key={index}
+                className={
+                  line.startsWith("+")
+                    ? "bg-success/10 text-success-foreground"
+                    : line.startsWith("-")
+                      ? "bg-destructive/10 text-destructive-foreground"
+                      : line.startsWith("@@")
+                        ? "bg-info/10 text-info-foreground"
+                        : undefined
+                }
+              >
+                {line || " "}
+              </span>
+            ))}
+          </code>
         </pre>
       </DiffPanelShell>
     );

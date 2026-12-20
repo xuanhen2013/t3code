@@ -15,6 +15,7 @@ import { useState } from "react";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
+import { Badge } from "../ui/badge";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { ModelChoice } from "../workbench/ModelChoice";
@@ -156,10 +157,12 @@ export function OrchestrationSettingsPanel({
               ),
             ];
             return (
-              <span key={name} className="inline-flex items-baseline gap-1">
-                <span className="font-medium text-foreground">{name}</span>
-                {families.length > 0 && <span className="text-2xs">{families.join(", ")}</span>}
-              </span>
+              <Badge key={name} variant="outline" size="sm" className="max-w-full">
+                <span className="truncate">{name}</span>
+                {families.length > 0 && (
+                  <span className="truncate text-muted-foreground">· {families.join(", ")}</span>
+                )}
+              </Badge>
             );
           })}
         </div>
