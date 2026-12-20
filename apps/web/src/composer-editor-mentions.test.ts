@@ -78,6 +78,19 @@ describe("collectComposerPresetMentions", () => {
     const mentions = collectComposerPresetMentions(text, presets);
     expect(mentions.map(({ start, end }) => text.slice(start, end))).toEqual(["preset:Sage"]);
   });
+
+  it("keeps exact normalized mention ranges without matching paths or longer aliases", () => {
+    const text = "@ＡＳＴＲＡ, preset:Cafe\u0301 and @Astra/file plus preset:Sage-other";
+    expect(
+      collectComposerPresetMentions(text, presets).map(({ start, end, alias }) => ({
+        source: text.slice(start, end),
+        alias,
+      })),
+    ).toEqual([
+      { source: "@ＡＳＴＲＡ", alias: "Astra" },
+      { source: "preset:Cafe\u0301", alias: "Café" },
+    ]);
+  });
 });
 
 describe("splitPromptIntoComposerSegments", () => {

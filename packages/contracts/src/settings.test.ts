@@ -70,6 +70,56 @@ describe("model preset settings", () => {
       expect(() => decodeServerSettingsPatch({ modelPresets })).toThrow();
     }
   });
+
+  it("accepts only NFKC letter, mark, number, underscore and hyphen aliases of at most 24 characters", () => {
+    for (const alias of [
+      "Astra",
+      "Café",
+      "Cafe\u0301",
+      "x\u0308yz",
+      "安全审查",
+      "coder_2",
+      "gpt-fast",
+      "Ａｓｔｒａ",
+      "𐐀".repeat(24),
+      "㍻".repeat(12),
+    ]) {
+      const input = { modelPresets: [{ ...preset, alias }] };
+      expect(() => decodeServerSettings(input), alias).not.toThrow();
+      expect(() => decodeServerSettingsPatch(input), alias).not.toThrow();
+    }
+    for (const alias of [
+      "",
+      " ",
+      " Astra",
+      "Astra ",
+      "Astra\u00a0",
+      "two words",
+      "two\twords",
+      "@Astra",
+      "＠Astra",
+      "Astra.name",
+      "Astra/path",
+      "Astra／path",
+      "Astra\\path",
+      'Astra"name',
+      "Astra'name",
+      "Astra:name",
+      "*Astra*",
+      "[Astra]",
+      "`Astra`",
+      "#Astra",
+      "Astra🔥",
+      "Astra\u200dName",
+      "x".repeat(25),
+      "𐐀".repeat(25),
+      "㍻".repeat(13),
+    ]) {
+      const input = { modelPresets: [{ ...preset, alias }] };
+      expect(() => decodeServerSettings(input), JSON.stringify(alias)).toThrow();
+      expect(() => decodeServerSettingsPatch(input), JSON.stringify(alias)).toThrow();
+    }
+  });
 });
 
 describe("storage cleanup settings", () => {

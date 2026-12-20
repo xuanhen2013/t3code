@@ -2,16 +2,19 @@ import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-m
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import { matchInlinePresetTokens } from "@t3tools/shared/modelPresets";
 import { T, useGT } from "gt-react";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 
 import { useRightPanelStore } from "~/rightPanelStore";
 import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
-import { ContextChipPopover } from "../contextChipParts";
+import { ContextChipPopover, ContextChipShell } from "../contextChipParts";
 import { Button } from "../ui/button";
 import { PopoverClose } from "../ui/popover";
 import { ModelMentionChip } from "./ModelMentionChip";
+
+type InlineChip = { start: number; end: number; node: ReactNode };
 
 function SkillInlineText(props: {
   text: string;
@@ -19,7 +22,7 @@ function SkillInlineText(props: {
   threadRef: ScopedThreadRef | undefined;
   environmentId: EnvironmentId | null;
 }) {
-  const chips: Array<{ start: number; end: number; node: ReactNode }> = [];
+  const chips: InlineChip[] = [];
   for (const { start, end, skill, rawText } of matchInlineSkills(props.text, props.skills)) {
     chips.push({
       start,
@@ -50,24 +53,45 @@ function SkillInlineText(props: {
       ),
     });
   }
-  if (chips.length === 0) {
-    return <>{props.text}</>;
+  return renderInlineChips(props.text, chips);
+}
+
+export function renderInlineChips(
+  text: string,
+  chips: InlineChip[],
+  excluded?: (start: number) => boolean,
+): ReactNode {
+  for (const { alias, start, end } of matchInlinePresetTokens(text)) {
+    if (excluded?.(start)) continue;
+    chips.push({
+      start,
+      end,
+      node: (
+        <ContextChipShell
+          key={`${start}:preset`}
+          kind="model"
+          icon={<span aria-hidden className="size-1.5 rounded-full bg-current" />}
+          label={`@${alias}`}
+        />
+      ),
+    });
   }
+  if (chips.length === 0) return text;
 
   const nodes: ReactNode[] = [];
   let cursor = 0;
   for (const chip of chips.toSorted((left, right) => left.start - right.start)) {
     if (chip.start < cursor) continue;
     if (chip.start > cursor) {
-      nodes.push(props.text.slice(cursor, chip.start));
+      nodes.push(text.slice(cursor, chip.start));
     }
     nodes.push(chip.node);
     cursor = chip.end;
   }
-  if (cursor < props.text.length) {
-    nodes.push(props.text.slice(cursor));
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
   }
-  return <>{nodes}</>;
+  return nodes;
 }
 
 export function renderSkillInlineMarkdownChildren(

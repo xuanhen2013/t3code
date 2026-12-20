@@ -228,6 +228,7 @@ import {
 } from "./chat/markdownIslands";
 import type { Element as HastElement } from "hast";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
+import { matchInlinePresetTokens } from "@t3tools/shared/modelPresets";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { splitMarkdownStreamBlocks, type MarkdownStreamBlocks } from "./chat/markdownStreamBlocks";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
@@ -1445,14 +1446,19 @@ function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
   const Tag = `h${level}` as const;
   return function MarkdownHeading({
     node: _node,
+    children,
     ...props
   }: ComponentProps<typeof Tag> & { node?: HastElement | undefined }) {
-    const { headingLevelOffset } = use(ChatMarkdownRendererContext);
+    const { headingLevelOffset, skills, threadRef, environmentId } = use(
+      ChatMarkdownRendererContext,
+    );
     return (
       <Tag
         {...props}
         aria-level={headingLevelOffset > 0 ? Math.min(level + headingLevelOffset, 6) : undefined}
-      />
+      >
+        {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
+      </Tag>
     );
   };
 }
@@ -2411,13 +2417,13 @@ function markdownRenderer(markdown: WordsHastOptions) {
 
 type ChatMarkdownComponentState = ReturnType<typeof useChatMarkdownState>["componentState"];
 
-// Paragraphs and list items turn skill and model mentions in their text into chips, except in
-// code and links, as SkillInlineText does.
+// Keep the static Markdown fast path in sync with the text that SkillInlineText turns into chips.
 function hastTextHasChip(node: HastElement, skills: ReadonlyArray<ProviderMentionSkill>): boolean {
   return node.children.some((child) =>
     child.type === "text"
       ? (skills.length > 0 && !matchInlineSkills(child.value, skills).next().done) ||
-        collectComposerModelMentions(child.value).length > 0
+        collectComposerModelMentions(child.value).length > 0 ||
+        !matchInlinePresetTokens(child.value).next().done
       : child.type === "element" &&
         child.tagName !== "code" &&
         child.tagName !== "a" &&
@@ -2475,7 +2481,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "li":
           return hastTextHasChip(node, skills);
         default:
-          return false;
+          return HEADING_LEVELS[node.tagName] !== undefined && hastTextHasChip(node, skills);
       }
     },
     staticElement: (node) => {

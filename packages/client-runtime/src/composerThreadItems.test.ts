@@ -200,5 +200,6 @@ describe("matchComposerEnvironmentItems", () => {
       }).map((item) => item.label);
     expect(labelsFor("Ada’s MacBook Pro", "ada's")).toEqual(["Ada’s MacBook Pro"]);
     expect(labelsFor("Café Mac", "cafe")).toEqual(["Café Mac"]);
+    expect(labelsFor("macbook.local", "macbook.local")).toEqual(["macbook.local"]);
   });
 });

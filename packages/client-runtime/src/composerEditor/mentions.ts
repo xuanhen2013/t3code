@@ -250,7 +250,7 @@ export function collectComposerPresetMentions(text: string, presets: readonly Mo
   const mentions: { start: number; end: number; alias: string; path: string | null }[] = [];
   matchModelPresetMentions(text, presets, (preset, start, end) => {
     const bare = text[start] === "@";
-    if (bare && (end === text.length || /[./\\]/u.test(preset.alias))) return;
+    if (bare && end === text.length) return;
     mentions.push({
       start,
       end,

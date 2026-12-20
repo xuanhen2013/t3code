@@ -21096,7 +21096,7 @@
   "5fe7d78f03ee5b08": "Escribe @ y un alias en el chat para sugerir un modelo para un subagente.",
   "e89f8f9a9c3783b1": ["No disponible · ", ["model"]],
   "e0f1d37e47a86d0f": "Este alias ya está en uso.",
-  "a43ef1f149f36af1": "Introduce un alias sin @.",
+  "a4a337a9c90e129d": "Usa de 1 a 24 caracteres entre letras, números, guiones bajos y guiones.",
   "0b5ab0399461fdbd": "Usar existente",
   "790951b4fc82052f": "Probar modelo",
   "a3eda37e8d337ebb": "Di una frase. Se omite la limpieza, así que ves exactamente lo que oyó el modelo.",

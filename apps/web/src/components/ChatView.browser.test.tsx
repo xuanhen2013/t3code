@@ -7,6 +7,7 @@ import {
 import {
   AuthSettingsWriteScope,
   AuthStandardClientScopes,
+  EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -41,6 +42,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -86,6 +88,23 @@ function acceptAttachmentUploads(): Disposable {
 
 // One input event, where typing a key at a time takes seconds on a loaded CI runner.
 const insertText = (text: string) => cdp().send("Input.insertText", { text });
+
+const machineMentionFixture = vi.hoisted(() => ({ enabled: false }));
+vi.mock(import("~/state/peerLinks"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const offered = Atom.make(true);
+  let linked: ReadonlyMap<EnvironmentId, string> | undefined;
+  return {
+    ...actual,
+    useLinkedEnvironments: (...args: Parameters<typeof actual.useLinkedEnvironments>) =>
+      machineMentionFixture.enabled
+        ? (linked ??= new Map([[EnvironmentId.make("environment-macbook"), "macbook.local"]]))
+        : actual.useLinkedEnvironments(...args),
+    offersLinkedEnvironmentsAtom: (id: EnvironmentId) =>
+      machineMentionFixture.enabled ? offered : actual.offersLinkedEnvironmentsAtom(id),
+  };
+});
 
 /** Holds every call to `method` until `release`, then ends it with `end`, until disposed. */
 class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", {}) {}
@@ -1487,6 +1506,37 @@ it("creates, renames and deletes model presets without changing their stable IDs
   await vi.waitFor(() => expect(app.writes.at(-1)).toEqual([]));
 });
 
+it("rejects invalid preset aliases in settings before sending a write", async () => {
+  await using app = await mountPresetSettings();
+  await page.getByRole("button", { name: "Add preset" }).click();
+  const alias = page.getByRole("textbox", { name: "Alias" });
+  for (const invalid of [
+    " ",
+    " Astra",
+    "Astra ",
+    "Astra\u00a0",
+    "Astra name",
+    "Astra.name",
+    "Astra/path",
+    "Astra\\path",
+    "@Astra",
+    "＠Astra",
+    'Astra"name',
+    "Astra:name",
+    "*Astra*",
+    "㍻".repeat(13),
+  ]) {
+    await alias.fill(invalid);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(alias).toHaveAttribute("aria-invalid", "true");
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    expect(app.writes).toEqual([]);
+  }
+  await alias.fill("安全审查");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(app.writes.at(-1)?.[0]?.alias).toBe("安全审查"));
+});
+
 it("preserves compatible preset options when the model changes", async () => {
   await using app = await mountPresetSettings({ presets: [savedPreset] });
   await page.getByRole("button", { name: "Model", exact: true }).click();
@@ -1579,6 +1629,7 @@ it("keeps file mentions and preset mentions distinct in the composer", async () 
       { path: "README.md", kind: "file" as const },
       { path: "Astra", kind: "file" as const },
       { path: "src/index.ts", kind: "file" as const },
+      { path: "package.json", kind: "file" as const },
     ];
     return Effect.succeed({
       entries: entries.filter(({ path }) => path.toLowerCase().includes(input.query.toLowerCase())),
@@ -1639,6 +1690,14 @@ it("keeps file mentions and preset mentions distinct in the composer", async () 
   );
 
   await clear();
+  await userEvent.keyboard("@package.json");
+  await vi.waitFor(() => expect(searched).toContain("package.json"));
+  await vi.waitFor(() =>
+    expect(options().some((option) => option.textContent?.includes("package.json"))).toBe(true),
+  );
+  expect(menu()?.textContent).not.toContain("Model presets");
+
+  await clear();
   await userEvent.keyboard("@as");
   await vi.waitFor(() => expect(options()[0]?.textContent).toContain("@Astra"));
   await userEvent.keyboard("{Enter}");
@@ -1696,8 +1755,27 @@ it("offers to save a model preset without an empty preset group", async () => {
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
   };
   await page.viewport(1400, 900);
-  const thread = threadWithHistory("no-preset-mentions", 1);
-  using _environment = installFakeEnvironment([thread], { settings: { modelPresets: [] } });
+  const history = threadWithHistory("no-preset-mentions", 1);
+  const thread = {
+    ...history,
+    items: history.items.map((item) =>
+      item.type === "user_message" ? { ...item, text: "请用 preset:旧别名 检查。" } : item,
+    ),
+  };
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  machineMentionFixture.enabled = true;
+  using _machine = {
+    [Symbol.dispose]: () => {
+      machineMentionFixture.enabled = false;
+    },
+  };
+  using _environment = installFakeEnvironment([thread], {
+    providers: [CODEX_PROVIDER, { ...CODEX_PROVIDER, instanceId: "opencode", driver: "opencode" }],
+    settings: {
+      modelPresets: [],
+      providerInstances: { opencode: { driver: "opencode", enabled: true } },
+    },
+  });
   using _search = answerRpc(WS_METHODS.projectsSearchEntries, () =>
     Effect.succeed({ entries: [], truncated: false }),
   );
@@ -1715,6 +1793,13 @@ it("offers to save a model preset without an empty preset group", async () => {
   });
   const editor = page.getByTestId("composer-editor");
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const sent = document.querySelector(".user-message-markdown");
+  const sentChip = sent?.querySelector('[data-slot="context-chip"]');
+  expect(sent?.textContent).toBe("请用 @旧别名 检查。");
+  expect(sentChip?.textContent).toBe("@旧别名");
+  expect(sentChip?.matches("button, a, [tabindex]")).toBe(false);
+  expect(sentChip?.querySelector("button, a, [tabindex]")).toBeNull();
+  expect(sent?.textContent).not.toContain("preset:");
   await userEvent.click(editor);
   await userEvent.keyboard("@");
   await vi.waitFor(() =>
@@ -1724,16 +1809,38 @@ it("offers to save a model preset without an empty preset group", async () => {
     document.querySelector('[data-composer-command-drawer="true"]')?.textContent,
   ).not.toContain("Model presets");
 
-  await userEvent.keyboard("gpt");
-  await vi.waitFor(() => {
-    const items = document.querySelectorAll<HTMLElement>(
-      '[data-composer-command-drawer="true"] [role="option"]',
-    );
-    expect(items[items.length - 1]?.textContent).toMatch(/Save a model preset/);
-  });
+  const ids = () =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-composer-command-drawer="true"] [role="option"]',
+      ),
+    ].map((item) => item.dataset.composerItemId);
+  await userEvent.keyboard("gpt-5.4");
+  await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toBe("@gpt-5.4"));
+  await vi.waitFor(() => expect(ids()).toContain("model:codex:gpt-5.4"));
+  expect(ids()).toContain("model:opencode:gpt-5.4");
+  expect(ids()).toContain("save-preset");
+  await expect.element(page.getByText(/Save a model preset/)).toBeVisible();
   expect(
     document.querySelector('[data-composer-command-drawer="true"]')?.textContent,
   ).not.toContain("Model presets");
+
+  const enterQuery = async (query: string) => {
+    await act(() => useComposerDraftStore.getState().clearComposerContent(threadRef));
+    await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef) ?? "").toBe(""));
+    await userEvent.click(editor);
+    await userEvent.keyboard(query);
+    await vi.waitFor(() => expect(readComposerDraftPrompt(threadRef)).toBe(query));
+  };
+  await enterQuery("@opencode/gpt");
+  await vi.waitFor(() => expect(ids()).toContain("model:opencode:gpt-5.4"));
+  expect(ids()).toContain("save-preset");
+  expect(
+    document.querySelector('[data-composer-command-drawer="true"]')?.textContent,
+  ).not.toContain("Model presets");
+
+  await enterQuery("@macbook.local");
+  await vi.waitFor(() => expect(ids()).toContain("environment:environment-macbook"));
 });
 
 it("opens shared notes without subagents and detaches the subscription when hidden or closed", async () => {

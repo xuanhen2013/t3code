@@ -21129,7 +21129,7 @@
   "5fe7d78f03ee5b08": "Digite @ e um apelido na conversa para sugerir um modelo para um subagente.",
   "e89f8f9a9c3783b1": ["Indisponível · ", ["model"]],
   "e0f1d37e47a86d0f": "Este apelido já está em uso.",
-  "a43ef1f149f36af1": "Digite um apelido sem @.",
+  "a4a337a9c90e129d": "Use de 1 a 24 caracteres entre letras, números, sublinhados e hífens.",
   "0b5ab0399461fdbd": "Usar existente",
   "790951b4fc82052f": "Testar modelo",
   "a3eda37e8d337ebb": "Diga uma frase. A limpeza é ignorada, então você vê exatamente o que o modelo ouviu.",

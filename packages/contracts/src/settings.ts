@@ -1482,14 +1482,14 @@ export function normalizePresetAlias(alias: string): string {
   return alias.trim().normalize("NFKC").replace(/^@/, "").toUpperCase().toLowerCase();
 }
 
+export function isValidPresetAlias(alias: string): boolean {
+  const normalized = alias.normalize("NFKC");
+  return /^[\p{L}\p{M}\p{N}_-]+$/u.test(normalized) && Array.from(normalized).length <= 24;
+}
+
 export const ModelPreset = Schema.Struct({
   id: TrimmedNonEmptyString,
-  alias: TrimmedNonEmptyString.check(
-    Schema.makeFilter(
-      (value) =>
-        Array.from(value).length <= 24 && !/[@\p{Cc}\p{Zl}\p{Zp}]/u.test(value.normalize("NFKC")),
-    ),
-  ),
+  alias: Schema.String.check(Schema.makeFilter(isValidPresetAlias)),
   providerInstanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString,
   options: Schema.Array(ProviderOptionSelection),

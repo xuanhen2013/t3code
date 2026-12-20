@@ -2,6 +2,7 @@ import "../../composer-markdown-math";
 import { isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
 import type { ServerProviderSkill } from "@t3tools/contracts";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import { markdownLinkExclusionRanges } from "@t3tools/shared/composerContextReferences";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { msg, useMessages } from "gt-react";
@@ -28,7 +29,7 @@ import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipShell } from "../contextChipParts";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { SavedSecretChip } from "./SavedSecretChip";
-import { SkillChipIcon } from "./SkillInlineText";
+import { renderInlineChips, SkillChipIcon } from "./SkillInlineText";
 
 type Theme = "light" | "dark";
 
@@ -75,13 +76,16 @@ function renderSegments(
   props: Parameters<typeof CollapsedComposerPromptPreview>[0],
   m: ReturnType<typeof useMessages>,
 ): ReactNode[] {
+  const excluded = /preset:/i.test(props.prompt) ? markdownLinkExclusionRanges(props.prompt) : [];
   let offset = 0;
   return splitPromptIntoComposerSegments(props.prompt).map((segment) => {
     const key = offset;
     offset += segment.type === "text" ? segment.text.length : segment.source.length;
     switch (segment.type) {
       case "text":
-        return segment.text;
+        return renderInlineChips(segment.text, [], (at) =>
+          excluded.some(({ start, end }) => start <= key + at && key + at < end),
+        );
       // The editor's model chip is a popover trigger, which cannot nest in the row's button.
       case "model":
         return segment.source;

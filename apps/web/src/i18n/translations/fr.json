@@ -21223,7 +21223,7 @@
   "5fe7d78f03ee5b08": "Saisissez @ et un alias dans la discussion pour suggérer un modèle à un sous-agent.",
   "e89f8f9a9c3783b1": ["Indisponible · ", ["model"]],
   "e0f1d37e47a86d0f": "Cet alias est déjà utilisé.",
-  "a43ef1f149f36af1": "Saisissez un alias sans @.",
+  "a4a337a9c90e129d": "Utilisez de 1 à 24 caractères parmi les lettres, les chiffres, les tirets bas et les traits d’union.",
   "0b5ab0399461fdbd": "Utiliser l’existant",
   "790951b4fc82052f": "Tester le modèle",
   "a3eda37e8d337ebb": "Dites une phrase. Le nettoyage est ignoré, vous voyez donc exactement ce que le modèle a entendu.",

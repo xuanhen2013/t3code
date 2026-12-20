@@ -20853,7 +20853,7 @@
   "5fe7d78f03ee5b08": "Type @ and an alias in chat to suggest a model for a subagent.",
   "e89f8f9a9c3783b1": ["Unavailable · ", ["model"]],
   "e0f1d37e47a86d0f": "This alias is already in use.",
-  "a43ef1f149f36af1": "Enter an alias without @.",
+  "a4a337a9c90e129d": "Use 1–24 letters, numbers, underscores, or hyphens.",
   "0b5ab0399461fdbd": "Use existing",
   "790951b4fc82052f": "Test model",
   "a3eda37e8d337ebb": "Say a sentence. Cleanup is skipped, so you see exactly what the model heard.",

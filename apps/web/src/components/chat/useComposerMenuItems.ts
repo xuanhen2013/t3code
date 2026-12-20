@@ -240,20 +240,21 @@ export function useComposerMenuItems({
         label: basenameOfPath(entry.path).normalize("NFC"),
         description: entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))).normalize("NFC"),
       }));
-      if (/[./]/u.test(query)) return files;
       const presets = modelMentions.presets ?? [];
       // Wait for the root listing before choosing a default for bare @.
       if (!query && presets.length && workspaceEntries.isPending && !files.length) return [];
       const prefix = normalizePresetAlias(query);
-      const matches = presets
-        .filter((preset) => normalizePresetAlias(preset.alias).startsWith(prefix))
-        .map((preset) => ({
-          id: `preset:${preset.id}`,
-          type: "preset" as const,
-          alias: preset.alias,
-          label: `@${preset.alias}`,
-          description: [modelPresetSummary(preset), preset.note].filter(Boolean).join(" · "),
-        }));
+      const matches = /[./]/u.test(query)
+        ? []
+        : presets
+            .filter((preset) => normalizePresetAlias(preset.alias).startsWith(prefix))
+            .map((preset) => ({
+              id: `preset:${preset.id}`,
+              type: "preset" as const,
+              alias: preset.alias,
+              label: `@${preset.alias}`,
+              description: [modelPresetSummary(preset), preset.note].filter(Boolean).join(" · "),
+            }));
       const models = matchComposerModelItems({
         instanceEntries: modelMentions.instanceEntries,
         modelOptionsByInstance: modelMentions.modelOptionsByInstance,

@@ -3,6 +3,7 @@ import * as Equal from "effect/Equal";
 import {
   AuthSettingsWriteScope,
   isManagedSettingPath,
+  isValidPresetAlias,
   type EnvironmentId,
   type ModelPreset,
 } from "@t3tools/contracts";
@@ -99,13 +100,15 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
             !!disabledReason(providerInstanceId, model);
           const values =
             editing?.id === id ? editing : { id, alias: preset.alias, note: preset.note ?? "" };
-          const alias = values.alias.trim();
-          const invalid =
-            !normalizePresetAlias(alias) || /[@\p{Cc}\p{Zl}\p{Zp}]/u.test(alias.normalize("NFKC"));
-          const duplicate = presets.some(
-            (other) =>
-              other.id !== id && normalizePresetAlias(other.alias) === normalizePresetAlias(alias),
-          );
+          const { alias } = values;
+          const invalid = !isValidPresetAlias(alias);
+          const duplicate =
+            !invalid &&
+            presets.some(
+              (other) =>
+                other.id !== id &&
+                normalizePresetAlias(other.alias) === normalizePresetAlias(alias),
+            );
           const persist = (patch: Partial<ModelPreset>) => {
             const next = { ...preset, ...patch };
             if (draft?.id === id && !next.alias) {
@@ -139,12 +142,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                         value={values.alias}
                         aria-invalid={duplicate || invalid}
                         autoFocus={draft?.id === id}
-                        onChange={(e) =>
-                          setEditing({
-                            ...values,
-                            alias: Array.from(e.target.value).slice(0, 24).join(""),
-                          })
-                        }
+                        onChange={(e) => setEditing({ ...values, alias: e.target.value })}
                         onBlur={commit}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.nativeEvent.isComposing)
@@ -156,7 +154,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                       <p role="alert" className="mt-1 text-xs text-destructive">
                         {duplicate
                           ? gt`This alias is already in use.`
-                          : gt`Enter an alias without @.`}
+                          : gt`Use 1–24 letters, numbers, underscores, or hyphens.`}
                       </p>
                     ) : null}
                   </div>

@@ -76,3 +76,40 @@ it("shows quotes, file mentions, context references and skills as chips", async 
   // The row is one tap target that expands the composer, so chips stay inert.
   expect(container.querySelector("button, a, [tabindex]")).toBeNull();
 });
+
+it("keeps deleted presets as inert chips while preserving Markdown code, links and non-boundaries", async () => {
+  const prompt =
+    "Ask preset:旧别名, preset:レビュー and **preset:Réviseur**. Normal prose stays visible.\n\n" +
+    "prefixpreset:Astra and preset:Astra/file; `preset:Astra` " +
+    "[preset:Astra](https://example.com/)\n\n```text\npreset:Astra\n```";
+  await using screen = await render(
+    <CollapsedComposerPromptPreview
+      prompt={prompt}
+      skills={[]}
+      contextRecords={new Map()}
+      theme="light"
+    />,
+    // The inert preview has no router-dependent children.
+    { router: false },
+  );
+  const chips = [...screen.container.querySelectorAll('[data-slot="context-chip"]')];
+  expect(chips.map((chip) => chip.textContent)).toEqual(["@旧别名", "@レビュー", "@Réviseur"]);
+  expect(screen.container.textContent).toBe(
+    "Ask @旧别名, @レビュー and **@Réviseur**. Normal prose stays visible.\n\n" +
+      "prefixpreset:Astra and preset:Astra/file; `preset:Astra` " +
+      "[preset:Astra](https://example.com/)\n\n```text\npreset:Astra\n```",
+  );
+  expect(screen.container.querySelector("button, a, [tabindex]")).toBeNull();
+
+  const plain = "Ordinary prose with no special mention.";
+  await screen.rerender(
+    <CollapsedComposerPromptPreview
+      prompt={plain}
+      skills={[]}
+      contextRecords={new Map()}
+      theme="light"
+    />,
+  );
+  expect(screen.container.textContent).toBe(plain);
+  expect(screen.container.querySelector('[data-slot="context-chip"]')).toBeNull();
+});

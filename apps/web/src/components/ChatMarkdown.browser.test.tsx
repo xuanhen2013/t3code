@@ -904,6 +904,62 @@ describe("ChatMarkdown model mentions", () => {
   });
 });
 
+describe("preset mentions in sent messages", () => {
+  it("renders deleted presets as inert chips while preserving Markdown code, links and non-boundaries", async () => {
+    setup();
+    await using screen = await renderText(
+      "# preset:Alias\n\n" +
+        "普通 preset:旧别名, preset:レビュー and **preset:Réviseur**. Normal prose stays visible.\n\n" +
+        "Not a token: prefixpreset:Astra or preset:Astra/file.\n\n" +
+        "`preset:Astra` [preset:Astra](https://example.com/)\n\n```text\npreset:Astra\n```",
+      { extensions: { userMessage: true }, skills: [] },
+    );
+    const chips = [...screen.container.querySelectorAll('[data-slot="context-chip"]')];
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      "@Alias",
+      "@旧别名",
+      "@レビュー",
+      "@Réviseur",
+    ]);
+    expect(
+      chips.every(
+        (chip) =>
+          !chip.matches("button, a, [tabindex]") &&
+          chip.querySelector("button, a, [tabindex]") === null,
+      ),
+    ).toBe(true);
+    expect(screen.container.querySelector("h1 [data-slot='context-chip']")?.textContent).toBe(
+      "@Alias",
+    );
+    expect(screen.container.querySelector("strong [data-slot='context-chip']")?.textContent).toBe(
+      "@Réviseur",
+    );
+    expect(screen.container.querySelectorAll("p")[0]?.textContent).toBe(
+      "普通 @旧别名, @レビュー and @Réviseur. Normal prose stays visible.",
+    );
+    expect(screen.container.textContent).toContain(
+      "Not a token: prefixpreset:Astra or preset:Astra/file.",
+    );
+    expect([...screen.container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "preset:Astra",
+      "preset:Astra\n",
+    ]);
+    expect(screen.container.querySelector("a")?.textContent).toBe("preset:Astra");
+
+    const plain = "Ordinary prose with no special mention.";
+    await screen.rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={plain}
+        extensions={{ userMessage: true }}
+        skills={[]}
+      />,
+    );
+    expect(screen.container.textContent).toBe(plain);
+    expect(screen.container.querySelector('[data-slot="context-chip"]')).toBeNull();
+  });
+});
+
 describe("ChatMarkdown inline code selection", () => {
   it("selects the whole line on triple-click beside a favicon link or a file chip", async () => {
     setup();

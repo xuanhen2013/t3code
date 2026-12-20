@@ -584,6 +584,33 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         const allowedDrivers = new Set<ProviderDriverKind>(providers.allowedDrivers ?? []);
         const instances = providers.instances ?? {};
 
+        assert.deepEqual(settings.modelPresets, { value: [], locked: true });
+        const saved = {
+          ...DEFAULT_SERVER_SETTINGS,
+          modelPresets: [
+            {
+              id: "preset-saved",
+              alias: "Astra",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+              options: [],
+            },
+          ],
+        };
+        const effective = policy.settings.applyLocks(saved);
+        assert.deepEqual(effective.modelPresets, []);
+        assert.deepEqual(
+          policy.settings.vetWrite(effective, effective, { modelPresets: saved.modelPresets }),
+          {
+            _tag: "Locked",
+            path: "modelPresets",
+          },
+        );
+        assert.equal(
+          policy.settings.vetWrite(effective, effective, { modelPresets: [] })._tag,
+          "Allowed",
+        );
+
         const manageableTopLevelKeys = [
           ...new Set(
             listManageableSettings().flatMap(([settingPath]) => {

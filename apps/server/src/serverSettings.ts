@@ -12,6 +12,8 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  isValidPresetAlias,
+  normalizePresetAlias,
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
@@ -637,6 +639,35 @@ function withoutWorkbenchPreferences(file: unknown): unknown {
   return cleaned ? { ...rest, projectSettingsOverrides: cleaned } : rest;
 }
 
+// Only repair aliases older versions could save. Reserve every valid name first so a
+// migrated alias cannot take over another preset's mentions, regardless of file order.
+function readLegacyPresetAliases(file: unknown): unknown {
+  if (!Predicate.isObject(file) || !Array.isArray(file.modelPresets)) return file;
+  const taken = new Set<string>();
+  for (const preset of file.modelPresets) {
+    if (typeof preset?.alias === "string" && isValidPresetAlias(preset.alias)) {
+      taken.add(normalizePresetAlias(preset.alias));
+    }
+  }
+  if (taken.size === file.modelPresets.length) return file;
+  const modelPresets = file.modelPresets.map((preset) => {
+    if (typeof preset?.alias !== "string" || isValidPresetAlias(preset.alias)) return preset;
+    const previous = preset.alias.trim();
+    const normalized = previous.normalize("NFKC");
+    if (!previous || Array.from(previous).length > 24 || /[@\p{Cc}\p{Zl}\p{Zp}]/u.test(normalized))
+      return preset;
+    const base = Array.from(normalized.replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "-")).slice(0, 24);
+    let alias = base.join("");
+    for (let index = 2; taken.has(normalizePresetAlias(alias)); index++) {
+      const suffix = "-" + index;
+      alias = base.slice(0, 24 - suffix.length).join("") + suffix;
+    }
+    taken.add(normalizePresetAlias(alias));
+    return { ...preset, alias };
+  });
+  return { ...file, modelPresets };
+}
+
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
  * legacy fields are rejected, with the cause. Pure, so the CLI reads files as the server does.
@@ -646,7 +677,9 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
-  const file = Exit.isSuccess(parsed) ? withoutWorkbenchPreferences(parsed.value) : undefined;
+  const file = Exit.isSuccess(parsed)
+    ? readLegacyPresetAliases(withoutWorkbenchPreferences(parsed.value))
+    : undefined;
   const decoded = Exit.isFailure(parsed)
     ? parsed
     : decodePersistedServerSettingsExit(

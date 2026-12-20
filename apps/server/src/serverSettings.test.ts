@@ -112,6 +112,60 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("reads older preset aliases without losing settings or rewriting the file", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const valid = {
+        id: "already-valid",
+        alias: "Team-A",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+        note: "valid preset",
+      };
+      const legacy = {
+        id: "legacy-id",
+        alias: "Team A",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        model: "retired-model",
+        options: [{ id: "serviceTier", value: "priority" }],
+        note: "legacy preset",
+      };
+      const migrated = { ...legacy, alias: "Team-A-2" };
+      const secondLegacy = { ...legacy, id: "another-legacy-id", alias: "Team/A" };
+      const secondMigrated = { ...secondLegacy, alias: "Team-A-3" };
+      for (const [presets, expected] of [
+        [
+          [valid, legacy],
+          [valid, migrated],
+        ],
+        [
+          [legacy, valid],
+          [migrated, valid],
+        ],
+        [
+          [valid, legacy, secondLegacy],
+          [valid, migrated, secondMigrated],
+        ],
+      ]) {
+        const raw = JSON.stringify({
+          environmentName: "Keep this name",
+          defaultAutoPull: true,
+          modelPresets: presets,
+        });
+        yield* fs.writeFileString(config.settingsPath, raw);
+        const loaded = yield* ServerSettingsModule.readServerSettingsFromDisk.pipe(
+          Effect.provide(ManagedPolicy.layerTest()),
+        );
+        assert.equal(loaded.environmentName, "Keep this name");
+        assert.isTrue(loaded.defaultAutoPull);
+        assert.deepEqual(loaded.modelPresets, expected);
+        assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect(
     "persists preset replacement and clearing even with managed defaults and a disconnected provider",
     () =>
