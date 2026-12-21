@@ -14,6 +14,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
@@ -67,6 +68,8 @@ const childTask = NodeId.make("task:notes-child");
 const childRun = RunId.make("run:notes-child");
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
+const appendHint =
+  "After delegation, you may use t3_memory_append for brief, verified findings or decisions other agents need. No logs or secrets.";
 
 const makeLayer = () => {
   const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-notes-service-test-" });
@@ -178,10 +181,19 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
       const ask = (text: string, createdBy: "user" | "agent" = "user") =>
         memory.prepareContext({ threadId: root, session, message: { createdBy, text } });
 
+      const empty = yield* ask("Continue");
+      expect(empty.text).toBe("");
+      yield* empty.delivered;
+
+      const astraHint =
+        'If asked to involve @Astra (preset:Astra), call delegate_task(preset="Astra", task=...) before your own investigation. Skip mere mentions or questions about the preset.';
+      expect((yield* ask("Ask @Astra")).text.split("\n")).toEqual([astraHint, appendHint]);
       const direct = yield* ask("Ask @ASTRA, then preset:Coder. @Astra can review.");
-      expect(direct.text).toContain("delegate_task");
-      expect(direct.text).toContain("Astra");
-      expect(direct.text).toContain("Coder");
+      expect(direct.text.split("\n")).toEqual([
+        astraHint,
+        'If asked to involve @Coder (preset:Coder), call delegate_task(preset="Coder", task=...) before your own investigation. Skip mere mentions or questions about the preset.',
+        appendHint,
+      ]);
 
       for (const text of [
         "Send mail to person@astra.example or read src/@Astra/file.ts",
@@ -191,12 +203,74 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
         expect((yield* ask(text)).text).toBe("");
       }
       expect((yield* ask("Ask @Astra", "agent")).text).toBe("");
+      const scheduled = yield* memory.prepareContext({
+        threadId: root,
+        session,
+        message: {
+          createdBy: "user",
+          text: "Ask @Astra",
+          scheduledTaskId: ScheduledTaskId.make("task:scheduled"),
+        },
+      });
+      expect(scheduled.text).toBe("");
 
       yield* memory.update(root, { kind: "append", requestId: "note-mention", text: "@Astra" });
       const fromNotes = yield* ask("Continue without selecting a preset.");
       expect(fromNotes.text).toContain("@Astra");
       expect(fromNotes.text).not.toContain("delegate_task");
+      expect(fromNotes.text).not.toContain("t3_memory_append");
     }).pipe(Effect.provide(makeLayer())),
+  );
+
+  it.effect("suggests only appending notes on delegated completion after an empty revision", () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const memory = yield* ThreadMemoryService.ThreadMemoryService;
+      const session = {};
+      const empty = yield* memory.prepareContext({
+        threadId: root,
+        session,
+        message: { createdBy: "user", text: "Continue" },
+      });
+      yield* empty.delivered;
+      const completion = yield* memory.prepareContext({
+        threadId: root,
+        session,
+        message: {
+          createdBy: "agent",
+          text: "Delegated task finished.",
+          delegatedCompletion: {
+            parentRunId: RunId.make("run:notes-parent"),
+            generation: 1,
+            taskIds: [childTask],
+          },
+        },
+      });
+      expect(completion.text).toBe(appendHint);
+    }).pipe(Effect.provide(makeLayer())),
+  );
+
+  it.effect(
+    "keeps preset hints without suggesting writes in plan, subagent or remote threads",
+    () =>
+      Effect.gen(function* () {
+        yield* seed;
+        const memory = yield* ThreadMemoryService.ThreadMemoryService;
+        const plan = makeThread(root, yield* DateTime.now, { interactionMode: "plan" });
+        for (const target of [
+          { threadId: root, thread: plan },
+          { threadId: child },
+          { threadId: remote },
+        ]) {
+          const context = yield* memory.prepareContext({
+            ...target,
+            session: {},
+            message: { createdBy: "user", text: "Ask @Astra" },
+          });
+          expect(context.text).toContain('preset="Astra"');
+          expect(context.text).not.toContain("t3_memory_append");
+        }
+      }).pipe(Effect.provide(makeLayer())),
   );
 
   it.effect("delivers preset hints on a real provider turn start", () =>
@@ -274,6 +348,7 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
         expect(turns[0]?.text).toContain(text);
         expect(turns[0]?.text).toContain("Provider start shared finding");
         expect(turns[0]?.text).toContain("delegate_task");
+        expect(turns[0]?.text).toContain(appendHint);
         expect(turns[0]?.text).not.toContain('preset="Coder"');
         const records = yield* orchestrator.getThreadRecords(threadId, ["messages"], {
           messageIds: [messageId],
@@ -911,6 +986,7 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
           expect(sent).toHaveLength(6);
           for (const text of sent) {
             expect(text).toContain("delegate_task");
+            expect(text).toContain(appendHint);
             expect(text).toContain("Astra");
             expect(text).not.toContain('preset="Coder"');
             expect(text).toContain(raw);
@@ -924,6 +1000,17 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
           expect((yield* projections.getProviderControlContext(root, input)).message?.text).toBe(
             raw,
           );
+
+          yield* projections.apply({
+            id: EventId.make("event:notes-plan"),
+            type: "thread.interaction-mode-updated",
+            threadId: root,
+            occurredAt: now,
+            payload: { ...(yield* projections.getThread(root)), interactionMode: "plan" },
+          });
+          yield* control.steer(input);
+          expect(sent[6]).toContain('preset="Astra"');
+          expect(sent[6]).not.toContain("t3_memory_append");
         }).pipe(Effect.provide(layerControl));
       }).pipe(Effect.provide(makeLayer())),
   );

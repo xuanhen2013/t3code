@@ -35,7 +35,7 @@ interface TurnContext {
   readonly session: object;
   readonly message: Pick<
     OrchestrationV2ConversationMessage,
-    "text" | "createdBy" | "scheduledTaskId"
+    "text" | "createdBy" | "scheduledTaskId" | "delegatedCompletion"
   >;
   readonly fresh?: boolean;
 }
@@ -71,7 +71,7 @@ export class ThreadMemoryService extends Context.Service<
 >()("t3/orchestration-v2/ThreadMemoryService") {}
 
 function presetHint(alias: string): string {
-  return `@${alias} = delegate_task(preset=${JSON.stringify(alias)}) if delegating.`;
+  return `If asked to involve @${alias} (preset:${alias}), call delegate_task(preset=${JSON.stringify(alias)}, task=...) before your own investigation. Skip mere mentions or questions about the preset.`;
 }
 
 const unavailable = () => new ThreadMemoryError({ code: "unavailable" });
@@ -257,25 +257,35 @@ const make = Effect.gen(function* () {
     input: TurnContext,
   ) {
     const { session, threadId, message } = input;
-    const lines: string[] = [];
-    if (
+    const matchedPresets =
       message.createdBy === "user" &&
       message.scheduledTaskId == null &&
       /@|preset:/i.test(message.text)
-    ) {
-      const presets = yield* settings.getSettings.pipe(
-        Effect.map((value) => value.modelPresets),
-        Effect.orElseSucceed(() => []),
-      );
-      for (const { alias } of matchModelPresetMentions(message.text, presets)) {
-        lines.push(presetHint(alias));
-      }
-    }
+        ? yield* settings.getSettings.pipe(
+            Effect.map(({ modelPresets }) => matchModelPresetMentions(message.text, modelPresets)),
+            Effect.orElseSucceed(() => []),
+          )
+        : [];
+    const lines = matchedPresets.map(({ alias }) => presetHint(alias));
     const result = yield* Effect.result(
-      family(threadId, input.thread).pipe(Effect.flatMap(({ root }) => store.get(root))),
+      Effect.gen(function* () {
+        const { root, thread } = yield* family(threadId, input.thread);
+        const { revision, blocks } = yield* store.get(root);
+        return { thread, revision, blocks };
+      }),
     );
     const previous = received.get(session);
     const revision = result._tag === "Success" ? result.success.revision : -1;
+    if (
+      result._tag === "Success" &&
+      result.success.thread.interactionMode !== "plan" &&
+      result.success.thread.lineage.relationshipToParent !== "subagent" &&
+      (matchedPresets.length > 0 || message.delegatedCompletion != null)
+    ) {
+      lines.push(
+        "After delegation, you may use t3_memory_append for brief, verified findings or decisions other agents need. No logs or secrets.",
+      );
+    }
     const hints = lines.join("\n");
     if (result._tag === "Failure") {
       lines.push(result.failure.message);
