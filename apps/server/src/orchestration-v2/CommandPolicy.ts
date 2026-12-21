@@ -70,7 +70,12 @@ type MessageDispatchMode = Extract<
 
 // Retired workers were stored as hidden workflow steps. Their coordinator can no longer
 // supervise a resumed turn. Native workflow steps have their own workflowRun.
-export function isRetiredWorkerThread(thread: OrchestrationV2ThreadProjection["thread"]): boolean {
+export function isRetiredWorkerThread(
+  thread: Pick<
+    OrchestrationV2ThreadProjection["thread"],
+    "id" | "creationSource" | "workflowRun" | "lineage"
+  >,
+): boolean {
   return (
     thread.creationSource === "server" &&
     thread.workflowRun === undefined &&
