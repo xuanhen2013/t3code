@@ -66,7 +66,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
   const fallback = resolveProjectDefaultProviderModelSelection(providers, settings, null);
   const [pending, setPending] = useState<readonly ModelPreset[] | null>(null);
   const [draft, setDraft] = useState<ModelPreset | null>(null);
-  const [editing, setEditing] = useState<{ id: string; alias: string; note: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; alias: string } | null>(null);
   // A write receipt can arrive before the settings stream. Keep using the full local table
   // until the stream catches up so a second field edit cannot undo the first one.
   if (pending && Equal.equals(pending, settings.modelPresets)) setPending(null);
@@ -79,7 +79,6 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
     update({ modelPresets: next }, { onFailed: settle });
   };
   const aliasLabel = gt({ context: "model preset name" })`Alias`;
-  const noteLabel = gt({ context: "short model preset description" })`Note`;
   return (
     <SettingsSection
       id="model-presets"
@@ -98,9 +97,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
               .get(providerInstanceId)
               ?.some((item) => item.slug === model && !item.isUnavailable) ||
             !!disabledReason(providerInstanceId, model);
-          const values =
-            editing?.id === id ? editing : { id, alias: preset.alias, note: preset.note ?? "" };
-          const { alias } = values;
+          const alias = editing?.id === id ? editing.alias : preset.alias;
           const invalid = !isValidPresetAlias(alias);
           const duplicate =
             !invalid &&
@@ -121,14 +118,13 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
           const commit = () => {
             if (editing?.id !== id || duplicate || invalid) return;
             setEditing(null);
-            if (alias !== preset.alias || values.note !== (preset.note ?? ""))
-              persist({ alias, note: values.note });
+            if (alias !== preset.alias) persist({ alias });
           };
           const label = unavailable ? gt`Unavailable · ${{ model }}` : undefined;
           return (
             <div
               key={id}
-              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-3 @[600px]:grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)_minmax(7rem,1fr)_auto]"
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-3 @[600px]:grid-cols-[minmax(9rem,14rem)_minmax(0,1fr)_auto] @[600px]:gap-3"
             >
               {canWrite ? (
                 <>
@@ -139,10 +135,10 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                         size="compact"
                         aria-label={aliasLabel}
                         placeholder={aliasLabel}
-                        value={values.alias}
+                        value={alias}
                         aria-invalid={duplicate || invalid}
                         autoFocus={draft?.id === id}
-                        onChange={(e) => setEditing({ ...values, alias: e.target.value })}
+                        onChange={(e) => setEditing({ id, alias: e.target.value })}
                         onBlur={commit}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.nativeEvent.isComposing)
@@ -203,25 +199,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                       />
                     ) : null}
                   </div>
-                  <div className="col-start-1 min-w-0 @[600px]:col-start-auto">
-                    <Input
-                      size="compact"
-                      aria-label={noteLabel}
-                      placeholder={noteLabel}
-                      value={values.note}
-                      onChange={(e) =>
-                        setEditing({
-                          ...values,
-                          note: Array.from(e.target.value).slice(0, 80).join(""),
-                        })
-                      }
-                      onBlur={commit}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
-                      }}
-                    />
-                  </div>
-                  <div className="col-start-2 row-start-1 @[600px]:col-start-4">
+                  <div className="col-start-2 row-start-1 @[600px]:col-start-3">
                     <Button
                       variant="ghost"
                       size="icon-xs"
@@ -242,7 +220,6 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                   <span className={unavailable ? "truncate text-warning" : "truncate"}>
                     {label ?? modelPresetSummary(preset)}
                   </span>
-                  <span className="truncate text-muted-foreground">{preset.note}</span>
                 </>
               )}
             </div>

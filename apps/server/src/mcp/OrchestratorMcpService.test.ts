@@ -2487,7 +2487,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     );
   });
 
-  it.effect("advertises searchable preset aliases without disclosing their notes", () =>
+  it.effect("advertises searchable preset aliases", () =>
     Effect.gen(function* () {
       const presets = Array.from({ length: 12 }, (_, index) => ({
         id: `preset-${index}`,
@@ -2495,7 +2495,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         providerInstanceId: codexInstanceId,
         model: index === 11 ? "precise-model" : "gpt-5.4",
         options: [],
-        note: "private preset note",
       }));
       const layerFor = (modelPresets: typeof presets) =>
         layerOrchestratorMcp({
@@ -2519,7 +2518,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const listed = yield* service.capabilities(scope);
         assert.include(listed.presets ?? [], "Role00");
-        assert.notInclude(JSON.stringify(listed), "private preset note");
         const byAdvertisedAlias = yield* service.capabilities(scope, { search: "@role00" });
         assert.include(byAdvertisedAlias.presets ?? [], "Role00");
         assert.deepEqual(
@@ -2532,8 +2530,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         assert.include(byAlias.presets ?? [], "Role11");
         const byModel = yield* service.capabilities(scope, { search: "precise-model" });
         assert.include(byModel.presets ?? [], "Role11");
-        assert.notInclude(JSON.stringify(byAlias), "private preset note");
-        assert.notInclude(JSON.stringify(byModel), "private preset note");
       }).pipe(Effect.provide(layerFor(presets)));
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -2665,7 +2661,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           providerInstanceId: codexInstanceId,
           model: "gpt-5.4",
           options: [{ id: "reasoningEffort", value: "max" }],
-          note: "private preset note",
         };
         const provider = providerSnapshot({
           instanceId: codexInstanceId,
@@ -2775,7 +2770,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(escalated.code, "runtime_mode_escalation_denied");
 
           const first = yield* service.delegateTask(scope, request);
-          assert.notInclude(JSON.stringify(first), preset.note);
           const parent = yield* orchestrator.getThreadProjection(parentThreadId);
           const snapshot = parent.subagents.find((task) => task.id === first.taskId);
           assert.include(snapshot, {
@@ -2819,7 +2813,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             .delegateTask(scope, { ...request, clientRequestId: "invalid-preset-option" })
             .pipe(Effect.flip);
           assert.equal(invalidOption.code, "invalid_request");
-          assert.notInclude(JSON.stringify(invalidOption), preset.note);
 
           yield* settings.updateSettings({
             modelPresets: [preset],

@@ -82,7 +82,6 @@ const makeLayer = () => {
           providerInstanceId: instanceId,
           model: "test-model",
           options: [],
-          note: "PRIVATE_PRESET_NOTE",
         },
         {
           id: "preset-coder",
@@ -183,7 +182,6 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
       expect(direct.text).toContain("delegate_task");
       expect(direct.text).toContain("Astra");
       expect(direct.text).toContain("Coder");
-      expect(direct.text).not.toContain("PRIVATE_PRESET_NOTE");
 
       for (const text of [
         "Send mail to person@astra.example or read src/@Astra/file.ts",
@@ -220,7 +218,6 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
                 providerInstanceId: instanceId,
                 model: "test-model",
                 options: [],
-                note: "PRIVATE_PRESET_NOTE",
               },
               {
                 id: "preset-coder",
@@ -278,7 +275,6 @@ it.layer(NodeServices.layer)("ThreadMemoryService", (it) => {
         expect(turns[0]?.text).toContain("Provider start shared finding");
         expect(turns[0]?.text).toContain("delegate_task");
         expect(turns[0]?.text).not.toContain('preset="Coder"');
-        expect(turns[0]?.text).not.toContain("PRIVATE_PRESET_NOTE");
         const records = yield* orchestrator.getThreadRecords(threadId, ["messages"], {
           messageIds: [messageId],
         });

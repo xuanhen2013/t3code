@@ -43,7 +43,6 @@ function PresetNodeView({ node }: NodeViewProps) {
         >
           <div className="space-y-1 p-2 text-xs">
             <p>{modelPresetSummary(preset)}</p>
-            {preset.note ? <p className="text-muted-foreground">{preset.note}</p> : null}
           </div>
         </ContextChipPopover>
       ) : (

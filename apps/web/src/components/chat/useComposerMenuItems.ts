@@ -253,7 +253,7 @@ export function useComposerMenuItems({
               type: "preset" as const,
               alias: preset.alias,
               label: `@${preset.alias}`,
-              description: [modelPresetSummary(preset), preset.note].filter(Boolean).join(" · "),
+              description: modelPresetSummary(preset),
             }));
       const models = matchComposerModelItems({
         instanceEntries: modelMentions.instanceEntries,

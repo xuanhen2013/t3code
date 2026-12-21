@@ -1493,13 +1493,6 @@ export const ModelPreset = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString,
   options: Schema.Array(ProviderOptionSelection),
-  note: Schema.optionalKey(
-    Schema.String.check(
-      Schema.makeFilter(
-        (value) => Array.from(value).length <= 80 || "Preset note exceeds 80 characters.",
-      ),
-    ),
-  ),
 });
 export type ModelPreset = typeof ModelPreset.Type;
 

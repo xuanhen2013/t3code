@@ -45,7 +45,6 @@ describe("model preset settings", () => {
     providerInstanceId: "disconnected-provider",
     model: "retired-model",
     options: [{ id: "reasoningEffort", value: "max" }],
-    note: "A human-facing reminder",
   };
 
   it("defaults to no presets and round-trips a preset whose provider or model is unavailable", () => {
@@ -53,6 +52,9 @@ describe("model preset settings", () => {
     const settings = decodeServerSettings({ modelPresets: [preset] });
     expect(settings.modelPresets).toEqual([preset]);
     expect(decodeServerSettings(encodeServerSettings(settings)).modelPresets).toEqual([preset]);
+    expect(
+      decodeServerSettings({ modelPresets: [{ ...preset, note: "Legacy note" }] }).modelPresets,
+    ).toEqual([preset]);
     expect(decodeServerSettingsPatch({ modelPresets: [] }).modelPresets).toEqual([]);
   });
 
@@ -64,7 +66,6 @@ describe("model preset settings", () => {
       [preset, duplicateId],
       [{ ...preset, alias: "@Astra" }],
       [{ ...preset, alias: "x".repeat(25) }],
-      [{ ...preset, note: "x".repeat(81) }],
     ]) {
       expect(() => decodeServerSettings({ modelPresets })).toThrow();
       expect(() => decodeServerSettingsPatch({ modelPresets })).toThrow();

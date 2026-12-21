@@ -122,7 +122,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         providerInstanceId: ProviderInstanceId.make("codex"),
         model: "gpt-5.4",
         options: [{ id: "reasoningEffort", value: "high" }],
-        note: "valid preset",
       };
       const legacy = {
         id: "legacy-id",
@@ -130,7 +129,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         providerInstanceId: ProviderInstanceId.make("codex"),
         model: "retired-model",
         options: [{ id: "serviceTier", value: "priority" }],
-        note: "legacy preset",
       };
       const migrated = { ...legacy, alias: "Team-A-2" };
       const secondLegacy = { ...legacy, id: "another-legacy-id", alias: "Team/A" };
@@ -187,7 +185,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           providerInstanceId,
           model: "retired-model",
           options: [{ id: "reasoningEffort", value: "max" }],
-          note: "old note",
         };
         const other = { ...first, id: "preset-other", alias: "Other" };
         const renamed = {

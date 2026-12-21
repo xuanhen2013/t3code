@@ -1378,7 +1378,6 @@ const savedPreset: ModelPreset = {
     { id: "reasoningEffort", value: "high" },
     { id: "serviceTier", value: "priority" },
   ],
-  note: "Review changes",
 };
 
 async function mountPresetSettings(
@@ -1478,16 +1477,8 @@ it("creates, renames and deletes model presets without changing their stable IDs
   expect(id).toBeTruthy();
   await alias.fill("Reviewer");
   await userEvent.keyboard("{Enter}");
-  const note = page.getByRole("textbox", { name: "Note" });
-  await note.fill("x".repeat(81));
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() => expect(app.writes.at(-1)![0]!.note).toBe("x".repeat(80)));
-  await note.fill("Checks the diff");
-  await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
-    expect(app.writes.at(-1)).toEqual([
-      expect.objectContaining({ id, alias: "Reviewer", note: "Checks the diff" }),
-    ]),
+    expect(app.writes.at(-1)).toEqual([expect.objectContaining({ id, alias: "Reviewer" })]),
   );
 
   await page.getByRole("button", { name: "Add preset" }).click();
@@ -1547,7 +1538,6 @@ it("preserves compatible preset options when the model changes", async () => {
       alias: savedPreset.alias,
       model: "gpt-5.5",
       options: [{ id: "reasoningEffort", value: "high" }],
-      note: savedPreset.note,
     }),
   );
 });
@@ -1558,13 +1548,13 @@ it("does not overwrite an acknowledged preset edit when the settings stream lags
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(app.writes).toHaveLength(1));
   expect(app.writes[0]![0]).toMatchObject({ id: savedPreset.id, alias: "Reviewer" });
-  await page.getByRole("textbox", { name: "Note" }).fill("Second edit");
-  await userEvent.keyboard("{Enter}");
+  await page.getByRole("button", { name: "Model", exact: true }).click();
+  await page.getByRole("option", { name: /Beta model/ }).click();
   await vi.waitFor(() => expect(app.writes).toHaveLength(2));
   expect(app.writes[1]![0]).toMatchObject({
     id: savedPreset.id,
     alias: "Reviewer",
-    note: "Second edit",
+    model: "gpt-5.5",
   });
 });
 
@@ -1573,17 +1563,14 @@ it("keeps unavailable presets intact and hides edits without settings permission
   {
     await using app = await mountPresetSettings({ presets: [retired] });
     await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
-    await page.getByRole("textbox", { name: "Note" }).fill("Still useful");
+    await page.getByRole("textbox", { name: "Alias" }).fill("Retired");
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() =>
-      expect(app.writes.at(-1)).toEqual([{ ...retired, note: "Still useful" }]),
-    );
+    await vi.waitFor(() => expect(app.writes.at(-1)).toEqual([{ ...retired, alias: "Retired" }]));
   }
   {
     await using app = await mountPresetSettings({ presets: [retired], readOnly: true });
     await expect.element(page.getByText("@Astra")).toBeVisible();
     await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
-    await expect.element(page.getByText("Review changes")).toBeVisible();
     await expect.element(page.getByText("Read only", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Alias" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Add preset" })).not.toBeInTheDocument();
