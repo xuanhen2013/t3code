@@ -19,12 +19,31 @@ const answers = (...values: Array<boolean | null>) => {
 describe("web runtime relay telemetry policy", () => {
   it.each([
     {
+      surface: "desktop with telemetry forced on and full tier",
+      desktopBridge: { getRelayTelemetryEnabled: () => true },
+      server: true,
+      tier: "full" as const,
+      forced: true,
+    },
+    {
       surface: "desktop opt-out",
       desktopBridge: { getRelayTelemetryEnabled: () => false },
     },
     {
       surface: "desktop enabled",
       desktopBridge: { getRelayTelemetryEnabled: () => true },
+    },
+    {
+      surface: "desktop enabled while this device's level is still loading",
+      desktopBridge: { getRelayTelemetryEnabled: () => true },
+      tier: null,
+      exports: false,
+    },
+    {
+      surface: "desktop enabled with this device at Off",
+      desktopBridge: { getRelayTelemetryEnabled: () => true },
+      tier: "off" as const,
+      exports: false,
     },
     {
       surface: "desktop opt-out found in the login shell",
@@ -47,9 +66,14 @@ describe("web runtime relay telemetry policy", () => {
   ])("keeps $surface relay spans local", async (surface) => {
     const { desktopBridge } = surface;
     vi.resetModules();
-    vi.stubEnv("T3CODE_TELEMETRY_ENABLED", "false");
-    vi.stubEnv("T3CODE_OTEL_SDK_DISABLED", "true");
-    vi.stubEnv("OTEL_SDK_DISABLED", "true");
+    vi.stubEnv(
+      "T3CODE_TELEMETRY_ENABLED",
+      "forced" in surface && surface.forced ? "true" : "false",
+    );
+    vi.stubEnv("T3CODE_TELEMETRY_TIER", "full");
+    const sdkDisabled = "forced" in surface && surface.forced ? "false" : "true";
+    vi.stubEnv("T3CODE_OTEL_SDK_DISABLED", sdkDisabled);
+    vi.stubEnv("OTEL_SDK_DISABLED", sdkDisabled);
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_URL", "https://telemetry.example.test/v1/traces");
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_DATASET", "relay-test");
     vi.stubEnv("VITE_RELAY_OTLP_TRACES_TOKEN", "test-token");
@@ -63,9 +87,10 @@ describe("web runtime relay telemetry policy", () => {
     // Re-import after setting runtime policy: static initialization creates the exporter layer.
     const { runtime: freshRuntime } = await import("./runtime");
     const { setDelegate } = await import("../observability/clientTracer");
-    if ("server" in surface) {
-      (await import("../cloud/publicConfig")).setServerRelayTelemetry(surface.server);
-    }
+    const publicConfig = await import("../cloud/publicConfig");
+    if ("server" in surface) publicConfig.setServerRelayTelemetry(surface.server);
+    // Relay traces also need this device's own telemetry level.
+    publicConfig.setClientTelemetryTier("tier" in surface ? surface.tier : "minimal");
     const userSpans: Array<string> = [];
 
     try {

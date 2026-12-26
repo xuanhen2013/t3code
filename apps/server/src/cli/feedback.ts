@@ -6,7 +6,9 @@ import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
-import { Command, Flag, GlobalFlag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerConfig from "../config.ts";
 import { readFeedbackReports } from "../feedback/FeedbackList.ts";
@@ -150,7 +152,7 @@ export const feedbackCommand = Command.make("feedback", {
   ),
 }).pipe(
   Command.withDescription(
-    "Send feedback about T3 Code to the T3 team. Set Agent feedback to Automatic in Settings > Maintenance to send from the CLI. To review a report first, ask your agent in a thread.",
+    "Save feedback on this host. Nothing is sent to T3. Set Agent feedback to Automatic in Settings > Maintenance to save from the CLI. To review a report first, ask your agent in a thread.",
   ),
   Command.withHandler(({ baseDir, kind, subject, expected, actual, workaround }) =>
     withThreadTools(

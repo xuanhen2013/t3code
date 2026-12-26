@@ -1,7 +1,8 @@
 import { T, msg, useMessages, useGT } from "gt-react-native";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 import {
   feedbackCardPreview,
+  feedbackStorageNote,
   feedbackConversationHint,
   feedbackPreviewFields,
   feedbackRequestDisplay,
@@ -14,11 +15,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  AgentFeedbackPreview,
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+import type { AgentFeedbackPreview } from "@t3tools/contracts/agentFeedback";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
@@ -30,7 +29,7 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-const TITLE = msg("Feedback for the T3 team");
+const TITLE = msg("Agent feedback");
 const LOCK_SYMBOL: AppSymbolName = { ios: "lock", android: "lock" };
 
 export function FeedbackRequestCard(props: {
@@ -80,6 +79,7 @@ function PendingFeedbackRequest(props: {
     label: "answer feedback request",
     reportFailure: false,
   });
+  const canSave = useAtomValue(serverEnvironment.localFeedbackAtom(props.environmentId));
   const canAnswer = useAtomValue(
     serverEnvironment.answerFeedbackRequest.permissionAtom(props.environmentId),
   );
@@ -90,7 +90,7 @@ function PendingFeedbackRequest(props: {
   const inFlight = useRef(false);
 
   const send = async (reply: "send" | "decline") => {
-    if (inFlight.current) return;
+    if (inFlight.current || (reply === "send" && !canSave)) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -107,7 +107,7 @@ function PendingFeedbackRequest(props: {
       setSubmitting(false);
     });
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-    pipe(
+    Function.pipe(
       squashAtomCommandFailure(result),
       (failure) => feedbackRequestFailureMessage(failure, m),
       setError,
@@ -118,13 +118,13 @@ function PendingFeedbackRequest(props: {
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="gap-1">
         <Text className="font-t3-bold text-base text-foreground">
-          <T>Send this report to the T3 team?</T>
+          <T>Agent feedback</T>
         </Text>
         <Text className="font-sans text-xs text-foreground-muted">
-          <T>This is everything that leaves your machine. Nothing is sent unless you tap Send.</T>
+          {feedbackStorageNote(canSave, m)}
         </Text>
       </View>
-      {props.item.conversationTrace !== undefined ? (
+      {canSave && props.item.conversationTrace !== undefined ? (
         <View className="flex-row items-center gap-3">
           <View className="flex-1 gap-0.5">
             <Text className="font-sans text-sm text-foreground">
@@ -149,18 +149,18 @@ function PendingFeedbackRequest(props: {
         </Text>
       ) : !canAnswer ? (
         <Text className="font-sans text-xs text-foreground-muted">
-          <T>Only someone who can run agents on this machine can send or decline it.</T>
+          <T>Read-only</T>
         </Text>
       ) : null}
       <Button
-        label={gt`Send`}
+        label={gt`Save`}
         tone="primary"
         fullWidth
-        disabled={submitting || !canAnswer}
+        disabled={submitting || !canAnswer || !canSave}
         onPress={() => void send("send")}
       />
       <Button
-        label={gt`Don't send`}
+        label={gt`Decline`}
         tone="text"
         disabled={submitting || !canAnswer}
         onPress={() => void send("decline")}

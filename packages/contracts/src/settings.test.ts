@@ -38,6 +38,15 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("defaults telemetry off while decoding older saved tiers", () => {
+  for (const decode of [decodeClientSettings, decodeServerSettings]) {
+    expect(decode({}).telemetryTier).toBe("off");
+    expect(decode({ telemetryTier: "minimal" }).telemetryTier).toBe("minimal");
+    expect(decode({ telemetryTier: "full" }).telemetryTier).toBe("full");
+    expect(decode({ telemetryTier: "unrecognized" }).telemetryTier).toBe("off");
+  }
+});
+
 describe("model preset settings", () => {
   const preset = {
     id: "preset-astra",

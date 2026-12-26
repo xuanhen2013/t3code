@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { collectComposerPresetMentions } from "@t3tools/client-runtime/composer-editor/mentions";
 import { serializeEditorDoc } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
-import type { EnvironmentId, ModelPreset } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelPreset } from "@t3tools/contracts/settings";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { Node, type Editor } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { use, useEffect } from "react";
 import { filesystemEnvironment } from "~/state/filesystem";
 import { serverEnvironment } from "~/state/server";

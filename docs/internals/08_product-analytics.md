@@ -1,54 +1,34 @@
-# Product analytics
+# Product analytics in the no-telemetry build
 
-The server owns analytics delivery, opt-out, and identity for every connected client. Clients never
-load an analytics browser SDK, and visiting hosted web without an authenticated connection does not
-count as product use.
+The server reports both telemetry tiers as `off` with an environment lock named
+`no-telemetry`. The wire schemas still accept upstream tiers so clients can connect to servers
+with other versions. Neither a saved choice, a managed policy, a shell variable nor a client
+request can enable uploads in this build.
 
-## Identity
+## Boundaries
 
-- **`distinct_id` is the install id.** Both are the hash of a random id persisted in the state
-  directory. Events carry it under both names because older builds derived `distinct_id` from the
-  Codex or Claude sign-in files, so the ingest side counts installs by `installId`.
-- **Identity never comes from a provider.** Do not read a provider's sign-in files or derive an id
-  or owner from a user's OpenAI, Claude, or other provider account, even hashed: users did not sign
-  in to those to be identified by T3 Code.
-- **Resolve owners at query time.** `install.owner_observed` links installs to owners (Connect
-  account, client device). Two Connect accounts are never merged as one person.
-- **Hash everywhere with [one helper](../../packages/shared/src/telemetryId.ts).** Clients and
-  servers hash with the same SHA-256 helper so IDs correlate; the server accepts only hashes from
-  clients.
+- [AnalyticsService](../../apps/server/src/telemetry/AnalyticsService.ts) returns a fixed status and
+  rejects tier changes. Recording events, errors or account and device observations never creates
+  an identity, a queue, a background worker or a transport.
+- Web, desktop and mobile clients omit analytics dimensions and device identifiers from WebSocket
+  handshakes. Authentication, authorization and protocol negotiation still use their own fields.
+  Clients do not synchronize telemetry settings across hosts.
+- The [Relay tracing layer](../../packages/shared/src/relayTracing.ts) installs no exporter. Neither
+  a build-time credential nor a runtime endpoint can turn it on. Mobile crash and startup uploads
+  and task-cache telemetry are disabled as well.
+- [Agent feedback](../../apps/server/src/feedback/FeedbackStore.ts) is stored on the host with
+  `sent = 0`. A requested report is saved only on approval. Clients offer feedback settings and
+  approval only for hosts that advertise local-only behavior. Older records retain their original
+  delivery status.
 
-## Attribution boundaries
+## Diagnostics and checks
 
-- Client dimensions (`surface`, etc.) belong to the event's WebSocket connection, never a
-  server-global "current client". Keep client and server dimensions separate, and leave missing
-  client metadata unknown rather than backfilling from server properties.
-- Active-use reports count `client.turn.requested` (deduplicated by command ID), not connections
-  (T3 Connect sessions renew hourly).
+An operator can still configure a personal OTLP receiver for diagnostic traces, logs and metrics.
+The receiver settings are independent of product telemetry. See
+[telemetry and diagnostics](../user/telemetry.md) for configuration and for the separate mobile
+notification feature.
 
-## Collection boundary and delivery
-
-- Payloads stay strictly to product metadata, closed contract enums, and normalized measurements:
-  never attach prompts, file paths, credentials, raw provider payloads, device names, conversation
-  IDs, or user-named provider instance IDs. Models in the bundled manifest or a vendor's own
-  model list report their catalog slug, with aliases and routed IDs mapped to it. Any other model
-  ID can name a user, a deployment, or a local file, so it reports only `custom:<driver>`.
-- The sole exception is opt-in `agent.feedback`, which
-  [`FeedbackService`](../../apps/server/src/feedback/FeedbackService.ts) scrubs of paths, private
-  values, and secret-shaped strings, and only attaches bounded conversation traces when the user
-  explicitly previews and sends them. Each report is sent under its own id without `installId` or
-  host properties, in a request of its own, so it links to no install or other report; reports sent
-  without a preview carry only their categories and the closed code of the tool failure they
-  follow. With no install to count, the machine dedupes instead: it sends one such report per
-  subject and code a day and keeps repeats local, so a day's reports of a problem count machines.
-- A declared tool failure reaches the MCP result as its message alone. Its code is only known where
-  the handler fails, so [`ToolFailures.ts`](../../apps/server/src/mcp/ToolFailures.ts) carries it
-  to `mcp.tool.invoked` and to feedback; reading it from the result reports `unknown`.
-- Delivery ([`AnalyticsService.ts`](../../apps/server/src/telemetry/AnalyticsService.ts)) attaches a
-  UUID per event, backs off on failure, and drops batches after bounded retries so a stuck batch
-  cannot loop forever.
-- Dev-runner servers and servers on CI runners disable telemetry (and relay tracing) by default so
-  they do not inflate install counts. CI detection is `isCiEnvironment` in
-  [`otelEnvironment.ts`](../../packages/shared/src/otelEnvironment.ts). An explicit
-  `T3CODE_TELEMETRY_ENABLED=true` overrides both defaults; a managed policy that denies telemetry
-  overrides everything.
+When updating from upstream, exercise the forced-on and full-tier tests with the OTel SDK enabled.
+Check that no product request or identity file appears and that an explicitly configured OTLP
+receiver still works. Keep the settings lock, client handshake filtering and desktop request
+blocker covered independently of the server's disabled analytics service.

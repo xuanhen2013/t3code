@@ -1,12 +1,12 @@
+import { type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
-  canonicalJsonDigest,
   MemoryBlock,
   ThreadMemoryError,
-  type ThreadId,
   type ThreadMemoryChange,
   type ThreadMemorySnapshot,
   type ThreadMemoryUpdateResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadMemory";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -5,13 +5,13 @@ import {
   deriveSubagentBoardGroups,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isOrchestrationV2WorkActive,
   orchestrationV2SubagentDisplayStatus,
   type OrchestrationV2Subagent,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { useGT, useMessages } from "gt-react";
 import {
   ArrowLeftRightIcon,

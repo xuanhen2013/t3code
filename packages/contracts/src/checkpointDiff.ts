@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as Struct from "effect/Struct";
 
-import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonBlankString, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ReviewDiffFileStat } from "./review.ts";
 
 /** Ends a checkpoint diff the server cut off at its output size limit. */
@@ -26,7 +26,7 @@ export const TurnCountRange = Schema.Struct({
 export const ThreadTurnRepositoryDiff = Schema.Struct({
   name: TrimmedNonEmptyString,
   /** The project's tracked path; matches the checkpoint scope's `repositoryPath`. */
-  repositoryPath: TrimmedNonEmptyString,
+  repositoryPath: NonBlankString,
   /** The repository folder from the thread's cwd, `/`-separated; may start with `../`. */
   relativePath: Schema.String,
   /** Paths are relative to the repository, as Git prints them. */
@@ -54,7 +54,7 @@ const CheckpointDiffView = Schema.Union([
     kind: Schema.Literal("file"),
     path: Schema.NonEmptyString,
     previousPath: Schema.NullOr(Schema.NonEmptyString),
-    repositoryPath: Schema.optionalKey(TrimmedNonEmptyString),
+    repositoryPath: Schema.optionalKey(NonBlankString),
   }),
 ]);
 

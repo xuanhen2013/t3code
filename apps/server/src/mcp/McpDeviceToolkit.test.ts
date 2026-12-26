@@ -1,18 +1,19 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
-  DeviceHostUnavailableError,
-  DeviceId,
-  DeviceOperationError,
   EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  DeviceHostUnavailableError,
+  DeviceId,
+  DeviceOperationError,
+} from "@t3tools/contracts/device";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
@@ -22,8 +23,10 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -317,11 +320,9 @@ it.effect("a failure whose result is only its message still reports its code", (
         Layer.provide(
           Layer.succeed(
             AnalyticsService.AnalyticsService,
-            AnalyticsService.AnalyticsService.of({
-              record: (event, properties) =>
-                Deferred.succeed(recorded, { event, properties: properties ?? {} }),
-              flush: Effect.void,
-            }),
+            makeTestAnalytics((event, properties) =>
+              Deferred.succeed(recorded, { event, properties: properties ?? {} }),
+            ),
           ),
         ),
         Layer.provideMerge(ToolFailures.layer),
@@ -767,6 +768,26 @@ describe("device targeting across hosts", () => {
         expect(byLabel.structuredContent).toMatchObject({ device: { hostId: "mac-mini" } });
       }),
     ),
+  );
+
+  it.effect.each(["request_failed", "hub_rejected"] as const)(
+    "points a %s screenshot at the bound agent-device command",
+    (reason) =>
+      run(
+        [session("mac-mini", "MAC-UDID", "ios")],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+            expect(result.isError).toBe(true);
+            expect(text(result)).toMatch(/agent-device.*screenshot/);
+          }),
+        {
+          screenshot: () =>
+            Effect.fail(
+              new DeviceOperationError({ operation: "screenshot", reason, cause: "hub failure" }),
+            ),
+        },
+      ),
   );
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>

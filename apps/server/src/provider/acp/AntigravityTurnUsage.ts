@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import type { OrchestrationV2RecordedModelUsage } from "@t3tools/contracts";
+import type { OrchestrationV2RecordedModelUsage } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { durationFieldMs, fields, nested, numberAt, textAt } from "../antigravityProtobuf.ts";

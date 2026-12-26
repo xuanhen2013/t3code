@@ -1,11 +1,15 @@
 # Telemetry and diagnostics
 
 This build disables product usage uploads, built-in Relay connection trace exports, and mobile
-crash and startup reporting. Environment variables that enable T3 telemetry do not enable those
-uploads in this build.
+crash and startup reporting. The telemetry level is locked to **Off**. Saved settings, fleet sync,
+managed policy and environment variables (including `T3CODE_TELEMETRY_ENABLED=true` and
+`T3CODE_TELEMETRY_TIER=full`) cannot enable these uploads. This build does not create a telemetry
+install or device ID, send account identifiers for analytics, or sync a telemetry choice to other hosts.
 
-Feedback prepared with **Agent feedback** or `t3 feedback` stays on your machine because this
-build disables the upload used by that feature. Use `t3 feedback list` to inspect saved reports.
+**Agent feedback** and `t3 feedback` save reports on the host running this build. Nothing is sent
+to T3. When you ask for a report, you can review it and choose whether to include conversation
+text before saving it. Run `t3 feedback list` on the host to inspect saved reports. Clients only
+enable feedback settings and saving on hosts that confirm uploads are disabled by this build.
 
 ## Agent activity for mobile notifications
 

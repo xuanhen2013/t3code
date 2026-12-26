@@ -1,12 +1,9 @@
 import { randomUUID, cn } from "~/lib/utils";
 import * as Equal from "effect/Equal";
-import {
-  AuthSettingsWriteScope,
-  isManagedSettingPath,
-  isValidPresetAlias,
-  type EnvironmentId,
-  type ModelPreset,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { isValidPresetAlias, type ModelPreset } from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { normalizePresetAlias } from "@t3tools/shared/modelPresets";
 import { useGT } from "gt-react";
@@ -62,7 +59,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
     useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, settings, null);
   const options = getCustomModelOptionsByInstance(settings, providers);
-  const disabledReason = useScopedModelDisabledReason(settings, entries);
+  const disabledReason = useScopedModelDisabledReason("defaultModelSelection", settings, entries);
   const fallback = resolveProjectDefaultProviderModelSelection(providers, settings, null);
   const [pending, setPending] = useState<readonly ModelPreset[] | null>(null);
   const [draft, setDraft] = useState<ModelPreset | null>(null);

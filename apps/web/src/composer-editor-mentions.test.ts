@@ -1,12 +1,8 @@
 import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
-import {
-  EnvironmentId,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
-  type AssistantCitation,
-  type ModelPreset,
-} from "@t3tools/contracts";
+import { type AssistantCitation } from "@t3tools/contracts/assistantCitations";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ModelPreset } from "@t3tools/contracts/settings";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { composerMathRanges } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";

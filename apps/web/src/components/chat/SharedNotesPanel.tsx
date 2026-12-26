@@ -1,9 +1,9 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   MemoryBlock,
-  ScopedThreadRef,
   ThreadMemoryChange,
   ThreadMemorySnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadMemory";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react";

@@ -1,22 +1,29 @@
+import {
+  supportsLocalFeedback,
+  localFeedbackDescriptions,
+  feedbackStorageNote,
+} from "@t3tools/client-runtime/feedback-request";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
-import { AuthSettingsWriteScope, codexMcpToolApprovalKey } from "@t3tools/contracts";
-import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
+  codexMcpToolApprovalKey,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type AgentFeedbackMode,
-  type EnvironmentId,
-  isManagedSettingPath,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
-  type ThreadEnvMode,
-  type WorktreeSubmodules,
-  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppText as Text } from "../../components/ui/AppText";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useRef, useState } from "react";
@@ -201,7 +208,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
+    useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const projectSelected = selectedProjectKey !== null;
@@ -319,9 +327,11 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       >
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
-            {projectSelected
-              ? gt`Select a project with a checkout on a connected environment.`
-              : gt`Use the filter above to select a connected environment.`}
+            {scopeConfigPending
+              ? gt`Loading…`
+              : projectSelected
+                ? gt`Select a project with a checkout on a connected environment.`
+                : gt`Use the filter above to select a connected environment.`}
           </Text>
         ) : (
           <>
@@ -652,7 +662,11 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     {selectedTargets.map((target) => (
                       <SettingsRow
                         key={target.environmentId}
-                        icon="server.rack"
+                        icon={
+                          ENVIRONMENT_MACHINE_SYMBOLS[
+                            resolveEnvironmentMachineKind(target.serverConfig)
+                          ]
+                        }
                         label={target.label}
                         value={gt`Server and provider updates`}
                         onPress={() =>
@@ -724,16 +738,16 @@ const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   readonly label: string;
   readonly description: string;
 }> = [
-  { mode: "off", label: msg("Off"), description: msg("Agents send no feedback to the T3 team.") },
+  { mode: "off", label: msg("Off"), description: localFeedbackDescriptions.off },
   {
     mode: "on-request",
     label: msg("When I ask"),
-    description: msg("When you ask, you see a short report and send it if you approve."),
+    description: localFeedbackDescriptions["on-request"],
   },
   {
     mode: "auto",
     label: msg("Automatic"),
-    description: msg("Agents also report T3 Code problems they hit on their own."),
+    description: localFeedbackDescriptions.auto,
   },
 ];
 
@@ -747,8 +761,8 @@ function AgentFeedbackSection({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const supported = targets.filter(
-    (environment) => environment.serverConfig.environment.capabilities.agentFeedback === true,
+  const supported = targets.filter((environment) =>
+    supportsLocalFeedback(environment.serverConfig),
   );
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "agentFeedback update",
@@ -792,13 +806,7 @@ function AgentFeedbackSection({
           </SettingsSection>
         );
       })}
-      <Text className="px-2 text-sm text-foreground-muted">
-        <T>
-          Reports go to the T3 team. A report you ask for is shown to you first in a card, with an
-          outline of recent turns. Turn on Include the conversation there to add the messages of the
-          turns the report is about.
-        </T>
-      </Text>
+      <Text className="px-2 text-sm text-foreground-muted">{feedbackStorageNote(true, m)}</Text>
     </View>
   );
 }

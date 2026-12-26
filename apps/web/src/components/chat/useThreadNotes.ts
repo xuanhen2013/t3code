@@ -1,10 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  ScopedThreadRef,
-  ThreadMemoryChange,
-  ThreadMemorySnapshot,
-  OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadMemoryChange, ThreadMemorySnapshot } from "@t3tools/contracts/threadMemory";
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 import { randomUUID } from "~/lib/utils";

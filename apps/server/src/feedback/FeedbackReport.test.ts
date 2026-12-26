@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import type { Command } from "effect/cli";
+import type * as Command from "effect/cli/Command";
 
 import { makeCli } from "../binCli.ts";
 import { resolveFeedbackSubject } from "./FeedbackReport.ts";
@@ -23,6 +23,17 @@ describe("resolveFeedbackSubject", () => {
       const paths = listedPaths(yield* makeCli({ cloudEnabled: true }), "");
       expect(paths).toContain("t3 thread send");
       expect(paths.filter((path) => resolveFeedbackSubject(path, []) !== path)).toEqual([]);
+    }),
+  );
+
+  it.effect("describes the feedback CLI command as local-only", () =>
+    Effect.gen(function* () {
+      const cli = yield* makeCli({ cloudEnabled: true });
+      const feedback = cli.subcommands
+        .flatMap((group) => group.commands)
+        .find((command) => command.name === "feedback");
+      expect(feedback?.description).toMatch(/local|on this (?:computer|machine|host)/i);
+      expect(feedback?.description).not.toMatch(/send.{0,80}(?:T3 team|developers)/i);
     }),
   );
 

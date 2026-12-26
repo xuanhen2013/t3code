@@ -299,6 +299,7 @@ describe("isRelayTracingEnabled", () => {
       Effect.gen(function* () {
         const env = {
           T3CODE_TELEMETRY_ENABLED: "true",
+          T3CODE_TELEMETRY_TIER: "full",
           T3CODE_OTEL_SDK_DISABLED: "false",
           OTEL_SDK_DISABLED: "true",
           OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
@@ -342,4 +343,27 @@ describe("isRelayTracingEnabled", () => {
       );
     }),
   );
+});
+
+describe("resolveTelemetryStatus", () => {
+  it.each([
+    { env: {}, configuredTier: undefined },
+    { env: {}, configuredTier: "full" as const },
+    {
+      env: { T3CODE_TELEMETRY_ENABLED: "true", T3CODE_TELEMETRY_TIER: "full" },
+      configuredTier: "full" as const,
+    },
+    { env: { CI: "true", T3CODE_TELEMETRY_ENABLED: "true" }, configuredTier: "minimal" as const },
+    { env: { DO_NOT_TRACK: "1" }, configuredTier: "full" as const, deniedByPolicy: "Acme" },
+  ])("locks product telemetry off regardless of settings and opt-ins (%o)", (input) => {
+    assert.deepStrictEqual(OtelEnvironment.resolveTelemetryStatus(input), {
+      effectiveTier: "off",
+      configuredTier: "off",
+      lockedBy: "environment",
+      lockDetail: "no-telemetry",
+    });
+    assert.isFalse(
+      OtelEnvironment.isRelayTracingEnabled(input.env, { configuredTier: input.configuredTier }),
+    );
+  });
 });

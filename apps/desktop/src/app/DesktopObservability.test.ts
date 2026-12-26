@@ -263,6 +263,43 @@ describe("DesktopObservability", () => {
     ),
   );
 
+  it.effect("exports user-configured OTLP traces while product telemetry is disabled", () => {
+    const requests: Array<ExportedRequest> = [];
+    const endpoint = "https://collector.example.com/v1/traces";
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-user-otlp-test-",
+      });
+      const layerEnvironment = layerEnvironmentFor(baseDir);
+      yield* Effect.scoped(
+        Effect.void.pipe(
+          Effect.withSpan("user.configured.trace"),
+          Effect.provide(DesktopObservability.layer.pipe(Layer.provideMerge(layerEnvironment))),
+        ),
+      );
+      assert.isTrue(requests.some(({ url }) => url === endpoint));
+      assert.isTrue(requests.every(({ url }) => url === endpoint));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          layerCollector(requests),
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                T3CODE_TELEMETRY_ENABLED: "true",
+                T3CODE_TELEMETRY_TIER: "full",
+                OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: endpoint,
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
   it.effect("stops every export when the OpenTelemetry SDK is disabled", () => {
     const requests: Array<ExportedRequest> = [];
     return Effect.gen(function* () {

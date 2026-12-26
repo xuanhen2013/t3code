@@ -1,10 +1,10 @@
+import { supportsLocalFeedback } from "@t3tools/client-runtime/feedback-request";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { Spinner } from "../components/ui/spinner";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
 import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
@@ -17,7 +17,10 @@ import {
 import { useEnvironments } from "../state/environments";
 import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "../components/settings/SettingsScopeSentence";
-import { SettingsPageContainer } from "../components/settings/settingsLayout";
+import {
+  SettingsLoadingNotice,
+  SettingsPageContainer,
+} from "../components/settings/settingsLayout";
 import { useRenderedSettingsPathname } from "../components/settings/useRenderedSettingsPathname";
 import {
   redirectSettingsEntry,
@@ -63,14 +66,13 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
           .filter(
             (environment) =>
               environment.connection.phase === "connected" &&
-              environment.serverConfig?.environment.capabilities.agentFeedback === true,
+              supportsLocalFeedback(environment.serverConfig),
           )
           .map((environment) => environment.environmentId),
         isTargetAvailable:
           connectedEnvironments.length > 0 &&
-          connectedEnvironments.every(
-            (environment) =>
-              environment.serverConfig?.environment.capabilities.agentFeedback === true,
+          connectedEnvironments.every((environment) =>
+            supportsLocalFeedback(environment.serverConfig),
           ),
       }
     : null;
@@ -132,10 +134,7 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   if (scope.kind === "environment" && configPending) {
     return (
       <SettingsPageContainer>
-        <p role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner size="sm" tone="muted" aria-hidden />
-          <T>Loading…</T>
-        </p>
+        <SettingsLoadingNotice />
       </SettingsPageContainer>
     );
   }

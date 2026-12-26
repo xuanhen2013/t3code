@@ -5,7 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { EnvironmentAuthInvalidError } from "@t3tools/contracts";
+import { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import {
   bootstrapRemoteBearerSession,
   exchangeRemoteDpopAccessToken,
@@ -211,9 +211,7 @@ describe("remote environment authorization", () => {
         connectionMethod: "relay",
       }).pipe(provideRemoteHttp(fetch.fetchFn));
 
-      expect(url).toBe(
-        "wss://remote.example.com/ws?wsTicket=ws-ticket&clientSurface=mobile&clientAppVersion=1.2.3&clientDeviceType=phone&clientOs=Android&clientOsMajorVersion=15&clientDeviceModel=Pixel+9&connectionMethod=relay",
-      );
+      expect(url).toBe("wss://remote.example.com/ws?wsTicket=ws-ticket");
     }),
   );
 
@@ -243,13 +241,23 @@ describe("remote environment authorization", () => {
 
       const url = new URL(connection.socketUrl);
       expect(connection.socketHeaders).toEqual({ authorization: "Bearer synthetic-bearer-token" });
-      expect(connection.socketUrl).toBe(
-        "wss://remote.example.com/ws?clientSurface=mobile&clientAppVersion=1.2.3&clientDeviceType=phone&clientOs=Android&clientOsMajorVersion=15&clientDeviceModel=Pixel+9&connectionMethod=direct",
-      );
+      expect(connection.socketUrl).toBe("wss://remote.example.com/ws");
       expect(url.searchParams.has("clientOwner")).toBe(false);
       expect(url.searchParams.has("clientDevice")).toBe(false);
       expect(connection.socketUrl).not.toContain("synthetic-account-id");
       expect(connection.socketUrl).not.toContain("synthetic-device-id");
+    }),
+  );
+
+  it.effect("removes stale analytics parameters from a supplied socket URL", () =>
+    Effect.gen(function* () {
+      const connection = yield* resolveDirectBearerWebSocketConnection({
+        wsBaseUrl:
+          "wss://remote.example.com/ws?clientSurface=web&clientOs=Linux&clientLabs=one&clientOwner=owner&clientDevice=device&connectionMethod=relay&keep=1",
+        bearerToken: "bearer-token",
+      });
+      expect(connection.socketUrl).toBe("wss://remote.example.com/ws?keep=1");
+      expect(connection.socketHeaders).toEqual({ authorization: "Bearer bearer-token" });
     }),
   );
 
@@ -284,9 +292,7 @@ describe("remote environment authorization", () => {
         },
         { method: "GET", url: "https://remote.example.com/ws", accessToken: "ws-ticket" },
       ]);
-      expect(url).toBe(
-        "wss://remote.example.com/ws?wsTicket=ws-ticket&dpop=proof-2&connectionMethod=relay",
-      );
+      expect(url).toBe("wss://remote.example.com/ws?wsTicket=ws-ticket&dpop=proof-2");
     }),
   );
 
@@ -395,6 +401,37 @@ describe("remote environment authorization", () => {
         }),
       );
       expect(yield* Fiber.join(fiber)).toMatchObject({ environmentId: "environment-remote" });
+    }),
+  );
+
+  it.effect("does not read device or account identity for a WebSocket handshake", () =>
+    Effect.gen(function* () {
+      let identityReads = 0;
+      let deviceReads = 0;
+      const connection = yield* resolveDirectBearerWebSocketConnection({
+        wsBaseUrl: "wss://remote.example.com/",
+        bearerToken: "bearer-token",
+        clientMetadata: { label: "Test", surface: "mobile", deviceType: "mobile" },
+        connectionMethod: "direct",
+      }).pipe(
+        Effect.provideService(ClientCapabilities.CloudSession, {
+          identity: Effect.sync(() => identityReads++).pipe(
+            Effect.andThen(Effect.succeedSome({ accountId: "user_connect" })),
+          ),
+          clerkToken: Effect.succeed("clerk-token"),
+        }),
+        Effect.provideService(ClientCapabilities.RelayDeviceIdentity, {
+          deviceId: Effect.sync(() => deviceReads++).pipe(
+            Effect.andThen(Effect.succeedSome("device-1")),
+          ),
+        }),
+      );
+      expect(connection).toEqual({
+        socketUrl: "wss://remote.example.com/ws",
+        socketHeaders: { authorization: "Bearer bearer-token" },
+      });
+      expect(identityReads).toBe(0);
+      expect(deviceReads).toBe(0);
     }),
   );
 });

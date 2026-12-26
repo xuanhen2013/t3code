@@ -1,4 +1,6 @@
-import { type AntigravitySettings, ProviderInstanceId, UsageReadError } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
+import { UsageReadError } from "@t3tools/contracts/usage";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type {
@@ -251,11 +253,13 @@ const make = Effect.gen(function* () {
     }
     const dirs = [...conversationDirs];
     const rootsKey = dirs.join("\0");
+    const readCached = readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
 
     if (fromMemory && (cache.resolved?.rootsKey === rootsKey || cache.databases.size > 0)) {
-      const cachedResult = yield* readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
-        Effect.provideService(Path.Path, path),
-      );
+      const cachedResult = yield* readCached;
       if (cachedResult.files.some((file) => file.records.length > 0)) {
         return buildScanned(dirs, cachedResult, true);
       }
@@ -269,9 +273,7 @@ const make = Effect.gen(function* () {
       cache.lastScannedAtMs > 0 &&
       nowMs - cache.lastScannedAtMs <= maxStaleMs
     ) {
-      const cachedResult = yield* readAntigravityUsageFromCache(dirs, windowStartMs, cache).pipe(
-        Effect.provideService(Path.Path, path),
-      );
+      const cachedResult = yield* readCached;
       return buildScanned(dirs, cachedResult, false);
     }
 
@@ -285,11 +287,7 @@ const make = Effect.gen(function* () {
           cache.lastScannedAtMs > 0 &&
           insideNowMs - cache.lastScannedAtMs <= maxStaleMs
         ) {
-          const cachedResult = yield* readAntigravityUsageFromCache(
-            dirs,
-            windowStartMs,
-            cache,
-          ).pipe(Effect.provideService(Path.Path, path));
+          const cachedResult = yield* readCached;
           return buildScanned(dirs, cachedResult, false);
         }
         const result = yield* readAntigravityUsage(

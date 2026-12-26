@@ -1,15 +1,16 @@
+import { type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderThread,
-  type RunId,
-  type ThreadId,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   type ThreadMemoryChange,
   ThreadMemoryError,
   type ThreadMemoryEvent,
   type ThreadMemorySnapshot,
   type ThreadMemoryUpdateResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadMemory";
 import { matchModelPresetMentions } from "@t3tools/shared/modelPresets";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,8 @@
-import { isValidPresetAlias, normalizePresetAlias, type ModelPreset } from "@t3tools/contracts";
+import {
+  isValidPresetAlias,
+  normalizePresetAlias,
+  type ModelPreset,
+} from "@t3tools/contracts/settings";
 import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

@@ -6,11 +6,12 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { vi } from "vite-plus/test";
 
 import {
   layer,
+  makeConsent,
   nonInterferingTracer,
   RelayClientTracer,
   withLocalTracing,
@@ -93,6 +94,18 @@ describe("nonInterferingTracer", () => {
       expect(text).not.toContain("private.mjs");
     }),
   );
+});
+
+it("never opens a relay consent interval, even after opt-in", () => {
+  let enabled = true;
+  const consent = makeConsent(() => enabled);
+  expect(consent.current()).toBeNull();
+  enabled = false;
+  consent.update();
+  expect(consent.current()).toBeNull();
+  enabled = true;
+  consent.update();
+  expect(consent.current()).toBeNull();
 });
 
 it.effect.each([true, false])(

@@ -1,6 +1,33 @@
 import { mSource, msg, plural, part as gtPart, select } from "gt-i18n";
 import type { M } from "gt-i18n";
-import type { AgentFeedbackPreview, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { AgentFeedbackPreview } from "@t3tools/contracts/agentFeedback";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+
+// An upstream host may upload an approved report. Offer local saves only when the connected
+// host explicitly advertises this build's lock. Missing status also covers older hosts.
+export function supportsLocalFeedback(
+  config: Pick<ServerConfig, "environment" | "observability"> | null | undefined,
+): boolean {
+  const status = config?.observability?.telemetry;
+  return (
+    config?.environment.capabilities.agentFeedback === true &&
+    status?.lockedBy === "environment" &&
+    status.lockDetail === "no-telemetry" &&
+    status.effectiveTier === "off"
+  );
+}
+
+export const localFeedbackDescriptions = {
+  off: msg("Agents do not save feedback."),
+  "on-request": msg("Review and save reports on this host when you ask for them."),
+  auto: msg("Agents also save reports about T3 Code issues on this host automatically."),
+};
+
+export const feedbackStorageNote = (canSave: boolean, resolve: M = mSource) =>
+  canSave
+    ? resolve(msg("Reports stay on this host. Nothing is sent to T3."))
+    : resolve(msg("This host does not support local-only feedback."));
 
 export type FeedbackRequestItem = Extract<
   OrchestrationV2TurnItem,
@@ -36,7 +63,7 @@ export function feedbackRequestDisplay(
   }
 }
 
-/** Exactly what Send sends: the outline, or with the conversation included, its text too. */
+/** Preview the outline, optionally including the selected conversation text. */
 export function feedbackCardPreview(
   item: Pick<FeedbackRequestItem, "preview" | "conversationTrace">,
   includeConversation: boolean,

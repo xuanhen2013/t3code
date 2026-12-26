@@ -11,10 +11,11 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService", (it) => {
-  it.effect("discards analytics even with enabled ingest configuration", () =>
+  it.effect("never sends or persists an identity, even when full telemetry is forced on", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-analytics-disabled-" });
@@ -25,54 +26,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           return HttpClientResponse.fromWeb(request, new Response(null, { status: 204 }));
         }),
       );
-      const analyticsLayer = AnalyticsService.layer.pipe(
+      const environment = {
+        T3CODE_TELEMETRY_ENABLED: "true",
+        T3CODE_TELEMETRY_TIER: "full",
+        T3CODE_TELEMETRY_HOST: "http://localhost",
+        T3CODE_POSTHOG_KEY: "test-key",
+        T3CODE_POSTHOG_HOST: "http://localhost",
+      };
+      const layer = AnalyticsService.layer.pipe(
+        Layer.provideMerge(ServerConfig.ServerConfig.layerTest(process.cwd(), home)),
         Layer.provide(
           Layer.mergeAll(
-            ServerConfig.ServerConfig.layerTest(home, { prefix: "t3-analytics-config-" }),
+            Layer.succeed(HostProcess.Environment, environment),
             Layer.succeed(HostProcess.HomeDirectory, home),
             Layer.succeed(HttpClient.HttpClient, client),
             ManagedPolicy.layerTest(),
-          ),
-        ),
-        Layer.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              T3CODE_TELEMETRY_ENABLED: true,
-              T3CODE_TELEMETRY_KEY: "test-ingest-key",
-              T3CODE_TELEMETRY_HOST: "http://localhost",
-              T3CODE_POSTHOG_KEY: "test-key",
-              T3CODE_POSTHOG_HOST: "http://localhost",
-            }),
+            ServerSettings.layerTest({ telemetryTier: "full" }),
+            ConfigProvider.layer(ConfigProvider.fromEnvRecord(environment)),
           ),
         ),
       );
 
       yield* Effect.gen(function* () {
         const analytics = yield* AnalyticsService.AnalyticsService;
+        const { anonymousIdPath } = yield* ServerConfig.ServerConfig;
+        assert.isFalse(yield* fs.exists(anonymousIdPath));
+        assert.deepInclude(yield* analytics.status, {
+          configuredTier: "off",
+          effectiveTier: "off",
+          lockedBy: "environment",
+          lockDetail: "no-telemetry",
+        });
+        for (const tier of ["minimal", "full"] as const) {
+          const error = yield* Effect.flip(analytics.setTier({ tier, raise: true }));
+          assert.equal(error._tag, "TelemetryLockedError");
+        }
         assert.isFalse(yield* analytics.record("server.boot.heartbeat", { threadCount: 1 }));
+        assert.isFalse(yield* analytics.record("mcp.tool.invoked", { tool: "t3_thread_read" }));
+        assert.isFalse(yield* analytics.record("agent.feedback", { expected: "private text" }));
         assert.isFalse(
-          yield* analytics.record("mcp.tool.invoked", {
-            tool: "t3_thread_read",
-            outcome: "error",
-            errorCode: "thread_not_found",
-          }),
+          yield* analytics.recordError({ runtime: "server", source: "defect", errorTag: "Error" }),
         );
-        assert.isFalse(
-          yield* analytics.record(
-            "agent.feedback",
-            {
-              kind: "bug",
-              subject: "t3_thread_read",
-              errorCode: "thread_not_found",
-              trace: null,
-              userRequested: false,
-              source: "mcp",
-            },
-            { anonymous: true },
-          ),
+        yield* analytics.recordOwners([{ source: "device", ownerId: "a".repeat(64) }], "client");
+        yield* Effect.scoped(
+          analytics.watchOwners([{ source: "connect", ownerId: "b".repeat(64) }], "server"),
         );
         yield* analytics.flush;
-      }).pipe(Effect.provide(analyticsLayer));
+        assert.isFalse(yield* fs.exists(anonymousIdPath));
+      }).pipe(Effect.provide(layer));
 
       assert.deepEqual(requests, []);
     }),

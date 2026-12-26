@@ -1,4 +1,4 @@
-import type { ModelPreset } from "@t3tools/contracts";
+import type { ModelPreset } from "@t3tools/contracts/settings";
 
 export function modelPresetSummary(preset: ModelPreset): string {
   return [

@@ -12,7 +12,7 @@ import * as Scheduler from "effect/Scheduler";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 
-import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
+import { parseRateTable, priceUsageWithCacheSavings } from "../../usage/usagePricing.ts";
 
 import {
   decodeAntigravityUsageCache,
@@ -261,7 +261,7 @@ describe("readAntigravityUsage", () => {
         "gemini-3.5-flash": { input_cost_per_token: 0.5e-6, output_cost_per_token: 3e-6 },
         "gemini-4-neon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
       });
-      const priced = records(result).map((record) => priceUsage(table, record));
+      const priced = records(result).map((record) => priceUsageWithCacheSavings(table, record));
       assert.deepStrictEqual(
         priced.map(({ costSource }) => costSource),
         Array(5).fill("modelPriced"),
@@ -739,6 +739,16 @@ describe("readAntigravityUsage", () => {
       const after = yield* readAntigravityUsage(dir, 0, cache);
       assert.deepStrictEqual(after.errors, []);
       assert.deepStrictEqual(records(after), before);
+
+      const aliasParent = yield* tempDir;
+      const aliasDir = path.join(aliasParent, "alias-root");
+      yield* fs.symlink(dir, aliasDir);
+      const alias = yield* readAntigravityUsage(aliasDir, 0, cache);
+      assert.deepStrictEqual(alias.errors, []);
+      assert.deepStrictEqual(alias.files, [
+        { root: aliasDir, path: path.join(aliasDir, "deleted-session.db"), records: before },
+      ]);
+
       const reloaded = makeAntigravityUsageCache();
       for (const [canonical, entry] of decodeAntigravityUsageCache(
         JSON.parse(encodeAntigravityUsageCache(cache)),
@@ -749,6 +759,10 @@ describe("readAntigravityUsage", () => {
         records(yield* readAntigravityUsageFromCache([dir], 0, reloaded)),
         before,
       );
+      const aliasReloaded = yield* readAntigravityUsageFromCache([aliasDir], 0, reloaded);
+      assert.deepStrictEqual(aliasReloaded.files, [
+        { root: aliasDir, path: path.join(aliasDir, "deleted-session.db"), records: before },
+      ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

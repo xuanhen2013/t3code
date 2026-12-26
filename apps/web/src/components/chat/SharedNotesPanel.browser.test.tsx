@@ -1,13 +1,11 @@
 import "~/index.css";
 
+import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  NodeId,
-  ThreadId,
   type MemoryBlock,
   type ThreadMemoryChange,
   type ThreadMemorySnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadMemory";
 import * as DateTime from "effect/DateTime";
 import { useSyncExternalStore } from "react";
 import { expect, it, vi } from "vite-plus/test";
