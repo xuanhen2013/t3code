@@ -281,6 +281,126 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       ),
   );
 
+  const savedDeveloperPreset = {
+    id: "preset-user-developer",
+    alias: "Developer",
+    providerInstanceId: ProviderInstanceId.make("codex_preset"),
+    model: "developer-model",
+    options: [],
+  };
+  const savedReviewerPreset = {
+    ...savedDeveloperPreset,
+    id: "preset-user-reviewer",
+    alias: "Reviewer",
+  };
+  const savedPresets = [savedDeveloperPreset, savedReviewerPreset];
+  const savedDefaults = {
+    developerPresetId: savedDeveloperPreset.id,
+    reviewerPresetId: savedReviewerPreset.id,
+    reviewMode: "manual" as const,
+  };
+  const managedPreset = {
+    ...savedDeveloperPreset,
+    id: "preset-managed",
+    alias: "Managed",
+  };
+  const managedDefaults = {
+    developerPresetId: managedPreset.id,
+    reviewerPresetId: managedPreset.id,
+    reviewMode: "auto" as const,
+  };
+  const hiddenDefaults = {
+    ...savedDefaults,
+    developerPresetId: null,
+    reviewerPresetId: null,
+  };
+
+  it.effect.each([
+    {
+      name: "locked presets and task loop defaults",
+      presets: [managedPreset],
+      lockedDefaults: managedDefaults,
+      expectedDefaults: managedDefaults,
+    },
+    {
+      name: "locked empty presets and task loop defaults",
+      presets: [],
+      lockedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
+      expectedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
+    },
+    {
+      name: "locked presets without locked task loop defaults",
+      presets: [managedPreset],
+      lockedDefaults: undefined,
+      expectedDefaults: hiddenDefaults,
+    },
+  ])(
+    "preserves stored preset references with $name",
+    ({ presets, lockedDefaults, expectedDefaults }) => {
+      const shared = ServerSecretStore.layer.pipe(
+        Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
+        Layer.provideMerge(
+          Layer.fresh(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-managed-presets-test-" }),
+          ),
+        ),
+      );
+      const withPolicy = <A, E>(
+        document: ManagedPolicyDocument | undefined,
+        use: (
+          service: ServerSettingsModule.ServerSettingsService["Service"],
+        ) => Effect.Effect<A, E>,
+      ) =>
+        ServerSettingsModule.ServerSettingsService.pipe(
+          Effect.flatMap(use),
+          Effect.provide(
+            ServerSettingsModule.layer.pipe(Layer.provide(ManagedPolicy.layerTest(document))),
+          ),
+        );
+      const policy: ManagedPolicyDocument = {
+        schemaVersion: 1,
+        organization: "Example Corp",
+        settings: {
+          modelPresets: { value: presets, locked: true },
+          ...(lockedDefaults === undefined
+            ? {}
+            : { taskLoopDefaults: { value: lockedDefaults, locked: true } }),
+        },
+      };
+
+      return Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* withPolicy(undefined, (service) =>
+          service.updateSettings({ modelPresets: savedPresets, taskLoopDefaults: savedDefaults }),
+        );
+
+        yield* withPolicy(policy, (service) =>
+          Effect.gen(function* () {
+            const before = yield* service.getSettings;
+            assert.deepEqual(before.modelPresets, presets);
+            assert.deepEqual(before.taskLoopDefaults, expectedDefaults);
+            yield* service.updateSettings({ environmentName: "Updated while managed" });
+            const after = yield* service.getSettings;
+            assert.equal(after.environmentName, "Updated while managed");
+            assert.deepEqual(after.modelPresets, presets);
+            assert.deepEqual(after.taskLoopDefaults, expectedDefaults);
+          }),
+        );
+
+        const disk = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.equal(disk.environmentName, "Updated while managed");
+        assert.deepEqual(disk.modelPresets, savedPresets);
+        assert.deepEqual(disk.taskLoopDefaults, savedDefaults);
+
+        const restored = yield* withPolicy(undefined, (service) => service.getSettings);
+        assert.equal(restored.environmentName, "Updated while managed");
+        assert.deepEqual(restored.modelPresets, savedPresets);
+        assert.deepEqual(restored.taskLoopDefaults, savedDefaults);
+      }).pipe(Effect.provide(shared));
+    },
+  );
+
   it.effect("persists and revokes one Codex tool approval without losing another", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

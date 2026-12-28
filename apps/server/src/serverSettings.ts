@@ -1282,6 +1282,12 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
+  // A lock can hide user presets or supply its own. Keep references to either on disk.
+  const normalizeStoredPresets = (settings: ServerSettings) =>
+    withValidPresetReferences(settings, [
+      ...settings.modelPresets,
+      ...managed.applyLocks(settings).modelPresets,
+    ]);
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
@@ -1457,7 +1463,7 @@ const make = Effect.gen(function* () {
     // it to `idleCompaction`, so that switch goes to clients as a boolean. The
     // defaults gain the field too, which tells clients this server reads modes.
     settings = withIdleCompaction(settings, globalIdleCompaction(settings));
-    settings = withValidPresetReferences(settings, managed.applyLocks(settings).modelPresets);
+    settings = normalizeStoredPresets(settings);
 
     // A file that failed to decode must stay on disk for the user to repair.
     const settingsFileTrusted = Option.isNone(parseFailure);
@@ -1930,12 +1936,7 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        // Validate against the visible presets after vetting, without persisting policy locks.
-        const normalized = yield* normalizeServerSettings(persisted.settings);
-        const next = withValidPresetReferences(
-          normalized,
-          managed.applyLocks(normalized).modelPresets,
-        );
+        const next = normalizeStoredPresets(yield* normalizeServerSettings(persisted.settings));
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
