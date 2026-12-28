@@ -329,8 +329,8 @@ function ReviewDesk({
             <label className="grid min-w-0 gap-1">
               <span className="font-medium text-muted-foreground">{m(cardLabel.goal)}</span>
               <Textarea
-                size="sm"
-                rows={5}
+                size="compact"
+                rows={4}
                 disabled={busy}
                 value={fields.goal}
                 maxLength={TASK_CARD_DETAILS_MAX_LENGTH}
@@ -342,7 +342,7 @@ function ReviewDesk({
               <label key={key} className="grid min-w-0 gap-1">
                 <span className="font-medium text-muted-foreground">{m(cardLabel[key])}</span>
                 <Textarea
-                  size="sm"
+                  size="compact"
                   rows={2}
                   disabled={busy}
                   value={fields[key]}
