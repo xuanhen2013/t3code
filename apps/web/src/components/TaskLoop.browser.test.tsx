@@ -42,6 +42,7 @@ import {
   historyThrough,
   installTaskLoops,
   reviewerPreset,
+  taskCard,
   taskLoopRun,
 } from "../../test/taskLoopEnvironment";
 
@@ -353,24 +354,63 @@ it("shows the challenge and launches the edited card using the update response r
   const questionBox = page.getByText("需要保留已有筛选条件吗？").element().getBoundingClientRect();
   const cardBox = card.element().getBoundingClientRect();
   expect(questionBox.left).toBeLessThan(cardBox.left);
-  await page.getByText("保留并组合已有筛选").click();
-  const goal = card.getByRole("textbox", { name: "要做" });
-  await expect.element(goal).toHaveValue("保留已有筛选并快速找到待处理任务");
-  await userEvent.fill(goal, "保留已有筛选并支持团队任务");
+  const title = card.getByRole("textbox", { name: "标题" });
+  expect(title.element()).toBeInstanceOf(HTMLInputElement);
+  await userEvent.fill(title, "按任务状态筛选侧栏线程");
+  const goal = card.getByRole("textbox", { name: "任务详情" });
+  const keep = page.getByText("保留并组合已有筛选");
+  await keep.click();
+  const selected = `${taskCard.goal}\n保留已有的项目筛选条件。`;
+  await expect.element(goal).toHaveValue(selected);
+  await page.getByText("替换已有筛选").click();
+  await expect.element(goal).toHaveValue(taskCard.goal);
+  await keep.click();
+  await expect.element(goal).toHaveValue(selected);
+  await expect.element(card.getByText("范围", { exact: true })).not.toBeInTheDocument();
   expectNoHorizontalOverflow();
   await capture("challenge-card-zh");
+  const acceptance = Array.from({ length: 16 }, (_, index) => `项目 ${index} 的筛选结果正确`);
+  const contracts = Array.from({ length: 16 }, (_, i) => `  project_${i}: boolean`);
+  const edited = `${selected}\n\n接口约定\n${contracts.join("\n")}\n\n示例数据\n`.padEnd(
+    24_000,
+    "x",
+  );
+  await userEvent.fill(goal, edited);
+  await userEvent.fill(card.getByRole("textbox", { name: "验收标准" }), acceptance.join("\n"));
+  expect(card.element().textContent).not.toMatch(
+    /\/8 (行|lines)|指令越长越易跑偏|Long instructions/,
+  );
+  expect(getComputedStyle(goal.element()).resize).toBe("none");
+  expect(goal.element().scrollHeight).toBeGreaterThan(goal.element().clientHeight);
+  expectNoHorizontalOverflow();
   await page.getByTestId("task-loop-confirm").click();
   await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
   expect(taskLoops.calls.update).toHaveLength(1);
   expect(taskLoops.calls.update[0]).toMatchObject({
     expectedRevision: 1,
-    card: { goal: "保留已有筛选并支持团队任务" },
+    card: { title: "按任务状态筛选侧栏线程", goal: edited, scope: [], acceptance },
     answers: [{ id: "scope", selectedOptionId: "keep" }],
   });
   expect(taskLoops.calls.launch[0]?.input).toMatchObject({
     runId: `loop-${thread.id}`,
     expectedRevision: 2,
   });
+  const runway = page.getByTestId("task-loop-runway");
+  await runway.getByRole("button", { name: /任务卡/ }).click();
+  const panel = page.getByTestId("task-loop-summary");
+  const summary = panel.element();
+  const body = panel.getByText("接口约定", { exact: false }).element();
+  expect(getComputedStyle(body).whiteSpace).toBe("pre-wrap");
+  expect(summary.textContent).toContain(edited);
+  expect(summary.textContent).toContain(taskCard.nonGoals[0]);
+  expect(summary.textContent).toContain(acceptance.at(-1));
+  expect(summary.textContent).toContain("代码锚点");
+  expect(summary.clientHeight).toBeLessThan(window.innerHeight * 0.4);
+  expect(summary.scrollWidth).toBeLessThanOrEqual(summary.clientWidth);
+  expect(summary.scrollHeight).toBeGreaterThan(summary.clientHeight);
+  summary.scrollTop = summary.scrollHeight;
+  expect(summary.scrollTop).toBeGreaterThan(0);
+  expectNoHorizontalOverflow();
 });
 
 it("challenges existing conversation instead of launching an empty requirement", async () => {
@@ -512,10 +552,11 @@ it("routes collapsed mobile launch through the challenge for an empty existing c
   expect(taskLoops.calls.launch).toHaveLength(0);
 });
 
-it("uses the full card width when the review returns no questions", async () => {
+it("shows legacy scope read-only and uses the full card width when there are no questions", async () => {
   const thread = chineseThread("task-loop-no-questions", "无盲区的任务");
-  const run = taskLoopRun(thread.id, { questions: [] });
-  const { app } = await mount({
+  const legacy = { ...taskCard, goal: "优化侧栏", scope: ["添加状态筛选", "保留线程原有排序"] };
+  const run = taskLoopRun(thread.id, { questions: [], card: legacy });
+  const { app, taskLoops } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
     threads: [thread],
     runs: [run],
@@ -526,6 +567,22 @@ it("uses the full card width when the review returns no questions", async () => 
   const desk = page.getByTestId("task-loop-desk").element().getBoundingClientRect();
   const card = page.getByTestId("task-loop-card").element().getBoundingClientRect();
   expect(card.width).toBeGreaterThan(desk.width * 0.9);
+  await expect.element(page.getByText("保留线程原有排序", { exact: false })).toBeVisible();
+  await expect.element(page.getByRole("textbox", { name: "范围" })).not.toBeInTheDocument();
+  await userEvent.fill(page.getByRole("textbox", { name: "任务详情" }), "优化侧栏筛选");
+  await page.getByTestId("task-loop-confirm").click();
+  await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
+  expect(taskLoops.calls.update[0]?.card).toMatchObject({
+    goal: "优化侧栏筛选",
+    scope: legacy.scope,
+  });
+  await page
+    .getByTestId("task-loop-runway")
+    .getByRole("button", { name: /任务卡/ })
+    .click();
+  expect(page.getByTestId("task-loop-summary").element().textContent).toContain(
+    legacy.scope.join("\n"),
+  );
 });
 
 it("hides task-loop entry points and sidebar filters when the capability is unavailable", async () => {
@@ -589,7 +646,7 @@ it("follows the execution checkout in the diff while controlling the runway and 
   await history.click();
   await expect.element(page.getByText("探索需求 1：改进任务筛选。")).not.toBeInTheDocument();
   await runway.getByRole("button", { name: /任务卡/ }).click();
-  await expect.element(page.getByText("让用户快速找到需要处理的任务")).toBeVisible();
+  await expect.element(page.getByText("筛选规则", { exact: false })).toBeVisible();
   await page.getByTestId("task-loop-mode").click();
   await vi.waitFor(() => expect(taskLoops.calls.mode).toHaveLength(1));
   expect(taskLoops.calls.mode[0]).toMatchObject({ runId: run.id, reviewMode: "manual" });
@@ -764,6 +821,8 @@ it("stacks the challenge and card without horizontal overflow at 390×844", asyn
   expectRunwayAlignedWithComposer();
   await expect.element(page.getByTestId("task-loop-challenge")).toBeVisible();
   await expect.element(page.getByTestId("task-loop-launch")).toBeVisible();
+  card.getByRole("heading", { name: "干净任务卡" }).element().scrollIntoView({ block: "start" });
+  await expect.element(card.getByRole("textbox", { name: "任务详情" })).toHaveValue(taskCard.goal);
   await capture("mobile-390-zh");
   await page.getByRole("button", { name: "展开输入框" }).click();
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();

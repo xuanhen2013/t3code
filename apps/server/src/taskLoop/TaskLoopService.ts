@@ -1,5 +1,6 @@
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  TASK_CARD_DETAILS_MAX_LENGTH,
   TaskLoopError,
   type TaskLoopChallengeInput,
   type TaskLoopChallengeOutput,
@@ -185,7 +186,7 @@ const make = Effect.gen(function* () {
         return yield* new TaskLoopError({ code: "workspace_unavailable" });
     }
     // Keep only a scrubbed draft for pause/resume, out of the run feed and chat transcript.
-    const draft = draftText ? boundedText(draftText, 32 * 1024) : undefined;
+    const draft = draftText ? boundedText(draftText, 3 * TASK_CARD_DETAILS_MAX_LENGTH) : undefined;
     const conversation = yield* agents.conversation(
       context,
       run.throughMessageId,

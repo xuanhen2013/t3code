@@ -4,6 +4,7 @@ import {
   taskCardSubmission,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import {
+  TASK_CARD_DETAILS_MAX_LENGTH,
   TaskCardContent,
   type TaskCard,
   type TaskLoopConfigPatch,
@@ -16,6 +17,7 @@ import { useState } from "react";
 import { cn } from "~/lib/utils";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { textDirection } from "~/textDirection";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
@@ -25,13 +27,25 @@ import { RecipeStrip, presetName, type Recipe } from "./TaskLoopRecipe";
 import { cardLabel, taskLoopFailure, taskLoopReason } from "./taskLoopCopy";
 
 const validCard = Schema.is(TaskCardContent);
-const fieldKeys = ["title", "goal", "scope", "nonGoals", "acceptance"] as const;
+
+function CardSection({ label, value }: { label: string; value: string | readonly string[] }) {
+  if (!value.length) return null;
+  const text = typeof value === "string" ? value : value.join("\n");
+  return (
+    <div className="space-y-1">
+      <h4 className="font-medium text-muted-foreground">{label}</h4>
+      <p dir={textDirection(text)} className="leading-relaxed whitespace-pre-wrap wrap-anywhere">
+        {text}
+      </p>
+    </div>
+  );
+}
 
 function Anchors({ anchors }: { anchors: TaskCardContent["codeAnchors"] }) {
   const m = useMessages();
   return anchors.length > 0 ? (
-    <div className="grid grid-cols-[minmax(4rem,23%)_minmax(0,1fr)] gap-1.5 text-xs">
-      <span className="text-muted-foreground">{m(cardLabel.codeAnchors)}</span>
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-2">
+      <h4 className="font-medium text-muted-foreground">{m(cardLabel.codeAnchors)}</h4>
       <ul className="min-w-0 space-y-1">
         {anchors.map((anchor) => (
           <li className="wrap-anywhere" key={JSON.stringify(anchor)}>
@@ -50,19 +64,17 @@ function Anchors({ anchors }: { anchors: TaskCardContent["codeAnchors"] }) {
 export function TaskCardSummary({ card }: { card: TaskCard }) {
   const m = useMessages();
   return (
-    <div className="grid max-h-[min(36dvh,18rem)] gap-2 overflow-y-auto overscroll-contain border-t border-border p-3 text-xs">
-      {fieldKeys.map((key) => {
-        const value = card[key];
-        if (!value.length) return null;
-        return (
-          <div key={key} className="grid grid-cols-[minmax(4rem,23%)_minmax(0,1fr)] gap-1.5">
-            <span className="text-muted-foreground">{m(cardLabel[key])}</span>
-            <span dir="auto" className="whitespace-pre-wrap wrap-anywhere">
-              {typeof value === "string" ? value : value.join("\n")}
-            </span>
-          </div>
-        );
-      })}
+    <div
+      data-testid="task-loop-summary"
+      className="max-h-[min(36dvh,18rem)] space-y-3 overflow-y-auto overscroll-contain border-t border-border p-3 text-xs"
+    >
+      <h3 dir={textDirection(card.title)} className="text-sm font-semibold wrap-anywhere">
+        {card.title}
+      </h3>
+      <CardSection label={m(cardLabel.goal)} value={card.goal} />
+      <CardSection label={m(cardLabel.scope)} value={card.scope} />
+      <CardSection label={m(cardLabel.nonGoals)} value={card.nonGoals} />
+      <CardSection label={m(cardLabel.acceptance)} value={card.acceptance} />
       <Anchors anchors={card.codeAnchors} />
     </div>
   );
@@ -150,13 +162,13 @@ function ReviewDesk({
   const launch = useAtomCommand(serverEnvironment.launchTaskLoop, { reportFailure: false });
   const { fields, questions } = draft;
   const submission = taskCardSubmission(draft);
-  const { count, unanswered } = submission;
+  const { unanswered } = submission;
   const invalid = unanswered
     ? m(taskLoopReason.unanswered)
     : !submission.card.acceptance.length || !submission.card.title || !submission.card.goal
-      ? gt`Add a title, a goal and at least one acceptance criterion.`
+      ? gt`Add a title, task details and at least one acceptance criterion.`
       : !validCard(submission.card)
-        ? gt`Use up to 12 entries per list and 640 characters per entry.`
+        ? gt`Use up to 32 entries per list and 640 characters per entry.`
         : null;
   const config = {
     ...run.config,
@@ -167,6 +179,13 @@ function ReviewDesk({
   };
   for (const key of recipe.locked) Object.assign(config, { [key]: recipe.config[key] });
   if (!recipe.isGit) config.useWorktree = false;
+  const edit = (key: "title" | "goal" | "nonGoals" | "acceptance", value: string) => {
+    setDraft({
+      ...draft,
+      fields: { ...fields, [key]: value },
+      base: { ...draft.base, [key]: value },
+    });
+  };
   const change = (patch: TaskLoopConfigPatch) => {
     setChanges({ ...changes, ...patch });
     if (patch.deliveryTarget) {
@@ -208,7 +227,7 @@ function ReviewDesk({
     <section
       aria-label={gt`Review task card`}
       data-testid="task-loop-desk"
-      className="@container/desk mb-2 grid max-h-[min(32rem,58dvh)] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] overflow-hidden rounded-2xl border border-task-loop/30 bg-background text-xs shadow-md shadow-task-loop/5 min-[840px]:max-h-[min(360px,52dvh)]"
+      className="@container/desk mb-2 grid max-h-[min(32rem,58dvh)] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] overflow-hidden rounded-2xl border border-task-loop/30 bg-background text-xs shadow-md shadow-task-loop/5"
     >
       <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         {questions.length ? (
@@ -291,37 +310,43 @@ function ReviewDesk({
           )}
           <div
             data-testid="task-loop-card"
-            className="min-w-0 space-y-1.5 p-3 min-[840px]:@[560px]/desk:overflow-y-auto [&_textarea]:resize-none"
+            className="min-w-0 space-y-2.5 p-3 min-[840px]:@[560px]/desk:overflow-y-auto [&_textarea]:resize-none"
           >
-            <div className="mb-2 flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5">
               <ClipboardListIcon className="size-3.5" />
-              <h3 className="flex-1 font-semibold">{gt`Clean task card`}</h3>
-              <span className="tabular-nums text-muted-foreground">{gt`${{ count }}/8 lines`}</span>
+              <h3 className="font-semibold">{gt`Clean task card`}</h3>
             </div>
-            {count > 10 && (
-              <p className="text-warning-foreground">{gt`Long instructions can drift off course. Aim for 5–8 lines.`}</p>
-            )}
-            {fieldKeys.map((key) => (
-              <label
-                key={key}
-                className="grid min-w-0 grid-cols-[minmax(4rem,23%)_minmax(0,1fr)] items-start gap-1.5"
-              >
-                <span className="pt-1.5 text-muted-foreground">{m(cardLabel[key])}</span>
+            <label className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+              <span className="font-medium text-muted-foreground">{m(cardLabel.title)}</span>
+              <Input
+                size="compact"
+                disabled={busy}
+                maxLength={160}
+                value={fields.title}
+                onChange={(event) => edit("title", event.currentTarget.value)}
+              />
+            </label>
+            <label className="grid min-w-0 gap-1">
+              <span className="font-medium text-muted-foreground">{m(cardLabel.goal)}</span>
+              <Textarea
+                size="sm"
+                rows={5}
+                disabled={busy}
+                value={fields.goal}
+                maxLength={TASK_CARD_DETAILS_MAX_LENGTH}
+                onChange={(event) => edit("goal", event.currentTarget.value)}
+              />
+            </label>
+            <CardSection label={m(cardLabel.scope)} value={fields.scope} />
+            {(["nonGoals", "acceptance"] as const).map((key) => (
+              <label key={key} className="grid min-w-0 gap-1">
+                <span className="font-medium text-muted-foreground">{m(cardLabel[key])}</span>
                 <Textarea
                   size="sm"
-                  rows={1}
+                  rows={2}
                   disabled={busy}
-                  aria-label={m(cardLabel[key])}
                   value={fields[key]}
-                  maxLength={key === "title" ? 160 : key === "goal" ? 8192 : undefined}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
-                    setDraft({
-                      ...draft,
-                      fields: { ...fields, [key]: value },
-                      base: { ...draft.base, [key]: value },
-                    });
-                  }}
+                  onChange={(event) => edit(key, event.currentTarget.value)}
                 />
               </label>
             ))}

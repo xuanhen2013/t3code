@@ -66,7 +66,7 @@ export const modeLabel = {
 
 export const cardLabel = {
   title: msg("Title"),
-  goal: msg("Goal"),
+  goal: msg("Task details"),
   scope: msg("Scope"),
   nonGoals: msg("Exclusions and limits"),
   acceptance: msg("Acceptance criteria"),

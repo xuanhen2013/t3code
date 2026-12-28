@@ -511,16 +511,16 @@ const workspaceRecord = (runId: string) =>
 const reopenStore = <A, E, R>(effect: Effect.Effect<A, E, R | TaskLoopStore.TaskLoopStore>) =>
   effect.pipe(Effect.provide(Layer.fresh(TaskLoopStore.layer)));
 
-it("accepts an optional trimmed draft of at most 8192 characters", () => {
+it("accepts an optional trimmed draft of at most 24,000 characters", () => {
   const decode = Schema.decodeUnknownSync(TaskLoopChallengeInput, { onExcessProperty: "error" });
   const input = { requestId: "draft-schema", sourceThreadId: sourceId };
   expect(decode(input).draftText).toBeUndefined();
   expect(decode({ ...input, draftText: "  Implement the lock  " }).draftText).toBe(
     "Implement the lock",
   );
-  expect(decode({ ...input, draftText: "x".repeat(8192) }).draftText).toHaveLength(8192);
+  expect(decode({ ...input, draftText: "x".repeat(24_000) }).draftText).toHaveLength(24_000);
   expect(() => decode({ ...input, draftText: "  \n  " })).toThrow();
-  expect(() => decode({ ...input, draftText: "x".repeat(8193) })).toThrow();
+  expect(() => decode({ ...input, draftText: "x".repeat(24_001) })).toThrow();
 });
 
 it.live("challenges an unsent draft in an empty thread without dispatching a message", () =>
@@ -599,6 +599,8 @@ it.live(
         expect(Object.keys(calls[0]!.input).sort()).toEqual(["cwd", "modelSelection", "prompt"]);
         expect(calls[0]!.input.cwd).not.toBe(workspace);
         expect(calls[0]!.input.prompt).toContain("Use no tools.");
+        expect(calls[0]!.input.prompt).toContain('"scope":[]');
+        expect(calls[0]!.input.prompt).not.toContain("5–8 line");
         expect(
           yield* Effect.flip(
             service.launch({ runId: challenged.id, expectedRevision: challenged.revision }),
@@ -628,8 +630,11 @@ it.live(
         expect(execution.messages).toHaveLength(1);
         expect(execution.runs).toHaveLength(1);
         const initial = execution.messages[0]!.text;
-        expect(initial).toContain(output.card.goal);
-        expect(initial).toContain("Lock the canonical workspace path");
+        expect(initial).toContain(`## Task details\n${output.card.goal}`);
+        expect(initial).toContain("## Scope\n- Lock the canonical workspace path");
+        expect(initial).toContain("## Exclusions and limits\n- Do not change other projects");
+        expect(initial).toContain("## Resolved questions\n- What should the lock cover?");
+        expect(initial).toContain("Use the canonical workspace path");
         expect(initial).toContain("Preserve existing work");
         expect(initial).not.toContain("SOURCE-NOISE-");
         expect(initial).not.toContain("UNSELECTED-OPTION-DO-NOT-COPY");
@@ -649,6 +654,80 @@ it.live(
         expect(source.messages.some((message) => message.text === next.text)).toBe(true);
       }),
     ),
+);
+
+it.live(
+  "restores, saves and dispatches long task details after a shorter option is reversed",
+  () => {
+    const goal = Array.from(
+      { length: 20 },
+      (_, i) => `## 接口 ${i}\n  兼容规则\n${"保留已有字段。".repeat(160)}`,
+    ).join("\n\n");
+    const card = {
+      ...output.card,
+      goal,
+      scope: [],
+      acceptance: Array.from({ length: 32 }, (_, i) => `旧版客户端 ${i} 可以读取记录`),
+      nonGoals: Array.from({ length: 32 }, (_, i) => `不删除字段 ${i}`),
+      codeAnchors: Array.from({ length: 24 }, (_, i) => ({
+        path: "src/contract.ts",
+        line: i + 1,
+        note: `字段 ${i}`,
+      })),
+    };
+    const question = {
+      ...output.questions[0]!,
+      options: [
+        {
+          id: "canonical",
+          label: "Only the current client",
+          cardPatch: { goal: "Fix one client.", acceptance: ["Current client works"] },
+        },
+        { id: "all", label: "Keep all clients compatible" },
+      ],
+    };
+    const response = JSON.stringify({ card, questions: [question] });
+    return withFixture({ response }, ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const short = yield* challengeAndConfirm(service, "dynamic-details");
+        expect(short.card?.goal).toBe("Fix one client.");
+        const restored = yield* service.updateCard({
+          runId: short.id,
+          expectedRevision: short.revision,
+          answers: [{ id: question.id, selectedOptionId: "all", customNote: null }],
+        });
+        expect(restored.card).toMatchObject(card);
+        const edited = goal + "\n\n## 迁移\n  按需升级。";
+        const saved = yield* service.updateCard({
+          runId: restored.id,
+          expectedRevision: restored.revision,
+          card: { goal: edited },
+        });
+        const reopened = yield* reopenStore(
+          Effect.flatMap(TaskLoopStore.TaskLoopStore, (store) => store.get(saved.id)),
+        );
+        expect(reopened?.card).toMatchObject({ ...card, goal: edited });
+        const launched = yield* service.launch({
+          runId: saved.id,
+          expectedRevision: saved.revision,
+        });
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const { messages } = yield* threads.getThreadRecords(launched.executionThreadId!, [
+          "messages",
+        ]);
+        const prompt = messages[0]!.text;
+        expect(prompt).toContain(`# ${card.title}\n\n## Task details\n${edited}`);
+        expect(prompt).not.toContain("## Scope");
+        expect(prompt).toContain("src/contract.ts:24");
+        expect(prompt).toContain("不删除字段 31");
+        expect(prompt).toContain(`## Acceptance criteria\n- ${card.acceptance.join("\n- ")}`);
+        expect(prompt).toContain("Keep all clients compatible");
+        expect(prompt).not.toContain("Fix one client.");
+      }),
+    );
+  },
 );
 
 it.live(
@@ -706,7 +785,7 @@ it.live(
         expect(calls).toHaveLength(0);
 
         const throughMessageId = messages[2]!.id;
-        const draftText = "DRAFT-AFTER-CUTOFF: ".padEnd(8192, "x");
+        const draftText = "DRAFT-AFTER-CUTOFF: ".padEnd(24_000, "界");
         const started = yield* service.challenge({
           requestId: "early-cutoff",
           sourceThreadId: sourceId,

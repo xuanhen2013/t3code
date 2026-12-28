@@ -66,7 +66,7 @@ export function useTaskLoopComposer(input: {
     const action = taskLoopStartAction(text, hasHistory, review);
     if (!action) return;
     if (action === "too-long") {
-      toastManager.add({ type: "error", title: gt`Shorten the requirement to 8,192 characters.` });
+      toastManager.add({ type: "error", title: gt`Shorten the requirement to 24,000 characters.` });
       return;
     }
     setPending(threadRef);

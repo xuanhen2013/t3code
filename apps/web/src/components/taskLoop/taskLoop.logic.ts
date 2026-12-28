@@ -1,4 +1,4 @@
-import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import { TASK_CARD_DETAILS_MAX_LENGTH, type TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import type { TimelineEntry } from "../../session-logic";
 import { resolveShortcutCommand } from "../../keybindings";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -6,7 +6,7 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 export function taskLoopStartAction(text: string, hasHistory: boolean, challenge: boolean) {
   const draft = text.trim();
   if (!draft && !hasHistory) return null;
-  if (draft.length > 8192) return "too-long";
+  if (draft.length > TASK_CARD_DETAILS_MAX_LENGTH) return "too-long";
   return challenge || !draft ? "challenge" : "launch";
 }
 

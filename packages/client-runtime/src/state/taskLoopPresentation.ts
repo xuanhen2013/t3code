@@ -94,7 +94,7 @@ function taskCardFields(card: TaskCardContent) {
   return {
     title: card.title,
     goal: card.goal,
-    scope: card.scope.join("\n"),
+    scope: card.scope,
     nonGoals: card.nonGoals.join("\n"),
     acceptance: card.acceptance.join("\n"),
     codeAnchors: card.codeAnchors,
@@ -128,12 +128,13 @@ export function answerTaskQuestion(
   const patch: TaskCardPatch = {};
   for (const question of questions) Object.assign(patch, optionPatch(question));
   const fields = { ...state.fields };
-  for (const key of ["title", "goal", "scope", "nonGoals", "acceptance"] as const) {
+  for (const key of ["title", "goal", "nonGoals", "acceptance"] as const) {
     if (!affected.has(key)) continue;
     const value = patch[key];
     fields[key] =
       value === undefined ? state.base[key] : typeof value === "string" ? value : value.join("\n");
   }
+  if (affected.has("scope")) fields.scope = patch.scope ?? state.base.scope;
   if (affected.has("codeAnchors")) fields.codeAnchors = patch.codeAnchors ?? state.base.codeAnchors;
   if (affected.has("deliveryTarget"))
     fields.deliveryTarget = patch.deliveryTarget ?? state.base.deliveryTarget;
@@ -150,7 +151,7 @@ export function taskCardSubmission({ fields, questions }: ReturnType<typeof edit
   const card: TaskCardContent = {
     title: fields.title.trim(),
     goal: fields.goal.trim(),
-    scope: lines(fields.scope),
+    scope: fields.scope,
     nonGoals: lines(fields.nonGoals),
     codeAnchors: fields.codeAnchors,
     acceptance: lines(fields.acceptance),
@@ -162,12 +163,5 @@ export function taskCardSubmission({ fields, questions }: ReturnType<typeof edit
     customNote: customNote?.trim() || null,
   }));
   const unanswered = answers.find((a) => !a.selectedOptionId && !a.customNote);
-  const count =
-    lines(card.title).length +
-    lines(card.goal).length +
-    card.scope.length +
-    card.nonGoals.length +
-    card.acceptance.length +
-    card.codeAnchors.length;
-  return { card, answers, unanswered, count };
+  return { card, answers, unanswered };
 }

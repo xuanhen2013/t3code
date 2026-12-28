@@ -175,8 +175,9 @@ describe("task loop start", () => {
     ["", true, false, "challenge"],
     ["  requirement  ", false, false, "launch"],
     ["requirement", true, true, "challenge"],
-    [`  ${"x".repeat(8192)}  `, false, false, "launch"],
-    ["x".repeat(8193), true, true, "too-long"],
+    [`  ${"x".repeat(24_000)}  `, false, false, "launch"],
+    ["x".repeat(24_000), true, true, "challenge"],
+    ["x".repeat(24_001), true, true, "too-long"],
   ])("routes draft and history to the correct entry", (draft, hasHistory, challenge, expected) => {
     expect(taskLoopStartAction(draft, hasHistory, challenge)).toBe(expected);
   });
@@ -372,7 +373,7 @@ describe("task card answers", () => {
     expect(state.fields).toMatchObject({
       title: "Large title",
       goal: "My edited goal",
-      scope: "First scope\nSecond scope",
+      scope: ["First scope", "Second scope"],
       codeAnchors: [{ path: "src/large.ts", note: "Large anchor" }],
       deliveryTarget: "pull_request",
     });
@@ -386,7 +387,7 @@ describe("task card answers", () => {
     expect(state.fields).toMatchObject({
       title: "Other title",
       goal: "My edited goal",
-      scope: "Small scope",
+      scope: ["Small scope"],
       codeAnchors: card.codeAnchors,
       deliveryTarget: "local_commit",
     });
@@ -402,21 +403,44 @@ describe("task card answers", () => {
     let state = answerTaskQuestion(editTaskCard(card, questions), "approach", {
       selectedOptionId: "large",
     });
-    state = { ...state, fields: { ...state.fields, scope: "My adjusted scope" } };
+    state = { ...state, fields: { ...state.fields, title: "My adjusted title" } };
     state = answerTaskQuestion(state, "approach", { customNote: "More detail" });
-    expect(state.fields.scope).toBe("My adjusted scope");
+    expect(state.fields.title).toBe("My adjusted title");
     expect(state.questions[0]?.customNote).toBe("More detail");
   });
 
-  it("trims submission fields and notes, counts nonempty lines, and finds the first unanswered question", () => {
-    const state = editTaskCard(card, questions);
+  it("restores the short card after switching away from a multi-section option", () => {
+    const simple = { ...card, scope: [] };
+    const detailed = {
+      goal: Array.from({ length: 9 }, (_, i) => `## Contract ${i}\n  Keep v${i} compatible.`).join(
+        "\n\n",
+      ),
+      nonGoals: ["Preserve old keys", "No storage changes"],
+      acceptance: Array.from({ length: 16 }, (_, i) => `Client ${i} still connects`),
+    };
+    const state = editTaskCard(simple, [
+      {
+        ...questions[0]!,
+        options: [
+          { id: "detail", label: "Cover all clients", cardPatch: detailed },
+          { id: "simple", label: "Fix only this client" },
+        ],
+      },
+    ]);
+    const patched = answerTaskQuestion(state, "approach", { selectedOptionId: "detail" });
+    expect(taskCardSubmission(patched).card).toEqual({ ...simple, ...detailed });
+    const restored = answerTaskQuestion(patched, "approach", { selectedOptionId: "simple" });
+    expect(taskCardSubmission(restored).card).toEqual(simple);
+  });
+
+  it("trims edits and notes, preserves legacy scope entries and finds the first unanswered question", () => {
+    const state = editTaskCard({ ...card, scope: ["one\n  detail", "two"] }, questions);
     const edited = {
       ...state,
       fields: {
         ...state.fields,
         title: " Title one \n Title two ",
         goal: " Goal one \n\n Goal two ",
-        scope: " one \n \n two ",
         nonGoals: " omit \n ",
         acceptance: " pass one \n pass two ",
         codeAnchors: [
@@ -434,7 +458,7 @@ describe("task card answers", () => {
     expect(submission.card).toEqual({
       title: "Title one \n Title two",
       goal: "Goal one \n\n Goal two",
-      scope: ["one", "two"],
+      scope: ["one\n  detail", "two"],
       nonGoals: ["omit"],
       acceptance: ["pass one", "pass two"],
       codeAnchors: edited.fields.codeAnchors,
@@ -446,7 +470,6 @@ describe("task card answers", () => {
       { id: "unanswered", selectedOptionId: null, customNote: null },
     ]);
     expect(submission.unanswered).toEqual(submission.answers[2]);
-    expect(submission.count).toBe(11);
     expect(
       taskCardSubmission({ ...edited, questions: edited.questions.slice(0, 2) }).unanswered,
     ).toBeUndefined();

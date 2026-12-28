@@ -36,10 +36,10 @@ export const reviewerPreset: ModelPreset = {
   options: [],
 };
 
-const taskCard: TaskCard = {
-  title: "优化线程侧栏",
-  goal: "让用户快速找到需要处理的任务",
-  scope: ["添加状态筛选", "保留线程原有排序"],
+export const taskCard: TaskCard = {
+  title: "为侧栏添加任务状态筛选",
+  goal: "筛选规则\n按任务状态筛选线程，保持原有排序。\n\n兼容处理\n没有状态的旧线程仍显示在「全部」中。",
+  scope: [],
   nonGoals: ["不更改服务端存储"],
   codeAnchors: [{ path: "apps/web/src/components/Sidebar.tsx", note: "线程侧栏入口" }],
   acceptance: ["不同状态的任务可以准确筛选"],
@@ -92,7 +92,7 @@ export function taskLoopRun(
             id: "keep",
             label: "保留并组合已有筛选",
             recommended: true,
-            cardPatch: { goal: "保留已有筛选并快速找到待处理任务" },
+            cardPatch: { goal: `${taskCard.goal}\n保留已有的项目筛选条件。` },
           },
           { id: "replace", label: "替换已有筛选" },
         ],

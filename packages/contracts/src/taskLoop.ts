@@ -13,16 +13,18 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 
+export const TASK_CARD_DETAILS_MAX_LENGTH = 24_000;
 const Id = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 const Line = TrimmedNonEmptyString.check(Schema.isMaxLength(640));
-const Lines = Schema.Array(Line).check(Schema.isMaxLength(12));
+const Lines = Schema.Array(Line).check(Schema.isMaxLength(32));
 const DeliveryTarget = Schema.Literals(["local_commit", "gitee_push", "pull_request"]);
 export type TaskLoopDeliveryTarget = typeof DeliveryTarget.Type;
 const ReviewMode = Schema.Literals(["auto", "manual"]);
 export type TaskLoopReviewMode = typeof ReviewMode.Type;
 const cardFields = {
   title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
-  goal: TrimmedNonEmptyString.check(Schema.isMaxLength(8192)),
+  goal: TrimmedNonEmptyString.check(Schema.isMaxLength(TASK_CARD_DETAILS_MAX_LENGTH)),
+  // New cards describe scope in goal. Stored cards and option patches can still supply it.
   scope: Lines,
   nonGoals: Lines,
   codeAnchors: Schema.Array(
@@ -31,7 +33,7 @@ const cardFields = {
       line: Schema.optionalKey(PositiveInt),
       note: Line,
     }),
-  ).check(Schema.isMaxLength(12)),
+  ).check(Schema.isMaxLength(24)),
   acceptance: Lines.check(Schema.isMinLength(1)),
   deliveryTarget: DeliveryTarget,
 };
