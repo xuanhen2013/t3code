@@ -15,6 +15,7 @@ import type { CodexSettings } from "@t3tools/contracts/settings";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 
+import { runCodexTaskLoopChallenge } from "./CodexTaskLoopChallenge.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -70,6 +71,7 @@ const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknow
 type CodexTextGenerationSnapshot = Pick<ServerProvider, "models" | "version" | "installedVersion">;
 // Codex's own snake_case feature names; Codex special-cases an ephemeral "thread_title".
 const CODEX_THREAD_SOURCE = {
+  generateTaskLoopChallenge: "task_loop_challenge",
   generateThreadTitle: "thread_title",
   generateCommitMessage: "commit_message",
   generatePrContent: "pr_content",
@@ -272,6 +274,60 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     TextGenerationError,
     S["DecodingServices"]
   > {
+    if (operation === "generateTaskLoopChallenge") {
+      const decode = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
+      const { models } = yield* getSnapshot;
+      if (
+        models.length &&
+        !models.some((model) => model.slug === modelSelection.model) &&
+        !readCustomModelEntries(codexConfig.customModels).some(
+          (entry) => entry.slug === modelSelection.model,
+        )
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The requested challenge model is not available.",
+        });
+      }
+      return yield* Effect.gen(function* () {
+        const resolved = resolveRuntime
+          ? yield* resolveRuntime.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new TextGenerationError({
+                    operation,
+                    detail: "Cannot resolve managed Codex.",
+                    cause,
+                  }),
+              ),
+            )
+          : undefined;
+        const config = resolved?.config ?? codexConfig;
+        const output = yield* runCodexTaskLoopChallenge({
+          binaryPath: config.binaryPath || "codex",
+          homePath: config.homePath,
+          managedArgs: resolved?.config.launchArgs,
+          environment: resolved?.environment ?? resolvedEnvironment,
+          cwd,
+          prompt,
+          modelSelection,
+          outputSchema: toJsonSchemaObject(outputSchemaJson),
+        });
+        return yield* decode(output).pipe(
+          Effect.mapError(
+            (cause) =>
+              new TextGenerationError({
+                operation,
+                detail: "Invalid isolated Codex reply.",
+                cause,
+              }),
+          ),
+        );
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+        Effect.scoped,
+      );
+    }
     const imagePaths = yield* materializeImageAttachments(attachments);
     const schemaJson = yield* encodeJsonForOperation(
       operation,
@@ -484,5 +540,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
   return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
     enforcesOutputSchema: true,
+    isolatedChallenge: true,
   });
 });

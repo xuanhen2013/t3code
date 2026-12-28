@@ -42,6 +42,7 @@ const authPrefixBytes = new TextEncoder().encode(ANTIGRAVITY_AUTH_STDOUT_PREFIX)
 const decodeUrl = Schema.decodeUnknownEffect(Schema.URLFromString);
 const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
 const ProfileSettingsFile = Schema.Struct({
+  permissions: Schema.optionalKey(Schema.Struct({ deny: Schema.Array(Schema.String) })),
   auth: Schema.Struct({ type: Schema.String }),
   gcp: Schema.optional(
     Schema.Struct({
@@ -145,13 +146,28 @@ export function antigravityAuthConfigIssue(auth: AntigravityAuthConfig): string 
  * `auth.type` names the selected method so a native logout clears only that method's credentials
  * instead of every stored token. Never holds a credential.
  */
-function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
+function antigravityProfileSettings(auth: AntigravityAuthConfig, isolated: boolean): string {
   const gcp = {
     ...(auth.gcpProject ? { project: auth.gcpProject } : {}),
     ...(auth.gcpLocation ? { location: auth.gcpLocation } : {}),
   };
   return `${encodeProfileSettings({
     auth: { type: auth.authMethod },
+    ...(isolated
+      ? {
+          permissions: {
+            deny: [
+              "read_file(*)",
+              "write_file(*)",
+              "command(*)",
+              "read_url(*)",
+              "execute_url(*)",
+              "download_url(*)",
+              "mcp(*)",
+            ],
+          },
+        }
+      : {}),
     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
   })}\n`;
 }
@@ -636,6 +652,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
 
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
+  readonly isolatedFrom?: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly runtimeExecutablePath?: string;
   readonly platform?: NodeJS.Platform;
@@ -761,12 +778,42 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     }
   }
   yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
+    .writeFileString(
+      path.join(acpDirectory, "settings.json"),
+      antigravityProfileSettings(auth, input.isolatedFrom !== undefined),
+    )
     .pipe(
       Effect.mapError(() =>
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
+  // The ACP helper must never link user skills, plugins, MCP or hooks into its private home.
+  if (input.isolatedFrom !== undefined) {
+    if (antigravityAuthUsesBrowser(auth.authMethod)) {
+      const source = path.join(input.isolatedFrom, "antigravity-acp");
+      const legacy = "antigravity-oauth-token";
+      const unified = legacy + "-unified";
+      const marker = unified + "-session";
+      yield* Effect.gen(function* () {
+        const useUnified =
+          ["", "1", "true", "on"].includes(
+            (input.baseEnv?.AGY_UNIFIED_LOGIN ?? "").trim().toLowerCase(),
+          ) && (yield* fs.exists(path.join(source, marker)));
+        const token = useUnified
+          ? unified
+          : (yield* fs.exists(path.join(source, legacy)))
+            ? legacy
+            : "acp_token.json";
+        const copy = path.join(acpDirectory, token);
+        yield* fs.copyFile(path.join(source, token), copy);
+        yield* fs.chmod(copy, 0o600);
+        if (useUnified) yield* fs.writeFileString(path.join(acpDirectory, marker), "");
+      }).pipe(
+        Effect.mapError(() => authSupportError("An isolated Antigravity sign-in is unavailable.")),
+      );
+    }
+    return profile;
+  }
   const skillsSync = yield* syncAntigravityUserSkillsConfig({
     profileDirectory: geminiHome,
     userHome,

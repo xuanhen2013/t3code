@@ -1,10 +1,33 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
-import type * as ProjectionStore from "./ProjectionStore.ts";
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import {
+  gitManagerTestLayer,
+  pullRequestServiceTestLayer,
+} from "../../testkit/PullRequestFixtures.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TaskLoopStore from "../taskLoop/TaskLoopStore.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -482,3 +505,166 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
 });
+
+it.effect("does not automatically settle either thread of an active task loop", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const firstSweep = yield* Deferred.make<void>();
+    const secondSweep = yield* Deferred.make<void>();
+    const terminalCheck = yield* Deferred.make<void>();
+    const continueTerminalCheck = yield* Deferred.make<void>();
+    const racingThreadId = ThreadId.make("settlement-became-protected");
+    let heldTerminalCheck = false;
+    let sweeps = 0;
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "ThreadSettlementServiceV2.sweep") {
+            sweeps++;
+            if (sweeps === 1) Deferred.doneUnsafe(firstSweep, Effect.void);
+            if (sweeps === 2) Deferred.doneUnsafe(secondSweep, Effect.void);
+          }
+        };
+        return span;
+      },
+    });
+    const base = Layer.mergeAll(
+      PendingSettleScripts.layer,
+      pullRequestServiceTestLayer(),
+      gitManagerTestLayer(),
+    ).pipe(
+      Layer.provideMerge(
+        makeMcpTestBaseLayer({
+          settings: { sidebarAutoSettleOnMerge: false, sidebarAutoSettleAfterDays: 1 },
+        }),
+      ),
+    );
+    const terminalOverride = Layer.effect(
+      TerminalManager.TerminalManager,
+      Effect.gen(function* () {
+        const terminals = yield* TerminalManager.TerminalManager;
+        return TerminalManager.TerminalManager.of({
+          ...terminals,
+          hasActiveSubprocess: (input) =>
+            Effect.gen(function* () {
+              if (input.threadId === racingThreadId && !heldTerminalCheck) {
+                heldTerminalCheck = true;
+                yield* Deferred.succeed(terminalCheck, undefined);
+                yield* Deferred.await(continueTerminalCheck);
+              }
+              return yield* terminals.hasActiveSubprocess(input);
+            }),
+        });
+      }),
+    ).pipe(Layer.provide(base));
+    const dependencies = TaskLoopStore.layer.pipe(
+      Layer.provideMerge(Layer.mergeAll(base, terminalOverride)),
+    );
+    yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projects = yield* ProjectService.ProjectService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const taskLoops = yield* TaskLoopStore.TaskLoopStore;
+      const projectId = ProjectId.make("project-1");
+      const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "t3-loop-settlement-" });
+      yield* projects.create({
+        projectId,
+        commandId: CommandId.make("settlement:project"),
+        title: "Task loop project",
+        workspaceRoot: workspace,
+      });
+      const sourceThreadId = ThreadId.make("settlement-loop-source");
+      const executionThreadId = ThreadId.make("settlement-loop-execution");
+      const ordinaryThreadId = ThreadId.make("settlement-ordinary");
+      for (const id of [sourceThreadId, executionThreadId, ordinaryThreadId, racingThreadId]) {
+        const thread = shell({
+          id,
+          lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+        });
+        yield* projections.apply({
+          id: EventId.make(`settlement:${id}`),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: thread.createdAt,
+          payload: { ...thread, lastVisitedAt: thread.lastVisitedAt ?? null },
+        });
+      }
+      const run: TaskLoopRun = {
+        id: "settlement-loop",
+        revision: 1,
+        projectId,
+        sourceThreadId,
+        throughMessageId: null,
+        executionThreadId,
+        commandId: null,
+        messageId: null,
+        phase: "developing",
+        statusReason: { code: "running" },
+        badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 3 },
+        config: {
+          developerPresetId: null,
+          reviewerPresetId: null,
+          reviewMode: "auto",
+          deliveryTarget: "local_commit",
+          useWorktree: false,
+        },
+        developerSelection: null,
+        reviewerSelection: null,
+        runtimeMode: "full-access",
+        card: null,
+        questions: [],
+        createdAt: DateTime.formatIso(at(-DAY_MS)),
+        updatedAt: DateTime.formatIso(at(-DAY_MS)),
+      };
+      yield* taskLoops.save(run, 0, { workspace });
+      const service = yield* ThreadSettlementService.make;
+      yield* service.start();
+      yield* Deferred.await(terminalCheck);
+      const racingWorkspace = yield* fs.makeTempDirectoryScoped({ prefix: "t3-loop-settlement-" });
+      const racingRun: TaskLoopRun = {
+        ...run,
+        id: "settlement-racing-loop",
+        sourceThreadId: racingThreadId,
+        executionThreadId: ThreadId.make("settlement-racing-execution"),
+      };
+      yield* taskLoops.save(racingRun, 0, { workspace: racingWorkspace });
+      yield* Deferred.succeed(continueTerminalCheck, undefined);
+      yield* Deferred.await(firstSweep);
+      yield* service.drain;
+      expect((yield* projections.getThread(sourceThreadId)).settledAt).toBeNull();
+      expect((yield* projections.getThread(executionThreadId)).settledAt).toBeNull();
+      expect((yield* projections.getThread(racingThreadId)).settledAt).toBeNull();
+      expect((yield* projections.getThread(ordinaryThreadId)).settledAt).not.toBeNull();
+
+      yield* taskLoops.save(
+        {
+          ...run,
+          revision: 2,
+          phase: "completed",
+          statusReason: { code: "development_completed" },
+        },
+        1,
+      );
+      yield* taskLoops.save(
+        {
+          ...racingRun,
+          revision: 2,
+          phase: "completed",
+          statusReason: { code: "development_completed" },
+        },
+        1,
+      );
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        sidebarAutoSettleAfterDays: 2,
+      });
+      yield* Deferred.await(secondSweep);
+      yield* service.drain;
+      expect((yield* projections.getThread(sourceThreadId)).settledAt).not.toBeNull();
+      expect((yield* projections.getThread(executionThreadId)).settledAt).not.toBeNull();
+      expect((yield* projections.getThread(racingThreadId)).settledAt).not.toBeNull();
+    }).pipe(Effect.provide(dependencies), Effect.withTracer(tracer));
+  }),
+);

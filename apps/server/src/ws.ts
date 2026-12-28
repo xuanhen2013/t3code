@@ -191,6 +191,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as TaskLoopService from "./taskLoop/TaskLoopService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1290,6 +1291,20 @@ export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
 const AUTH_ACCESS_WS_RPC_TAGS = [WS_METHODS.subscribeAuthAccess] as const;
 export const AuthAccessWsRpcGroup = pickServerWsRpcGroup(AUTH_ACCESS_WS_RPC_TAGS);
 
+const TASK_LOOP_WS_RPC_TAGS = [
+  WS_METHODS.taskLoopList,
+  WS_METHODS.taskLoopGetByThread,
+  WS_METHODS.taskLoopSubscribe,
+  WS_METHODS.taskLoopChallenge,
+  WS_METHODS.taskLoopUpdateCard,
+  WS_METHODS.taskLoopLaunch,
+  WS_METHODS.taskLoopSetReviewMode,
+  WS_METHODS.taskLoopPause,
+  WS_METHODS.taskLoopResume,
+  WS_METHODS.taskLoopCancel,
+] as const;
+const TaskLoopWsRpcGroup = pickServerWsRpcGroup(TASK_LOOP_WS_RPC_TAGS);
+
 const ORCHESTRATION_READ_WS_RPC_TAGS = [
   WS_METHODS.threadMemoryGet,
   WS_METHODS.threadMemoryUpdate,
@@ -1332,6 +1347,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
   ...AUTH_ACCESS_WS_RPC_TAGS,
+  ...TASK_LOOP_WS_RPC_TAGS,
   ...ORCHESTRATION_READ_WS_RPC_TAGS,
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
@@ -1341,6 +1357,7 @@ type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
   | (typeof SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS)[number]
   | (typeof AUTH_ACCESS_WS_RPC_TAGS)[number]
+  | (typeof TASK_LOOP_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
@@ -2976,6 +2993,24 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
     }),
   );
 
+export const layerTaskLoopWsRpc = TaskLoopWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const service = yield* TaskLoopService.TaskLoopService;
+    return {
+      [WS_METHODS.taskLoopList]: (input) => service.list(input),
+      [WS_METHODS.taskLoopGetByThread]: (input) => service.getByThread(input),
+      [WS_METHODS.taskLoopSubscribe]: (input) => service.subscribe(input),
+      [WS_METHODS.taskLoopChallenge]: (input) => service.challenge(input),
+      [WS_METHODS.taskLoopUpdateCard]: (input) => service.updateCard(input),
+      [WS_METHODS.taskLoopLaunch]: (input) => service.launch(input),
+      [WS_METHODS.taskLoopSetReviewMode]: (input) => service.setReviewMode(input),
+      [WS_METHODS.taskLoopPause]: (input) => service.pause(input),
+      [WS_METHODS.taskLoopResume]: (input) => service.resume(input),
+      [WS_METHODS.taskLoopCancel]: (input) => service.cancel(input),
+    };
+  }),
+);
+
 export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -3343,6 +3378,7 @@ const layerWsRpc = (
     }),
     layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
     layerAuthAccessWsRpc(currentSession.sessionId),
+    layerTaskLoopWsRpc,
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({
       currentSession,

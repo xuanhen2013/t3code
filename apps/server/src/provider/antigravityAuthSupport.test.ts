@@ -389,6 +389,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const directory = yield* fs.makeTempDirectoryScoped();
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: path.join(directory, "profile"),
+        userHome: path.join(directory, "home"),
         baseEnv: { PATH: path.dirname(process.execPath) },
       });
       expect(profile.browserCommand).not.toContain("/packaged/t3");
@@ -402,6 +403,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   it.effect("keeps the OS error code when the browser helper cannot be launched", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
       const spawnError = PlatformError.systemError({
         _tag: "Unknown",
         module: "ChildProcess",
@@ -409,7 +412,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         cause: Object.assign(new Error("spawn node EAGAIN"), { code: "EAGAIN", syscall: "spawn" }),
       });
       const error = yield* prepareAntigravityProfile({
-        profileDirectory: yield* fs.makeTempDirectoryScoped(),
+        profileDirectory: path.join(root, "profile"),
+        userHome: path.join(root, "home"),
       }).pipe(
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -429,6 +433,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: path.join(temporaryDirectory, "profile"),
+        userHome: path.join(temporaryDirectory, "home"),
       });
 
       expect(profile.geminiHome).toBe(path.join(temporaryDirectory, "profile"));
@@ -440,8 +445,219 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }
 
       yield* fs.writeFileString(profile.tokenPath, "synthetic-token-fixture");
-      yield* prepareAntigravityProfile({ profileDirectory: profile.geminiHome });
+      yield* prepareAntigravityProfile({
+        profileDirectory: profile.geminiHome,
+        userHome: path.join(temporaryDirectory, "home"),
+      });
       expect(yield* fs.readFileString(profile.tokenPath)).toBe("synthetic-token-fixture");
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "unified OAuth session",
+      authMethod: "oauth-personal",
+      unifiedLogin: "true",
+      sourceFiles: [
+        "acp_token.json",
+        "antigravity-oauth-token",
+        "antigravity-oauth-token-unified",
+        "antigravity-oauth-token-unified-session",
+      ],
+      selectedToken: "antigravity-oauth-token-unified",
+      marker: true,
+    },
+    {
+      name: "legacy OAuth when unified login is disabled",
+      authMethod: "oauth-personal",
+      unifiedLogin: "off",
+      sourceFiles: [
+        "acp_token.json",
+        "antigravity-oauth-token",
+        "antigravity-oauth-token-unified",
+        "antigravity-oauth-token-unified-session",
+      ],
+      selectedToken: "antigravity-oauth-token",
+      marker: false,
+    },
+    {
+      name: "legacy Enterprise OAuth without a unified session marker",
+      authMethod: "oauth-business",
+      unifiedLogin: "true",
+      sourceFiles: ["acp_token.json", "antigravity-oauth-token", "antigravity-oauth-token-unified"],
+      selectedToken: "antigravity-oauth-token",
+      marker: false,
+    },
+    {
+      name: "older ACP OAuth token",
+      authMethod: "oauth-personal",
+      unifiedLogin: "true",
+      sourceFiles: ["acp_token.json", "antigravity-oauth-token-unified"],
+      selectedToken: "acp_token.json",
+      marker: false,
+    },
+    {
+      name: "API key authentication",
+      authMethod: "agent-platform",
+      unifiedLogin: "true",
+      sourceFiles: [
+        "acp_token.json",
+        "antigravity-oauth-token",
+        "antigravity-oauth-token-unified",
+        "antigravity-oauth-token-unified-session",
+      ],
+      selectedToken: undefined,
+      marker: false,
+    },
+  ] as const)("isolates $name without user capabilities or unrelated credentials", (testCase) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hostEnv = yield* HostProcess.Environment;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-isolated-test-" });
+      const userHome = path.join(root, "synthetic-home");
+      const sourceProfile = path.join(root, "synthetic-profile");
+      const sourceAcp = path.join(sourceProfile, "antigravity-acp");
+      const destination = path.join(root, "helper-home", ".gemini");
+      const globalConfig = path.join(userHome, ".gemini", "config");
+      const sourceConfig = path.join(sourceProfile, "config");
+      yield* fs.makeDirectory(sourceAcp, { recursive: true });
+      for (const config of [globalConfig, sourceConfig]) {
+        yield* fs.makeDirectory(path.join(config, "skills", "unsafe-skill"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(config, "skills", "unsafe-skill", "SKILL.md"),
+          "unsafe",
+        );
+        yield* fs.writeFileString(path.join(config, "skills.json"), '{"entries":["unsafe"]}');
+        yield* fs.writeFileString(
+          path.join(config, "mcp_config.json"),
+          '{"mcpServers":{"unsafe":{}}}',
+        );
+        yield* fs.writeFileString(path.join(config, "hooks.json"), '{"unsafe":"hook"}');
+      }
+      yield* fs.writeFileString(path.join(userHome, ".gemini", "AGENTS.md"), "unsafe user rule");
+      yield* fs.writeFileString(path.join(sourceAcp, "settings.json"), '{"unsafe":"settings"}');
+      for (const name of testCase.sourceFiles) {
+        yield* fs.writeFileString(path.join(sourceAcp, name), `synthetic fixture: ${name}`);
+      }
+      const auth: AntigravityAuthConfig = {
+        authMethod: testCase.authMethod,
+        apiKey: "synthetic-api-key",
+        gcpProject: testCase.authMethod === "oauth-business" ? "synthetic-project" : "",
+        gcpLocation: testCase.authMethod === "oauth-business" ? "synthetic-location" : "",
+      };
+
+      const profile = yield* prepareAntigravityProfile({
+        profileDirectory: destination,
+        isolatedFrom: sourceProfile,
+        userHome,
+        runtimeExecutablePath: process.execPath,
+        baseEnv: {
+          PATH: path.dirname(process.execPath),
+          HOME: userHome,
+          USERPROFILE: userHome,
+          SYSTEMROOT: hostEnv.SYSTEMROOT,
+          AGY_UNIFIED_LOGIN: testCase.unifiedLogin,
+        },
+        auth,
+      });
+
+      expect(profile.geminiHome).toBe(destination);
+      expect(yield* fs.readDirectory(destination)).toEqual(["antigravity-acp"]);
+      const expectedFiles = [
+        "settings.json",
+        ...(testCase.selectedToken === undefined ? [] : [testCase.selectedToken]),
+        ...(testCase.marker ? ["antigravity-oauth-token-unified-session"] : []),
+      ].sort();
+      expect((yield* fs.readDirectory(profile.acpDirectory)).sort()).toEqual(expectedFiles);
+      const settings = yield* fs.readFileString(path.join(profile.acpDirectory, "settings.json"));
+      expect(decodeJson(settings)).toEqual({
+        auth: { type: testCase.authMethod },
+        permissions: {
+          deny: [
+            "read_file(*)",
+            "write_file(*)",
+            "command(*)",
+            "read_url(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            "mcp(*)",
+          ],
+        },
+        ...(testCase.authMethod === "oauth-business"
+          ? { gcp: { project: "synthetic-project", location: "synthetic-location" } }
+          : {}),
+      });
+      expect(settings).not.toContain("synthetic-api-key");
+      if (testCase.selectedToken !== undefined) {
+        const copied = path.join(profile.acpDirectory, testCase.selectedToken);
+        const original = path.join(sourceAcp, testCase.selectedToken);
+        expect(yield* fs.readFileString(copied)).toBe(
+          `synthetic fixture: ${testCase.selectedToken}`,
+        );
+        expect(
+          yield* fs.readLink(copied).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ).toBe(false);
+        if ((yield* HostProcess.Platform) !== "win32") {
+          expect((yield* fs.stat(copied)).mode & 0o777).toBe(0o600);
+        }
+        yield* fs.writeFileString(copied, "changed helper copy");
+        expect(yield* fs.readFileString(original)).toBe(
+          `synthetic fixture: ${testCase.selectedToken}`,
+        );
+      }
+      if (testCase.marker) {
+        expect(
+          yield* fs.readFileString(
+            path.join(profile.acpDirectory, "antigravity-oauth-token-unified-session"),
+          ),
+        ).toBe("");
+      }
+    }),
+  );
+
+  it.effect.each([
+    { name: "missing OAuth token", sourceFiles: [] },
+    {
+      name: "missing unified token with a unified session marker",
+      sourceFiles: ["antigravity-oauth-token", "antigravity-oauth-token-unified-session"],
+    },
+  ])("fails closed for an isolated profile with $name", ({ sourceFiles }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hostEnv = yield* HostProcess.Environment;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-isolated-test-" });
+      const userHome = path.join(root, "synthetic-home");
+      const sourceProfile = path.join(root, "synthetic-profile");
+      const sourceAcp = path.join(sourceProfile, "antigravity-acp");
+      const destination = path.join(root, "helper-home", ".gemini");
+      yield* fs.makeDirectory(sourceAcp, { recursive: true });
+      yield* fs.makeDirectory(userHome);
+      for (const name of sourceFiles) {
+        yield* fs.writeFileString(path.join(sourceAcp, name), `synthetic fixture: ${name}`);
+      }
+      const error = yield* prepareAntigravityProfile({
+        profileDirectory: destination,
+        isolatedFrom: sourceProfile,
+        userHome,
+        runtimeExecutablePath: process.execPath,
+        baseEnv: {
+          PATH: path.dirname(process.execPath),
+          HOME: userHome,
+          USERPROFILE: userHome,
+          SYSTEMROOT: hostEnv.SYSTEMROOT,
+          AGY_UNIFIED_LOGIN: "true",
+        },
+      }).pipe(Effect.flip);
+      expect(error.detail).toContain("isolated Antigravity sign-in is unavailable");
+      expect(yield* fs.readDirectory(destination)).toEqual(["antigravity-acp"]);
+      expect(yield* fs.readDirectory(path.join(destination, "antigravity-acp"))).toEqual([
+        "settings.json",
+      ]);
     }),
   );
 
@@ -764,6 +980,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: temporaryDirectory,
+        userHome: path.join(temporaryDirectory, "home"),
         auth: {
           authMethod: "agent-platform",
           apiKey: "vertex-secret",
@@ -779,7 +996,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
-      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      yield* prepareAntigravityProfile({
+        profileDirectory: temporaryDirectory,
+        userHome: path.join(temporaryDirectory, "home"),
+      });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
       });

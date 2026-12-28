@@ -22,6 +22,7 @@ import {
   RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
@@ -115,6 +116,33 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.workflowsCancel,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
+  it("requires read access for task-loop views and operate access for every mutation", () => {
+    const reads = [
+      WS_METHODS.taskLoopList,
+      WS_METHODS.taskLoopGetByThread,
+      WS_METHODS.taskLoopSubscribe,
+    ];
+    const mutations = [
+      WS_METHODS.taskLoopChallenge,
+      WS_METHODS.taskLoopUpdateCard,
+      WS_METHODS.taskLoopLaunch,
+      WS_METHODS.taskLoopSetReviewMode,
+      WS_METHODS.taskLoopPause,
+      WS_METHODS.taskLoopResume,
+      WS_METHODS.taskLoopCancel,
+    ];
+    expect(new Set([...reads, ...mutations])).toEqual(
+      new Set([...WsRpcGroup.requests.keys()].filter((method) => method.startsWith("taskLoop."))),
+    );
+    for (const method of reads) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of mutations) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+      expect(clientRpcRequiredScopes(method, undefined)).toContain(AuthOrchestrationOperateScope);
     }
   });
 

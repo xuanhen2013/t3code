@@ -43,6 +43,7 @@ interface PromptContext {
   ) => Effect.Effect<void, AcpError>;
   permission: Parameters<TextRuntime["handleRequestPermission"]>[0];
   readFile: Parameters<TextRuntime["handleReadTextFile"]>[0];
+  writeFile: Parameters<TextRuntime["handleWriteTextFile"]>[0];
   createTerminal: Parameters<TextRuntime["handleCreateTerminal"]>[0];
   readonly cwd: string;
 }
@@ -55,6 +56,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     readonly startupSkills?: boolean;
     readonly initialModel?: string;
     readonly rejectThinkingUpdate?: boolean;
+    readonly userSessionCollision?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -66,6 +68,12 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const nativeSessionId = options.sessionId ?? SESSION_ID;
   const sessionBase = path.join(conversations, SESSION_ID);
   const brainDirectory = path.join(profileDirectory, "antigravity-acp", "brain", SESSION_ID);
+  const annotationPath = path.join(
+    profileDirectory,
+    "antigravity-acp",
+    "annotations",
+    `${SESSION_ID}.pbtxt`,
+  );
   yield* fs.makeDirectory(projectDirectory, { recursive: true });
   yield* fs.makeDirectory(conversations, { recursive: true });
   yield* fs.writeFileString(path.join(projectDirectory, "keep.txt"), "untouched");
@@ -73,6 +81,9 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const enteredPrompt = yield* Deferred.make<void>();
   const state = {
     workspaces: [] as Array<string>,
+    isolated: [] as Array<boolean>,
+    isolatedProfiles: [] as Array<string>,
+    userProfileAccesses: [] as Array<string>,
     closed: [] as Array<string>,
     prompts: [] as Array<Parameters<TextRuntime["prompt"]>[0]>,
     selectedModels: [] as Array<string>,
@@ -86,19 +97,57 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const incoming: Omit<PromptContext, "cwd" | "emit"> = {
     permission: () => Effect.die("No permission handler."),
     readFile: () => Effect.die("No file handler."),
+    writeFile: () => Effect.die("No file handler."),
     createTerminal: () => Effect.die("No terminal handler."),
   };
 
   const withProcess: AntigravityTextGenerationOptions["withProcess"] = (_stop, task) => task;
 
-  const makeRuntime: AntigravityTextGenerationOptions["makeRuntime"] = (cwd) =>
+  const makeRuntime: AntigravityTextGenerationOptions["makeRuntime"] = (cwd, isolated) =>
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<AcpSessionRuntime.AcpSessionRuntimeEvent>();
       state.workspaces.push(cwd);
+      state.isolated.push(isolated);
       expect(yield* fs.readDirectory(cwd).pipe(Effect.orDie)).toEqual([]);
+      const runtimeProfile = isolated
+        ? yield* fs
+            .makeTempDirectoryScoped({ directory: root, prefix: "helper-profile-" })
+            .pipe(Effect.orDie)
+        : profileDirectory;
+      if (isolated) state.isolatedProfiles.push(runtimeProfile);
+      const runtimeConversations = path.join(runtimeProfile, "antigravity-acp", "conversations");
+      const runtimeSessionBase = path.join(runtimeConversations, SESSION_ID);
+      const runtimeBrain = path.join(runtimeProfile, "antigravity-acp", "brain", SESSION_ID);
+      yield* fs.makeDirectory(runtimeConversations, { recursive: true }).pipe(Effect.orDie);
+      if (isolated && options.userSessionCollision) {
+        const metadata = yield* encodeMetadata({ cwd }).pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(`${sessionBase}.db`, "keep same-id user session")
+          .pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(`${sessionBase}.db-wal`, "keep same-id user journal")
+          .pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(`${sessionBase}.db-shm`, "keep same-id shared memory")
+          .pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(`${sessionBase}.db-journal`, "keep same-id transaction journal")
+          .pipe(Effect.orDie);
+        yield* fs.writeFileString(`${sessionBase}.meta`, metadata).pipe(Effect.orDie);
+        yield* fs.makeDirectory(brainDirectory, { recursive: true }).pipe(Effect.orDie);
+        yield* fs
+          .makeDirectory(path.dirname(annotationPath), { recursive: true })
+          .pipe(Effect.orDie);
+        yield* fs.writeFileString(annotationPath, "keep same-id annotation").pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(path.join(brainDirectory, "output.txt"), "keep same-id user artifact")
+          .pipe(Effect.orDie);
+      }
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
-          state.nativeFilesAtClose.push(yield* fs.exists(`${sessionBase}.db`).pipe(Effect.orDie));
+          state.nativeFilesAtClose.push(
+            yield* fs.exists(`${runtimeSessionBase}.db`).pipe(Effect.orDie),
+          );
           state.closed.push(cwd);
         }),
       );
@@ -114,12 +163,12 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
                 yield* fs.makeDirectory(path.join(cwd, directory, "skills"), { recursive: true });
               }
             }
-            yield* fs.makeDirectory(brainDirectory, { recursive: true });
-            yield* fs.writeFileString(`${sessionBase}.db`, "helper session");
-            yield* fs.writeFileString(`${sessionBase}.db-wal`, "helper journal");
+            yield* fs.makeDirectory(runtimeBrain, { recursive: true });
+            yield* fs.writeFileString(`${runtimeSessionBase}.db`, "helper session");
+            yield* fs.writeFileString(`${runtimeSessionBase}.db-wal`, "helper journal");
             const metadata = yield* encodeMetadata({ cwd });
-            yield* fs.writeFileString(`${sessionBase}.meta`, metadata);
-            yield* fs.writeFileString(path.join(brainDirectory, "output.txt"), "helper artifact");
+            yield* fs.writeFileString(`${runtimeSessionBase}.meta`, metadata);
+            yield* fs.writeFileString(path.join(runtimeBrain, "output.txt"), "helper artifact");
             return {
               sessionId: nativeSessionId,
               initializeResult: { protocolVersion: 1 },
@@ -236,7 +285,10 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           Effect.sync(() => {
             incoming.readFile = handler;
           }),
-        handleWriteTextFile: () => Effect.void,
+        handleWriteTextFile: (handler) =>
+          Effect.sync(() => {
+            incoming.writeFile = handler;
+          }),
         handleCreateTerminal: (handler) =>
           Effect.sync(() => {
             incoming.createTerminal = handler;
@@ -249,21 +301,61 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
       } satisfies TextRuntime;
     });
 
+  const watchProfile = (method: string, target: string) => {
+    if (target === profileDirectory || target.startsWith(`${profileDirectory}${path.sep}`)) {
+      state.userProfileAccesses.push(method);
+    }
+  };
   const textGeneration = yield* makeAntigravityTextGeneration({
     profileDirectory,
     makeRuntime,
     withProcess,
-  });
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      new Proxy(fs, {
+        get(target, key, receiver) {
+          const value: unknown = Reflect.get(target, key, receiver);
+          if (typeof value !== "function") return value;
+          return (...args: Array<unknown>) => {
+            for (const arg of args) {
+              if (typeof arg === "string") watchProfile(String(key), arg);
+            }
+            return Reflect.apply(value, target, args);
+          };
+        },
+      }),
+    ),
+  );
   const titleInput = { cwd: projectDirectory, message: "Repair Google login", modelSelection };
   const assertCleaned = Effect.gen(function* () {
     expect(state.closed).toEqual(state.workspaces);
     for (const workspace of state.workspaces) {
       expect(yield* fs.exists(workspace)).toBe(false);
     }
-    expect(yield* fs.exists(`${sessionBase}.db`)).toBe(false);
-    expect(yield* fs.exists(`${sessionBase}.db-wal`)).toBe(false);
-    expect(yield* fs.exists(`${sessionBase}.meta`)).toBe(false);
-    expect(yield* fs.exists(brainDirectory)).toBe(false);
+    for (const isolatedProfile of state.isolatedProfiles) {
+      expect(yield* fs.exists(isolatedProfile)).toBe(false);
+    }
+    if (options.userSessionCollision) {
+      expect(yield* fs.readFileString(`${sessionBase}.db`)).toBe("keep same-id user session");
+      expect(yield* fs.readFileString(`${sessionBase}.db-wal`)).toBe("keep same-id user journal");
+      expect(yield* fs.readFileString(`${sessionBase}.db-shm`)).toBe("keep same-id shared memory");
+      expect(yield* fs.readFileString(`${sessionBase}.db-journal`)).toBe(
+        "keep same-id transaction journal",
+      );
+      expect(yield* fs.readFileString(`${sessionBase}.meta`)).toBe(
+        yield* encodeMetadata({ cwd: state.workspaces[0]! }),
+      );
+      expect(yield* fs.readFileString(path.join(brainDirectory, "output.txt"))).toBe(
+        "keep same-id user artifact",
+      );
+      expect(yield* fs.readFileString(annotationPath)).toBe("keep same-id annotation");
+    } else {
+      expect(yield* fs.exists(`${sessionBase}.db`)).toBe(false);
+      expect(yield* fs.exists(`${sessionBase}.db-wal`)).toBe(false);
+      expect(yield* fs.exists(`${sessionBase}.meta`)).toBe(false);
+      expect(yield* fs.exists(brainDirectory)).toBe(false);
+    }
     expect(yield* fs.readFileString(path.join(projectDirectory, "keep.txt"))).toBe("untouched");
     expect(yield* fs.readFileString(path.join(conversations, "user-session.db"))).toBe(
       "keep native history",
@@ -286,6 +378,178 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
 });
 
 it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
+  it.effect("runs task-loop challenges as raw text in separate temporary workspaces", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: ["A raw response, not JSON.", "A second raw response."],
+        initialModel: "gemini-native-default",
+      });
+      const input = {
+        cwd: fixture.projectDirectory,
+        prompt: "Challenge this result without using tools.",
+        modelSelection,
+      };
+
+      expect(yield* fixture.textGeneration.generateTaskLoopChallenge!(input)).toBe(
+        "A raw response, not JSON.",
+      );
+      expect(yield* fixture.textGeneration.generateTaskLoopChallenge!(input)).toBe(
+        "A second raw response.",
+      );
+      expect(new Set(fixture.state.workspaces).size).toBe(2);
+      expect(fixture.state.workspaces).not.toContain(fixture.projectDirectory);
+      expect(fixture.state.isolated).toEqual([true, true]);
+      expect(fixture.state.selectedModels).toEqual([modelSelection.model, modelSelection.model]);
+      expect(fixture.state.prompts.map((prompt) => prompt.prompt)).toEqual([
+        [{ type: "text", text: expect.stringContaining(input.prompt) }],
+        [{ type: "text", text: expect.stringContaining(input.prompt) }],
+      ]);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect.each(["success", "permission rejection"] as const)(
+    "leaves a same-ID user session untouched after isolated challenge %s",
+    (outcome) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({
+          outputs: ["Challenge reply."],
+          userSessionCollision: true,
+          ...(outcome === "success" ? {} : { prompt: () => Effect.never }),
+        });
+        const challenge = fixture.textGeneration.generateTaskLoopChallenge!({
+          cwd: fixture.projectDirectory,
+          prompt: "Challenge this result.",
+          modelSelection,
+        });
+        if (outcome === "success") {
+          expect(yield* challenge).toBe("Challenge reply.");
+        } else {
+          const child = yield* challenge.pipe(Effect.forkChild);
+          yield* Deferred.await(fixture.enteredPrompt);
+          const reply = yield* fixture.incoming.permission(
+            {
+              sessionId: SESSION_ID,
+              toolCall: { toolCallId: "challenge-tool", title: "Run a command", kind: "execute" },
+              options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            },
+            requestContext,
+          );
+          expect(reply).toEqual({ outcome: { outcome: "cancelled" } });
+          const error = yield* Fiber.join(child).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }
+        expect(fixture.state.isolatedProfiles).toHaveLength(1);
+        expect(fixture.state.userProfileAccesses).toEqual([]);
+        yield* fixture.assertCleaned;
+      }),
+  );
+
+  it.effect.each(["read", "write", "terminal", "permission"] as const)(
+    "fails a task-loop challenge on an ACP %s request",
+    (kind) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({ prompt: () => Effect.never });
+        const child = yield* fixture.textGeneration.generateTaskLoopChallenge!({
+          cwd: fixture.projectDirectory,
+          prompt: "Challenge this result.",
+          modelSelection,
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.enteredPrompt);
+
+        if (kind === "permission") {
+          const reply = yield* fixture.incoming.permission(
+            {
+              sessionId: SESSION_ID,
+              toolCall: { toolCallId: "challenge-tool", title: "Run a command", kind: "execute" },
+              options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            },
+            requestContext,
+          );
+          expect(reply).toEqual({ outcome: { outcome: "cancelled" } });
+        } else {
+          const request =
+            kind === "read"
+              ? fixture.incoming.readFile(
+                  {
+                    sessionId: SESSION_ID,
+                    path: fixture.path.join(fixture.projectDirectory, "keep.txt"),
+                  },
+                  requestContext,
+                )
+              : kind === "write"
+                ? fixture.incoming.writeFile(
+                    {
+                      sessionId: SESSION_ID,
+                      path: fixture.path.join(fixture.projectDirectory, "keep.txt"),
+                      content: "changed",
+                    },
+                    requestContext,
+                  )
+                : fixture.incoming.createTerminal(
+                    { sessionId: SESSION_ID, command: "not-allowed" },
+                    requestContext,
+                  );
+          const denied = yield* request.pipe(Effect.asVoid, Effect.exit);
+          expect(Exit.isFailure(denied)).toBe(true);
+        }
+
+        const error = yield* Fiber.join(child).pipe(Effect.flip);
+        expect(error._tag).toBe("TextGenerationError");
+        expect(error.detail).toMatch(/tool|permission|input/i);
+        expect(fixture.state.cancellations).toBe(1);
+        yield* fixture.assertCleaned;
+      }),
+  );
+
+  it.effect("fails a task-loop challenge on tool activity without a permission request", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        prompt: ({ emit }) =>
+          emit({
+            sessionUpdate: "tool_call",
+            toolCallId: "challenge-tool",
+            title: "Read files",
+          }).pipe(Effect.andThen(Effect.never)),
+      });
+      const error = yield* fixture.textGeneration.generateTaskLoopChallenge!({
+        cwd: fixture.projectDirectory,
+        prompt: "Challenge this result.",
+        modelSelection,
+      }).pipe(Effect.flip);
+      expect(error.detail).toContain("tool work");
+      expect(fixture.state.cancellations).toBe(1);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("fails and cleans up when a task-loop helper writes into its temporary workspace", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fixture = yield* makeFixture({
+        prompt: ({ cwd, emit }) =>
+          fs.writeFileString(path.join(cwd, "unauthorized.txt"), "changed").pipe(
+            Effect.orDie,
+            Effect.andThen(
+              emit({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "A raw response." },
+              }),
+            ),
+            Effect.as({ stopReason: "end_turn" as const }),
+          ),
+      });
+      const error = yield* fixture.textGeneration.generateTaskLoopChallenge!({
+        cwd: fixture.projectDirectory,
+        prompt: "Challenge this result.",
+        modelSelection,
+      }).pipe(Effect.flip);
+      expect(error.detail).toContain("wrote files");
+      yield* fixture.assertCleaned;
+    }),
+  );
+
   it.effect("generates all helper types and cleans up", () =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture({

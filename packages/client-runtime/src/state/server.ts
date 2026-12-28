@@ -95,6 +95,7 @@ import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
 
+import { createTaskLoopAtoms } from "./taskLoop.ts";
 import * as EnvironmentServers from "./environmentServers.ts";
 import {
   EMPTY_SERVER_LIFECYCLE_STATE,
@@ -1559,6 +1560,7 @@ export function createServerEnvironmentAtoms<R, E>(
   );
 
   return {
+    ...createTaskLoopAtoms(runtime, configValueAtom),
     configValueAtom,
     skillMentionsAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {

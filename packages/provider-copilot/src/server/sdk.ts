@@ -454,6 +454,12 @@ const GITHUB_TOKEN = /^(?:COPILOT_GITHUB_TOKEN|GH_TOKEN|GITHUB_TOKEN)$/iu;
 export const hasGitHubToken = (environment: NodeJS.ProcessEnv): boolean =>
   Object.entries(environment).some(([name, value]) => GITHUB_TOKEN.test(name) && value?.trim());
 
+// An explicit GitHub token can also publish changes. Only let the dedicated CLI login
+// authenticate the prompt-only helper; never silently switch a configured token or backend.
+export const supportsIsolatedChallenge = (env: NodeJS.ProcessEnv) =>
+  !hasGitHubToken(env) &&
+  !Object.keys(env).some((key) => /^COPILOT_(?:PROVIDERS_CONFIG|PROVIDER_|MODEL$)/i.test(key));
+
 export const copilotInstanceEnvironment = Effect.fn("CopilotSdk.instanceEnvironment")(function* (
   environment: ProviderInstanceEnvironment | undefined,
 ) {

@@ -17,6 +17,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
+import * as TaskLoopStore from "../taskLoop/TaskLoopStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -39,6 +40,7 @@ function nextRunInThreadMs(task: ScheduledTask, threadId: ThreadId): number | nu
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const taskLoops = Option.getOrUndefined(yield* Effect.serviceOption(TaskLoopStore.TaskLoopStore));
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -199,6 +201,7 @@ export const make = Effect.gen(function* () {
           )
             return;
         }
+        if (taskLoops?.isProtected(threadId)) return;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           // One compaction per completed run, even across duplicate events.

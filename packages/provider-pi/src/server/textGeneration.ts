@@ -17,6 +17,7 @@ import type { PiSettings } from "../settings.ts";
 
 import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug } from "./rpc.ts";
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
+import { isolatedGenerationEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
 import { runPiVersionCommand } from "./status.ts";
@@ -44,9 +45,11 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   const runPiJson: TextGenerationOperations.Runner = Effect.fn("PiTextGeneration.runPiJson")(
     function* (request) {
       const { operation, cwd, prompt, modelSelection } = request;
+      const isolated = operation === "generateTaskLoopChallenge";
+      const env = isolated ? isolatedGenerationEnvironment(environment, "pi") : environment;
       const thinking = getModelSelectionStringOptionValue(modelSelection, "thinking");
       if (thinking !== undefined && isPiThinkingLevel(thinking)) {
-        const output = yield* runPiVersionCommand(piSettings, environment, cwd).pipe(
+        const output = yield* runPiVersionCommand(piSettings, env, cwd).pipe(
           Effect.timeoutOption(4_000),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
@@ -67,7 +70,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         }
       }
 
-      const resolvedLaunchArgs = resolvePiLaunchArgs(piSettings.launchArgs);
+      const resolvedLaunchArgs = resolvePiLaunchArgs(isolated ? "" : piSettings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
         return yield* new TextGenerationError({
           operation,
@@ -75,8 +78,10 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
         });
       }
       const launch = buildPiRpcLaunch({
-        launchArgs: resolvedLaunchArgs.args,
-        environment,
+        launchArgs: isolated
+          ? ["--no-skills", "--no-context-files", "--no-prompt-templates"]
+          : resolvedLaunchArgs.args,
+        environment: env,
         mcpSession: undefined,
         extensionPath: undefined,
         ephemeral: true,
@@ -193,5 +198,6 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
   return TextGenerationOperations.fromRunner(
     "PiTextGeneration",
     TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
+    { isolatedChallenge: true },
   );
 });

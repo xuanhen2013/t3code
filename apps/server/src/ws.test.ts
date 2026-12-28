@@ -79,6 +79,7 @@ import {
   applyServerSettingsWirePatch,
 } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import { TaskLoopError, type TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   KEYBINDINGS_DEFAULTS_DIGEST,
@@ -90,8 +91,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -142,6 +145,10 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as ServerSettings from "./serverSettings.ts";
+import * as ServerConfig from "./config.ts";
+import * as TaskLoopAgents from "./taskLoop/TaskLoopAgents.ts";
+import * as TaskLoopService from "./taskLoop/TaskLoopService.ts";
+import * as TaskLoopStore from "./taskLoop/TaskLoopStore.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -4715,6 +4722,218 @@ it.effect("retired thread memory calls fail with unavailable for legacy clients"
       assert.include(yield* Effect.flip(call), { _tag: "ThreadMemoryError", code: "unavailable" });
     }
   }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+const makeTaskLoopRun = (sourceThreadId: ThreadId, executionThreadId: ThreadId): TaskLoopRun => ({
+  id: "run-1",
+  revision: 1,
+  projectId: ProjectId.make("task-loop-project"),
+  sourceThreadId,
+  throughMessageId: null,
+  executionThreadId,
+  commandId: null,
+  messageId: null,
+  phase: "awaiting_card",
+  statusReason: { code: "card_ready" },
+  badge: { color: "amber", needsAttention: true, round: 1, maxRounds: 3 },
+  config: {
+    developerPresetId: null,
+    reviewerPresetId: null,
+    reviewMode: "auto",
+    deliveryTarget: "local_commit",
+    useWorktree: true,
+  },
+  developerSelection: null,
+  reviewerSelection: null,
+  runtimeMode: "full-access",
+  card: null,
+  questions: [],
+  createdAt: TEST_DEFAULT_ISO,
+  updatedAt: TEST_DEFAULT_ISO,
+});
+
+it.effect("routes task-loop RPCs through the service and enforces read and operate scopes", () =>
+  Effect.gen(function* () {
+    const methods = pickWsRpcs([
+      WS_METHODS.taskLoopList,
+      WS_METHODS.taskLoopSubscribe,
+      WS_METHODS.taskLoopGetByThread,
+      WS_METHODS.taskLoopChallenge,
+    ]);
+    const sourceThreadId = ThreadId.make("task-loop-source");
+    const executionThreadId = ThreadId.make("task-loop-execution");
+    const run = makeTaskLoopRun(sourceThreadId, executionThreadId);
+    const calls: string[] = [];
+    const empty = { runs: [], projectRecipes: [] };
+    const unexpected = () => Effect.die("unexpected task-loop mutation");
+    const service = TaskLoopService.TaskLoopService.of({
+      list: () =>
+        Effect.sync(() => {
+          calls.push("list");
+          return empty;
+        }),
+      subscribe: () =>
+        Stream.suspend(() => {
+          calls.push("subscribe");
+          return Stream.make({ type: "snapshot" as const, ...empty });
+        }),
+      getByThread: ({ threadId }) =>
+        Effect.sync(() => {
+          calls.push(`get:${threadId}`);
+          return threadId === sourceThreadId || threadId === executionThreadId ? run : null;
+        }),
+      challenge: () =>
+        Effect.sync(() => {
+          calls.push("challenge");
+        }).pipe(Effect.andThen(Effect.fail(new TaskLoopError({ code: "source_unavailable" })))),
+      updateCard: unexpected,
+      launch: unexpected,
+      setReviewMode: unexpected,
+      pause: unexpected,
+      resume: unexpected,
+      cancel: unexpected,
+    });
+    const handlers = Ws.layerTaskLoopWsRpc.pipe(
+      Layer.provide(Layer.succeed(TaskLoopService.TaskLoopService, service)),
+    );
+    const reader = yield* RpcTest.makeClient(methods).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+    );
+    const operator = yield* RpcTest.makeClient(methods).pipe(
+      Effect.provide(
+        Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+      ),
+    );
+    const unprivileged = yield* RpcTest.makeClient(methods).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([]))),
+    );
+
+    // Neither establishing a client nor building a stream eagerly loads task-loop state.
+    const subscription = reader[WS_METHODS.taskLoopSubscribe]({});
+    assert.deepEqual(calls, []);
+    assert.include(yield* Effect.flip(unprivileged[WS_METHODS.taskLoopList]({})), {
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationReadScope,
+    });
+    assert.include(
+      yield* Effect.flip(Stream.runHead(unprivileged[WS_METHODS.taskLoopSubscribe]({}))),
+      { _tag: "EnvironmentAuthorizationError", requiredPermission: AuthOrchestrationReadScope },
+    );
+    assert.deepEqual(calls, []);
+    assert.deepEqual(yield* reader[WS_METHODS.taskLoopList]({}), empty);
+    assert.deepEqual(
+      yield* Stream.runHead(subscription),
+      Option.some({ type: "snapshot" as const, ...empty }),
+    );
+    assert.deepEqual(
+      yield* reader[WS_METHODS.taskLoopGetByThread]({ threadId: sourceThreadId }),
+      run,
+    );
+    assert.deepEqual(
+      yield* reader[WS_METHODS.taskLoopGetByThread]({ threadId: executionThreadId }),
+      run,
+    );
+    assert.isNull(
+      yield* reader[WS_METHODS.taskLoopGetByThread]({ threadId: ThreadId.make("unknown") }),
+    );
+
+    const challenge = { requestId: "missing-source", sourceThreadId: ThreadId.make("missing") };
+    assert.include(yield* Effect.flip(reader[WS_METHODS.taskLoopChallenge](challenge)), {
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    assert.notInclude(calls, "challenge");
+    assert.include(yield* Effect.flip(operator[WS_METHODS.taskLoopChallenge](challenge)), {
+      _tag: "TaskLoopError",
+      code: "source_unavailable",
+    });
+    assert.deepEqual(calls, [
+      "list",
+      "subscribe",
+      `get:${sourceThreadId}`,
+      `get:${executionThreadId}`,
+      "get:unknown",
+      "challenge",
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+const taskLoopRpcTestLayer = TaskLoopService.layer.pipe(
+  Layer.provideMerge(TaskLoopAgents.layer),
+  Layer.provideMerge(TaskLoopStore.layer),
+  Layer.provideMerge(ReplayTestLayer),
+);
+
+it.effect("task-loop RPC reads stay lazy and stream real stored runs for both thread IDs", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const database = path.join(stateDir, "task-loop.sqlite");
+    const store = yield* TaskLoopStore.TaskLoopStore;
+    const methods = pickWsRpcs([
+      WS_METHODS.taskLoopList,
+      WS_METHODS.taskLoopGetByThread,
+      WS_METHODS.taskLoopSubscribe,
+      WS_METHODS.taskLoopChallenge,
+    ]);
+    const client = yield* RpcTest.makeClient(methods).pipe(
+      Effect.provide(
+        Layer.merge(
+          Ws.layerTaskLoopWsRpc,
+          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        ),
+      ),
+    );
+    const empty = { runs: [], projectRecipes: [] };
+    const sourceThreadId = ThreadId.make("task-loop-real-source");
+    const executionThreadId = ThreadId.make("task-loop-real-execution");
+    const run = makeTaskLoopRun(sourceThreadId, executionThreadId);
+    assert.isFalse(yield* fs.exists(database));
+    assert.deepEqual(yield* client[WS_METHODS.taskLoopList]({}), empty);
+    assert.isNull(yield* client[WS_METHODS.taskLoopGetByThread]({ threadId: sourceThreadId }));
+    const seenSnapshot = yield* Deferred.make<void>();
+    const subscription = client[WS_METHODS.taskLoopSubscribe]({ projectId: run.projectId }).pipe(
+      Stream.tap((event) =>
+        event.type === "snapshot" ? Deferred.succeed(seenSnapshot, undefined) : Effect.void,
+      ),
+      Stream.take(2),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    const feed = yield* subscription;
+    yield* Deferred.await(seenSnapshot);
+    assert.include(
+      yield* Effect.flip(
+        client[WS_METHODS.taskLoopChallenge]({ requestId: "missing", sourceThreadId }),
+      ),
+      { _tag: "TaskLoopError", code: "source_unavailable" },
+    );
+    assert.isFalse(yield* fs.exists(database));
+
+    yield* store.save(run, 0);
+    assert.isTrue(yield* fs.exists(database));
+    assert.deepEqual(yield* Fiber.join(feed), [
+      { type: "snapshot", ...empty },
+      { type: "upsert", run },
+    ]);
+    assert.deepEqual(yield* client[WS_METHODS.taskLoopList]({ projectId: run.projectId }), {
+      runs: [run],
+      projectRecipes: [],
+    });
+    assert.deepEqual(
+      yield* client[WS_METHODS.taskLoopList]({ projectId: ProjectId.make("other-project") }),
+      empty,
+    );
+    assert.deepEqual(
+      yield* client[WS_METHODS.taskLoopGetByThread]({ threadId: sourceThreadId }),
+      run,
+    );
+    assert.deepEqual(
+      yield* client[WS_METHODS.taskLoopGetByThread]({ threadId: executionThreadId }),
+      run,
+    );
+  }).pipe(Effect.provide(Layer.fresh(taskLoopRpcTestLayer)), Effect.scoped),
 );
 
 const targetedProjectionRpcs = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.getThreadProjection]);

@@ -1,0 +1,121 @@
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as TaskLoopAgents from "./TaskLoopAgents.ts";
+import * as TaskLoopStore from "./TaskLoopStore.ts";
+import { transition } from "./TaskLoopState.ts";
+
+function terminal(run: TaskLoopRun, status: OrchestrationV2Run["status"]) {
+  if (
+    status === "queued" ||
+    status === "preparing" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting"
+  )
+    return null;
+  if (run.statusReason.code === "cancel_requested")
+    return transition(run, "cancelled", "user_cancelled");
+  if (run.statusReason.code === "pause_requested") return transition(run, "paused", "user_paused");
+  switch (status) {
+    // M2 starts checking here, after the developer's own turn has ended.
+    case "completed":
+      return transition(run, "completed", "development_completed");
+    case "failed":
+      return transition(run, "failed", "execution_failed");
+    case "interrupted":
+      return transition(run, "paused", "execution_interrupted");
+    case "rolled_back":
+    case "cancelled":
+      return transition(run, "cancelled", "execution_cancelled");
+  }
+}
+
+export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
+  function* (event: OrchestrationV2Run) {
+    const store = yield* TaskLoopStore.TaskLoopStore;
+    if (!store.isProtected(event.threadId)) return;
+    const run = yield* store.getByExecution(event.threadId);
+    if (!run || run.phase !== "developing" || run.messageId !== event.userMessageId) return;
+    const next = terminal(run, event.status);
+    if (next)
+      yield* store.save(yield* next, run.revision, {
+        rememberRecipe: run.statusReason.code === "dispatch_pending",
+      });
+  },
+  Effect.retry({ times: 3, while: (error) => error.code === "revision_conflict" }),
+);
+
+const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoopRun) {
+  const agents = yield* TaskLoopAgents.TaskLoopAgents;
+  const store = yield* TaskLoopStore.TaskLoopStore;
+  const accepted = run.commandId !== null && (yield* agents.hasAcceptedReceipt(run.commandId));
+  const actual = yield* agents.execution(run);
+  if (!actual) {
+    // No blind replay: even an absent receipt can mean a restored or pruned event database.
+    yield* store.save(
+      yield* transition(run, "paused", accepted ? "dispatch_failed" : "restart_interrupted"),
+      run.revision,
+    );
+    return;
+  }
+  const next = terminal(run, actual.status);
+  if (next) {
+    yield* store.save(yield* next, run.revision, {
+      rememberRecipe: run.statusReason.code === "dispatch_pending",
+    });
+  } else if (run.statusReason.code === "dispatch_pending") {
+    yield* store.save(yield* transition(run, "developing", "running"), run.revision, {
+      rememberRecipe: true,
+    });
+  } else if (
+    run.statusReason.code === "cancel_requested" ||
+    run.statusReason.code === "pause_requested"
+  ) {
+    const stopped = yield* agents.interrupt(run, actual);
+    if (stopped.type === "already_terminal") yield* onRunUpdated(stopped.run);
+  }
+});
+
+const recoverRuns = Effect.fn("TaskLoopReactor.recoverRuns")(function* (
+  runs: readonly TaskLoopRun[],
+) {
+  for (const run of runs) {
+    yield* reconcile(run).pipe(
+      Effect.catch((error) => Effect.logWarning("Task loop recovery failed", { code: error.code })),
+    );
+  }
+});
+
+export const recover = Effect.gen(function* () {
+  const store = yield* TaskLoopStore.TaskLoopStore;
+  yield* recoverRuns(yield* store.recoveryCandidates);
+});
+
+export const layer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const store = yield* TaskLoopStore.TaskLoopStore;
+    yield* forkParked(
+      orchestrator.streamReactorEvents("lifecycle").pipe(
+        Stream.runForEach((event) =>
+          event.type === "run.updated" && store.isProtected(event.threadId)
+            ? onRunUpdated(event.payload).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Task loop update failed", { code: error.code }),
+                ),
+              )
+            : Effect.void,
+        ),
+        Effect.catch(() => Effect.logWarning("Task loop event stream stopped")),
+      ),
+    );
+    // Capture before activation: an RPC accepted after startup must never look like a crashed job.
+    const candidates = yield* store.recoveryCandidates;
+    if (candidates.length) yield* forkParked(recoverRuns(candidates));
+  }),
+);

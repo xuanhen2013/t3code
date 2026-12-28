@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { expect } from "vite-plus/test";
 
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -42,6 +43,10 @@ interface FakeCodexInput {
   requireCanonicalOutputPath?: boolean;
   requireDaybreakOff?: boolean;
   cliProbeVersion?: string | null | undefined;
+  capturePath?: string;
+  appServerUserAgent?: string;
+  appServerThreadOverride?: Record<string, unknown>;
+  appServerTurnScenario?: "request" | "wrong-thread" | "failed-turn";
 }
 
 function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
@@ -54,6 +59,11 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requireCanonicalOutputPath: input.requireCanonicalOutputPath ?? false,
     requireDaybreakOff: input.requireDaybreakOff ?? false,
     cliProbeVersion: input.cliProbeVersion === undefined ? "0.174.0" : input.cliProbeVersion,
+    capturePath: input.capturePath ?? null,
+    appServerUserAgent:
+      input.appServerUserAgent ?? "t3-test/0.179.0 (Mac OS 15.7.9; arm64) unknown (t3-test; 0.0.1)",
+    appServerThreadOverride: input.appServerThreadOverride ?? {},
+    appServerTurnScenario: input.appServerTurnScenario ?? "normal",
     output: input.output,
   });
   return Effect.gen(function* () {
@@ -63,10 +73,42 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
       name: "codex",
       source: [
         'import * as NodeFS from "node:fs";',
+        'import * as NodeReadline from "node:readline";',
         `const check = ${check};`,
         "const args = process.argv.slice(2);",
         'if (args.includes("--version")) {',
         '  console.log(check.cliProbeVersion === null ? "unknown" : `codex-cli ${check.cliProbeVersion}`);',
+        "  process.exit(0);",
+        "}",
+        'if (args.includes("app-server")) {',
+        "  const frames = [];",
+        "  const env = Object.fromEntries(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NODE_OPTIONS', 'T3CODE_CODEX_LAUNCH_ARGS'].map((key) => [key, process.env[key] ?? null]));",
+        "  const capture = () => { if (check.capturePath !== null) NodeFS.writeFileSync(check.capturePath, JSON.stringify({ args, cwd: process.cwd(), env, frames })); };",
+        '  const send = (record) => process.stdout.write(JSON.stringify(record) + "\\n");',
+        "  capture();",
+        "  for await (const line of NodeReadline.createInterface({ input: process.stdin })) {",
+        "    const frame = JSON.parse(line);",
+        "    frames.push(frame); capture();",
+        '    if (frame.method === "initialize") {',
+        '      send({ id: frame.id, result: { userAgent: check.appServerUserAgent, codexHome: "/fake-home", platformFamily: "unix", platformOs: "macos" } });',
+        '    } else if (frame.method === "thread/start") {',
+        '      const thread = { id: "thread-1", sessionId: "thread-1", ephemeral: true, environments: [], cliVersion: "0.179.0", cwd: frame.params.cwd, createdAt: 0, updatedAt: 0, preview: "", modelProvider: "fixture", source: "vscode", status: { type: "idle" }, turns: [], projectId: null, ...check.appServerThreadOverride.thread };',
+        '      const result = { isolatedDynamicTools: true, model: frame.params.model, modelProvider: "fixture", cwd: frame.params.cwd, instructionSources: [], approvalPolicy: "never", approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, ...check.appServerThreadOverride, thread };',
+        "      send({ id: frame.id, result });",
+        '    } else if (frame.method === "turn/start") {',
+        '      const turn = { id: "turn-1", items: [], status: "inProgress", error: null };',
+        "      send({ id: frame.id, result: { turn } });",
+        '      if (check.appServerTurnScenario === "request") {',
+        '        send({ id: 999, method: "item/tool/requestUserInput", params: { threadId: "thread-1", turnId: "turn-1", itemId: "item-1", questions: [] } });',
+        "      } else {",
+        '        const threadId = check.appServerTurnScenario === "wrong-thread" ? "other-thread" : "thread-1";',
+        '        send({ method: "item/completed", params: { threadId, turnId: "turn-1", completedAtMs: 0, item: { type: "agentMessage", id: "item-1", text: check.output, phase: null } } });',
+        '        send({ method: "turn/completed", params: { threadId, turn: { ...turn, status: check.appServerTurnScenario === "failed-turn" ? "failed" : "completed" } } });',
+        "      }",
+        "    } else if (frame.id !== undefined && frame.method !== undefined) {",
+        '      send({ id: frame.id, error: { code: -32601, message: "unsupported fake method" } });',
+        "    }",
+        "  }",
         "  process.exit(0);",
         "}",
         'const isMcpList = args.includes("mcp") && args.includes("list");',
@@ -99,7 +141,8 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "    outputPath = args[index] ?? null;",
         "  }",
         "}",
-        "for await (const _ of process.stdin) {}",
+        'let stdin = "";',
+        "for await (const chunk of process.stdin) stdin += chunk;",
         "function fail(message, code) {",
         '  process.stderr.write(message + "\\n");',
         "  process.exit(code);",
@@ -137,6 +180,12 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "if (check.forbidArg !== null && originalArgs.includes(` ${check.forbidArg} `)) {",
         '  fail("forbidden arg: " + check.forbidArg, 9);',
         "}",
+        "if (check.capturePath !== null) {",
+        '  const schemaIndex = args.indexOf("--output-schema");',
+        "  const schema = schemaIndex === -1 ? null : JSON.parse(NodeFS.readFileSync(args[schemaIndex + 1], 'utf8'));",
+        "  const env = Object.fromEntries(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NODE_OPTIONS', 'T3CODE_CODEX_LAUNCH_ARGS'].map((key) => [key, process.env[key] ?? null]));",
+        "  NodeFS.writeFileSync(check.capturePath, JSON.stringify({ args, stdin, cwd: process.cwd(), schema, env }));",
+        "}",
         'if (outputPath !== null) NodeFS.writeFileSync(outputPath, check.output + "\\n");',
         "",
       ].join("\n"),
@@ -161,6 +210,7 @@ function withFakeCodexEnv<A, E, R>(
     customModels?: ReadonlyArray<string>;
     managedRuntime?: boolean;
     cliVersion?: string | null;
+    environment?: NodeJS.ProcessEnv;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
 ) {
@@ -176,7 +226,7 @@ function withFakeCodexEnv<A, E, R>(
     });
     const textGeneration = yield* makeCodexTextGeneration(
       config,
-      undefined,
+      input.environment,
       Effect.succeed({
         version: input.cliVersion ?? null,
         models: (input.models ?? []).map((slug) => ({
@@ -190,7 +240,7 @@ function withFakeCodexEnv<A, E, R>(
       input.managedRuntime
         ? Effect.succeed({
             config: decodeCodexSettings({ binaryPath: codexPath, launchArgs: input.launchArgs }),
-            environment: process.env,
+            environment: input.environment ?? process.env,
             revision: "test",
           })
         : undefined,
@@ -200,6 +250,230 @@ function withFakeCodexEnv<A, E, R>(
 }
 
 it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
+  it.effect("isolates task-loop challenges and preserves the requested Codex model", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hostEnv = yield* HostProcess.Environment;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-challenge-" });
+      const capturePath = path.join(root, "app-server.json");
+      const response = "Challenge output is returned without parsing it here.";
+      const prompt = "Check the proposed solution without using tools.";
+      const requestedModel = "gpt-6-luna";
+      yield* withFakeCodexEnv(
+        {
+          output: JSON.stringify({ json: response }),
+          capturePath,
+          models: ["gpt-5.6-luna", "gpt-6-astra", requestedModel],
+          defaultModel: "gpt-6-astra",
+          mcpServers: [{ name: "risky", enabled: true }],
+          environment: {
+            PATH: hostEnv.PATH,
+            HOME: root,
+            USERPROFILE: root,
+            SYSTEMROOT: hostEnv.SYSTEMROOT,
+            OPENAI_API_KEY: "synthetic-codex-key",
+            ANTHROPIC_API_KEY: "synthetic-claude-key",
+            NODE_OPTIONS: "--no-warnings",
+            T3CODE_CODEX_LAUNCH_ARGS: "--enable shell_tool",
+          },
+          launchArgs: [
+            "--config features.shell_tool=true",
+            "--config features.unified_exec=true",
+            "--enable shell_tool",
+            "--enable unified_exec",
+            "--enable hooks",
+            "--enable plugins",
+            "--enable apps",
+            "--enable connectors",
+            "--config mcp_servers.risky.command=unsafe-command",
+          ].join(" "),
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const result = yield* textGeneration.generateTaskLoopChallenge!({
+              cwd: process.cwd(),
+              prompt,
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("codex"),
+                requestedModel,
+              ),
+            });
+            expect(result).toBe(response);
+          }),
+      );
+
+      const captured = JSON.parse(yield* fs.readFileString(capturePath)) as {
+        args: Array<string>;
+        env: Record<string, string | null>;
+        frames: Array<{ method?: string; params?: Record<string, unknown> }>;
+      };
+      const { args } = captured;
+      expect(args).toContain("app-server");
+      expect(args.join(" ")).not.toContain("unsafe-command");
+      expect(args.join(" ")).not.toContain("features.shell_tool=true");
+      expect(args).not.toContain("--enable");
+      expect(captured.env).toEqual({
+        OPENAI_API_KEY: "synthetic-codex-key",
+        ANTHROPIC_API_KEY: null,
+        NODE_OPTIONS: null,
+        T3CODE_CODEX_LAUNCH_ARGS: null,
+      });
+      const initialize = captured.frames.find((frame) => frame.method === "initialize");
+      expect(initialize?.params).toMatchObject({ capabilities: { experimentalApi: true } });
+      const thread = captured.frames.find((frame) => frame.method === "thread/start");
+      expect(thread?.params).toMatchObject({
+        isolatedDynamicTools: true,
+        dynamicTools: [],
+        environments: [],
+        ephemeral: true,
+        baseInstructions: "",
+        developerInstructions: "",
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        allowProviderModelFallback: false,
+        model: requestedModel,
+        cwd: process.cwd(),
+      });
+      const turn = captured.frames.find((frame) => frame.method === "turn/start");
+      expect(turn?.params).toMatchObject({
+        threadId: "thread-1",
+        input: [expect.objectContaining({ type: "text", text: expect.stringContaining(prompt) })],
+        outputSchema: { properties: { json: { type: "string" } }, required: ["json"] },
+      });
+    }),
+  );
+
+  it.effect("does not substitute a different Codex model for a challenge", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ json: "unexpected fallback" }),
+        models: ["gpt-6-astra"],
+        defaultModel: "gpt-6-astra",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generateTaskLoopChallenge!({
+            cwd: process.cwd(),
+            prompt: "Challenge this result.",
+            modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna"),
+          }).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "old version", userAgent: "t3-test/0.178.0 (test)" },
+    { name: "unrecognizable version", userAgent: "unknown app server" },
+  ])(
+    "rejects a challenge on a Codex app-server with $name before starting a turn",
+    ({ userAgent }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-challenge-" });
+        const capturePath = path.join(root, "app-server.json");
+        yield* withFakeCodexEnv(
+          {
+            output: JSON.stringify({ json: "unexpected" }),
+            capturePath,
+            appServerUserAgent: userAgent,
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const error = yield* textGeneration.generateTaskLoopChallenge!({
+                cwd: process.cwd(),
+                prompt: "Challenge this result.",
+                modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+              }).pipe(Effect.flip);
+              expect(error._tag).toBe("TextGenerationError");
+            }),
+        );
+        const captured = JSON.parse(yield* fs.readFileString(capturePath)) as {
+          frames: Array<{ method?: string }>;
+        };
+        expect(captured.frames.map((frame) => frame.method)).toContain("initialize");
+        expect(captured.frames.map((frame) => frame.method)).not.toContain("turn/start");
+      }),
+  );
+
+  it.effect.each([
+    { name: "missing tool isolation", override: { isolatedDynamicTools: false } },
+    { name: "inherited instructions", override: { instructionSources: ["/unsafe/AGENTS.md"] } },
+    {
+      name: "an inherited environment",
+      override: { thread: { environments: [{ id: "unsafe" }] } },
+    },
+    { name: "a persistent thread", override: { thread: { ephemeral: false } } },
+    { name: "a different model", override: { model: "different-model" } },
+    { name: "permission prompts", override: { approvalPolicy: "on-request" } },
+    { name: "a writable sandbox", override: { sandbox: { type: "dangerFullAccess" } } },
+    { name: "network access", override: { sandbox: { type: "readOnly", networkAccess: true } } },
+  ])("rejects a Codex challenge with $name before starting a turn", ({ override }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-challenge-" });
+      const capturePath = path.join(root, "app-server.json");
+      yield* withFakeCodexEnv(
+        {
+          output: JSON.stringify({ json: "unexpected" }),
+          capturePath,
+          appServerThreadOverride: override,
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const error = yield* textGeneration.generateTaskLoopChallenge!({
+              cwd: process.cwd(),
+              prompt: "Challenge this result.",
+              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            }).pipe(Effect.flip);
+            expect(error._tag).toBe("TextGenerationError");
+          }),
+      );
+      const captured = JSON.parse(yield* fs.readFileString(capturePath)) as {
+        frames: Array<{ method?: string }>;
+      };
+      expect(captured.frames.map((frame) => frame.method)).toContain("thread/start");
+      expect(captured.frames.map((frame) => frame.method)).not.toContain("turn/start");
+    }),
+  );
+
+  it.effect("rejects a task-loop response missing the Codex JSON wrapper", () =>
+    withFakeCodexEnv(
+      { output: JSON.stringify({ unrelated: "not the wrapper" }) },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generateTaskLoopChallenge!({
+            cwd: process.cwd(),
+            prompt: "Challenge this result.",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          }).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }),
+    ),
+  );
+
+  it.effect.each([
+    { name: "a tool or input request", scenario: "request" },
+    { name: "a different thread's output", scenario: "wrong-thread" },
+    { name: "a failed turn", scenario: "failed-turn" },
+  ] as const)("fails a Codex challenge on $name", ({ scenario }) =>
+    withFakeCodexEnv(
+      { output: JSON.stringify({ json: "must not be accepted" }), appServerTurnScenario: scenario },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generateTaskLoopChallenge!({
+            cwd: process.cwd(),
+            prompt: "Challenge this result.",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          }).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }),
+    ),
+  );
+
   it.effect("kills a stalled exec CLI when its request is interrupted", () =>
     Effect.gen(function* () {
       const probe = yield* makeProcessProbe;

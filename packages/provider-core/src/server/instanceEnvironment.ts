@@ -69,3 +69,24 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   }
   return next;
 });
+
+/** Only the selected inference backend may authenticate in a tool-free helper. */
+export function isolatedGenerationEnvironment(
+  env: NodeJS.ProcessEnv,
+  provider: "codex" | "claude" | "antigravity" | "pi" | "copilot",
+): NodeJS.ProcessEnv {
+  const common =
+    /^(?:PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|HTTPS?_PROXY|NO_PROXY|ELECTRON_RUN_AS_NODE)$/i;
+  const credentials = {
+    codex:
+      /^(?:CODEX_HOME|CODEX_INTERNAL_ORIGINATOR_OVERRIDE|OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/,
+    claude:
+      /^(?:CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL))$/,
+    copilot: /^COPILOT_HOME$/,
+    antigravity: /^(?:GEMINI_API_KEY|GOOGLE_API_KEY)$/,
+    pi: /^(?:PI_CODING_AGENT_DIR|PI_AGENT_DIR|(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|OPENROUTER|MISTRAL|DEEPSEEK|XAI)_API_KEY)$/,
+  };
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => common.test(key) || credentials[provider].test(key)),
+  );
+}

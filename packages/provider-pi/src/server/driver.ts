@@ -146,6 +146,7 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
         }),
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
+      isolatedChallenge: true,
       driver: DRIVER_KIND,
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makePiTextGeneration }) =>

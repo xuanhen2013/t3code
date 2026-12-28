@@ -45,6 +45,7 @@ import {
   COPILOT_PROVIDER,
   copilotInstanceEnvironment,
   hasGitHubToken,
+  supportsIsolatedChallenge,
   type CopilotModel,
 } from "./sdk.ts";
 import {
@@ -140,6 +141,7 @@ export const CopilotDriver: ProviderDriver<CopilotSettings, CopilotDriverEnv, Pa
           }),
       });
     const textGeneration = yield* makeLazyProviderTextGeneration({
+      isolatedChallenge: supportsIsolatedChallenge(processEnv),
       driver: COPILOT_PROVIDER,
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makeCopilotTextGeneration }) =>

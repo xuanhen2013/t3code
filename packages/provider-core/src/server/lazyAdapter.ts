@@ -163,6 +163,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
 });
 
 export interface LazyProviderTextGenerationOptions<E, R> {
+  readonly isolatedChallenge?: boolean;
   readonly driver: ProviderDriverKind;
   readonly load: Effect.Effect<ProviderTextGeneration, E, R | Scope.Scope>;
 }
@@ -206,7 +207,22 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         ),
       );
 
+    const generateTaskLoopChallenge: NonNullable<
+      ProviderTextGeneration["generateTaskLoopChallenge"]
+    > = (input) =>
+      Effect.flatMap(
+        resolve("generateTaskLoopChallenge"),
+        (service) =>
+          service.generateTaskLoopChallenge?.(input) ??
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generateTaskLoopChallenge",
+              detail: "Isolated generation is unavailable.",
+            }),
+          ),
+      );
     return {
+      ...(options.isolatedChallenge ? { generateTaskLoopChallenge } : {}),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),

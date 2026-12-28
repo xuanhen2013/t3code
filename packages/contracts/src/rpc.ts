@@ -462,6 +462,7 @@ import {
   ListTextGeneratorModelsResult,
   TextGeneratorError,
 } from "./settings.ts";
+import * as TaskLoop from "./taskLoop.ts";
 import {
   WorkflowAnswerInput,
   WorkflowRequestError,
@@ -714,6 +715,16 @@ export const WS_METHODS = {
   serverRefreshUsageRates: "server.refreshUsageRates",
   serverGetWrappedHistory: "server.getWrappedHistory",
 
+  taskLoopList: "taskLoop.list",
+  taskLoopGetByThread: "taskLoop.getByThread",
+  taskLoopSubscribe: "taskLoop.subscribe",
+  taskLoopChallenge: "taskLoop.challenge",
+  taskLoopUpdateCard: "taskLoop.updateCard",
+  taskLoopLaunch: "taskLoop.launch",
+  taskLoopSetReviewMode: "taskLoop.setReviewMode",
+  taskLoopPause: "taskLoop.pause",
+  taskLoopResume: "taskLoop.resume",
+  taskLoopCancel: "taskLoop.cancel",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2651,6 +2662,61 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+const taskLoopRpcError = Schema.Union([TaskLoop.TaskLoopError, EnvironmentAuthorizationError]);
+const taskLoopRpcs = [
+  Rpc.make(WS_METHODS.taskLoopList, {
+    payload: TaskLoop.TaskLoopListInput,
+    success: TaskLoop.TaskLoopSnapshot,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopGetByThread, {
+    payload: TaskLoop.TaskLoopGetByThreadInput,
+    success: Schema.NullOr(TaskLoop.TaskLoopRun),
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopSubscribe, {
+    payload: TaskLoop.TaskLoopListInput,
+    success: TaskLoop.TaskLoopEvent,
+    error: taskLoopRpcError,
+    stream: true,
+  }),
+  Rpc.make(WS_METHODS.taskLoopChallenge, {
+    payload: TaskLoop.TaskLoopChallengeInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopUpdateCard, {
+    payload: TaskLoop.TaskLoopUpdateCardInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopLaunch, {
+    payload: TaskLoop.TaskLoopLaunchInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopSetReviewMode, {
+    payload: TaskLoop.TaskLoopSetReviewModeInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopPause, {
+    payload: TaskLoop.TaskLoopMutationInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopResume, {
+    payload: TaskLoop.TaskLoopMutationInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopCancel, {
+    payload: TaskLoop.TaskLoopMutationInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+] as const;
+
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowRunsUpdate,
@@ -2924,6 +2990,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshUsageRatesRpc,
   WsServerGetWrappedHistoryRpc,
   WsServerSignalProcessRpc,
+  ...taskLoopRpcs,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,

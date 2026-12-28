@@ -1,4 +1,5 @@
 import { TextGenerationError } from "@t3tools/contracts/git";
+import { isolatedGenerationEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -11,7 +12,13 @@ import * as Schema from "effect/Schema";
 import type { CopilotSettings } from "../settings.ts";
 import { copilotImages } from "./images.ts";
 import { copilotAutoTier, copilotInference, copilotModel } from "./models.ts";
-import { copilotCall, copilotFailureMessage, COPILOT_ISOLATED_SESSION, CopilotSdk } from "./sdk.ts";
+import {
+  copilotCall,
+  copilotFailureMessage,
+  COPILOT_ISOLATED_SESSION,
+  CopilotSdk,
+  supportsIsolatedChallenge,
+} from "./sdk.ts";
 
 const TIMEOUT = "3 minutes";
 
@@ -31,6 +38,16 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
   const run: TextGenerationOperations.Runner = Effect.fn("CopilotTextGeneration.run")(
     function* (request) {
       const { operation, modelSelection } = request;
+      const isolated = operation === "generateTaskLoopChallenge";
+      if (
+        isolated &&
+        (copilotModel(modelSelection) === "auto" || modelSelection.model.includes("/"))
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "An isolated challenge requires an explicit built-in Copilot model.",
+        });
+      }
       const attachments = yield* copilotImages({
         attachments: request.attachments ?? [],
         resolveAttachmentPath: host.resolveAttachmentPath,
@@ -43,7 +60,13 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
           }),
       });
       const client = yield* sdk
-        .open({ binaryPath: settings.binaryPath, environment, cwd: request.cwd })
+        .open({
+          binaryPath: settings.binaryPath,
+          environment: isolated
+            ? isolatedGenerationEnvironment(environment, "copilot")
+            : environment,
+          cwd: request.cwd,
+        })
         .pipe(
           Effect.provideService(AgentScope, agentScope),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -96,5 +119,6 @@ export const makeCopilotTextGeneration = Effect.fn("makeCopilotTextGeneration")(
   return TextGenerationOperations.fromRunner(
     "CopilotTextGeneration",
     TextGenerationOperations.withoutInvestigation("GitHub Copilot", run),
+    { isolatedChallenge: supportsIsolatedChallenge(environment) },
   );
 });

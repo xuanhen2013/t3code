@@ -267,6 +267,10 @@ import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import * as TaskLoopStore from "./taskLoop/TaskLoopStore.ts";
+import * as TaskLoopAgents from "./taskLoop/TaskLoopAgents.ts";
+import * as TaskLoopService from "./taskLoop/TaskLoopService.ts";
+import * as TaskLoopReactor from "./taskLoop/TaskLoopReactor.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -735,6 +739,16 @@ const layerOrchestrationApplication = Layer.merge(
   NativeChildWorkQuery.layer,
 ).pipe(Layer.provideMerge(layerCheckpointStore), Layer.provideMerge(layerOrchestrationV2Runtime));
 
+const layerTaskLoop = TaskLoopService.layer.pipe(
+  Layer.provideMerge(
+    TaskLoopAgents.layer.pipe(
+      Layer.provide(Layer.merge(ProcessRunner.layer, TaskFolderStore.layer)),
+    ),
+  ),
+  Layer.provideMerge(TaskLoopStore.layer),
+  Layer.provideMerge(layerOrchestrationApplication),
+);
+
 const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
@@ -806,6 +820,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
   HostTimeZone.layer,
+  TaskLoopReactor.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(
@@ -888,7 +903,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
+  Layer.provideMerge(layerTaskLoop),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),

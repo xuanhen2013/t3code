@@ -95,7 +95,12 @@ export const decodeJsonReply = <S extends Schema.Top>(
   text: string,
 ) => {
   const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(request.outputSchema));
-  return decodeOutput(extractJsonObject(text)).pipe(
+  const decodeRaw = Schema.decodeEffect(request.outputSchema);
+  const decoded =
+    request.operation === "generateTaskLoopChallenge"
+      ? decodeRaw(text)
+      : decodeOutput(extractJsonObject(text));
+  return decoded.pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({
@@ -124,6 +129,7 @@ export function fromRunner(
   name: string,
   runner: Runner,
   options?: {
+    readonly isolatedChallenge?: boolean;
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
@@ -247,7 +253,24 @@ export function fromRunner(
     });
   });
 
+  const generateTaskLoopChallenge: NonNullable<
+    ProviderTextGeneration["generateTaskLoopChallenge"]
+  > = (input) => {
+    const request = { ...input, operation: "generateTaskLoopChallenge" as const };
+    // Strict structured-output CLIs require every property; optional card patches live in the JSON text.
+    return options?.enforcesOutputSchema
+      ? run({
+          ...request,
+          prompt:
+            input.prompt +
+            "\nPlace the requested JSON object, serialized as a string, in the json field.",
+          outputSchema: Schema.Struct({ json: Schema.String }),
+        }).pipe(Effect.map((reply) => reply.json))
+      : run({ ...request, outputSchema: Schema.String });
+  };
+
   return {
+    ...(options?.isolatedChallenge ? { generateTaskLoopChallenge } : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

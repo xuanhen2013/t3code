@@ -1,0 +1,363 @@
+import * as NodeSqlite from "node:sqlite";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  TaskCardContent,
+  TaskLoopError,
+  TaskLoopProjectRecipe,
+  TaskLoopRun,
+  type TaskLoopEvent,
+  type TaskLoopSnapshot,
+  type TaskLoopStep,
+} from "@t3tools/contracts/taskLoop";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as ServerConfig from "../config.ts";
+
+export interface WorkspaceBaseline {
+  readonly head: string | null;
+  readonly branch: string | null;
+  readonly staged: readonly string[];
+  readonly unstaged: readonly string[];
+  readonly untracked: readonly string[];
+}
+
+interface SaveOptions {
+  readonly workspace?: string;
+  readonly baseline?: WorkspaceBaseline;
+  readonly rememberRecipe?: boolean;
+  readonly baseCard?: TaskCardContent;
+}
+type Filter = { readonly projectId?: ProjectId };
+type Result<A> = Effect.Effect<A, TaskLoopError>;
+
+export class TaskLoopStore extends Context.Service<
+  TaskLoopStore,
+  {
+    readonly list: (input: Filter) => Result<TaskLoopSnapshot>;
+    readonly get: (id: string) => Result<TaskLoopRun | null>;
+    readonly getByExecution: (threadId: ThreadId) => Result<TaskLoopRun | null>;
+    readonly getByThread: (input: { readonly threadId: ThreadId }) => Result<TaskLoopRun | null>;
+    readonly recipe: (projectId: ProjectId) => Result<TaskLoopProjectRecipe | null>;
+    readonly baseCard: (id: string) => Result<TaskCardContent | null>;
+    readonly workspace: (id: string) => Result<string | null>;
+    readonly recoveryCandidates: Result<readonly TaskLoopRun[]>;
+    readonly isProtected: (id: ThreadId) => boolean;
+    readonly save: (
+      run: TaskLoopRun,
+      expectedRevision: number,
+      options?: SaveOptions,
+    ) => Result<TaskLoopRun>;
+    readonly subscribe: (input: Filter) => Stream.Stream<TaskLoopEvent, TaskLoopError>;
+  }
+>()("t3/taskLoop/TaskLoopStore") {}
+
+const schema = `
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS runs(
+    id TEXT PRIMARY KEY, revision INTEGER NOT NULL, project_id TEXT NOT NULL,
+    source TEXT NOT NULL, execution TEXT UNIQUE, phase TEXT NOT NULL,
+    workspace TEXT, lease TEXT UNIQUE, base_card TEXT, payload TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS by_project ON runs(project_id);
+  CREATE INDEX IF NOT EXISTS by_source ON runs(source);
+  CREATE INDEX IF NOT EXISTS by_phase ON runs(phase);
+  CREATE UNIQUE INDEX IF NOT EXISTS active_source ON runs(source)
+    WHERE phase NOT IN ('completed','failed','cancelled');
+  CREATE TABLE IF NOT EXISTS steps(
+    run_id TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY(run_id, revision)
+  );
+  CREATE TABLE IF NOT EXISTS snapshots(
+    run_id TEXT NOT NULL REFERENCES runs(id), revision INTEGER NOT NULL, kind TEXT NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY(run_id, revision, kind)
+  );
+  CREATE TABLE IF NOT EXISTS project_recipes(project_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+`;
+
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeRun = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopRun));
+const decodeRecipe = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopProjectRecipe));
+const decodeCard = Schema.decodeUnknownSync(Schema.fromJsonString(TaskCardContent));
+const isTaskLoopError = Schema.is(TaskLoopError);
+const storageError = (cause: unknown) =>
+  isTaskLoopError(cause) ? cause : new TaskLoopError({ code: "storage_error" });
+
+const make = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const filename = path.join(stateDir, "task-loop.sqlite");
+  const changes = yield* PubSub.unbounded<Extract<TaskLoopEvent, { type: "upsert" }>>();
+  const protectedThreads = new Set<string>();
+  let db: NodeSqlite.DatabaseSync | undefined;
+  yield* Effect.addFinalizer(() => Effect.sync(() => db?.close()));
+
+  const open = () => {
+    if (db) return db;
+    const connection = new NodeSqlite.DatabaseSync(filename, { timeout: 1000 });
+    try {
+      connection.exec(schema);
+      for (const row of connection
+        .prepare(
+          "SELECT source,execution FROM runs WHERE phase NOT IN ('completed','failed','cancelled')",
+        )
+        .all()) {
+        protectedThreads.add(String(row.source));
+        if (row.execution) protectedThreads.add(String(row.execution));
+      }
+      db = connection;
+      return connection;
+    } catch (cause) {
+      connection.close();
+      throw cause;
+    }
+  };
+  if (yield* fs.exists(filename).pipe(Effect.mapError(storageError))) {
+    yield* Effect.try({ try: open, catch: storageError });
+  }
+  const read = <A>(query: () => A) => Effect.try({ try: query, catch: storageError });
+  const list = Effect.fn("TaskLoopStore.list")(function* ({ projectId }: Filter) {
+    return yield* read(() => {
+      const where = projectId === undefined ? "" : " WHERE project_id = ?";
+      const args = projectId === undefined ? [] : [projectId];
+      return {
+        runs:
+          db
+            ?.prepare("SELECT payload FROM runs" + where + " ORDER BY rowid DESC")
+            .all(...args)
+            .map((row) => decodeRun(row.payload)) ?? [],
+        projectRecipes:
+          db
+            ?.prepare("SELECT payload FROM project_recipes" + where)
+            .all(...args)
+            .map((row) => decodeRecipe(row.payload)) ?? [],
+      };
+    });
+  });
+  const get = (id: string) =>
+    read(() => {
+      const row = db?.prepare("SELECT payload FROM runs WHERE id=?").get(id);
+      return row ? decodeRun(row.payload) : null;
+    });
+  const getByThread = ({ threadId }: { threadId: ThreadId }) =>
+    read(() => {
+      const row = db
+        ?.prepare(
+          "SELECT payload FROM runs WHERE source=? OR execution=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(threadId, threadId);
+      return row ? decodeRun(row.payload) : null;
+    });
+
+  const save = Effect.fn("TaskLoopStore.save")(function* (
+    run: TaskLoopRun,
+    expectedRevision: number,
+    options: SaveOptions = {},
+  ) {
+    const workspace =
+      options.workspace === undefined
+        ? null
+        : yield* fs
+            .realPath(options.workspace)
+            .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
+    if (run.revision !== expectedRevision + 1)
+      return yield* new TaskLoopError({ code: "revision_conflict" });
+    const projectRecipe = options.rememberRecipe
+      ? {
+          projectId: run.projectId,
+          config: run.config,
+          updatedAt: run.updatedAt,
+        }
+      : undefined;
+    if (!db)
+      yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.mapError(storageError));
+    const write = Effect.try({
+      try: () => {
+        const connection = open();
+        const { id, revision, phase, sourceThreadId: source, executionThreadId: execution } = run;
+        const terminal = phase === "completed" || phase === "failed" || phase === "cancelled";
+        const baseCard = options.baseCard ? encode(options.baseCard) : null;
+        const payload = encode(run);
+        connection.exec("BEGIN IMMEDIATE");
+        try {
+          const old = connection
+            .prepare("SELECT revision,workspace,source,execution,project_id FROM runs WHERE id=?")
+            .get(id);
+          if (
+            (old?.revision ?? 0) !== expectedRevision ||
+            (old &&
+              (old.source !== source ||
+                old.project_id !== run.projectId ||
+                (old.execution && old.execution !== execution)))
+          ) {
+            throw new TaskLoopError({ code: "revision_conflict" });
+          }
+          if (old?.workspace && workspace && old.workspace !== workspace)
+            throw new TaskLoopError({ code: "workspace_changed" });
+          const root = workspace ?? old?.workspace ?? null;
+          const lease =
+            phase === "developing" || phase === "checking" || phase === "delivering" ? root : null;
+          if (phase === "developing" && !lease)
+            throw new TaskLoopError({ code: "workspace_unavailable" });
+          if (
+            lease &&
+            connection.prepare("SELECT 1 FROM runs WHERE lease=? AND id<>?").get(lease, id)
+          ) {
+            throw new TaskLoopError({ code: "workspace_busy" });
+          }
+          if (!old) {
+            const inserted = connection
+              .prepare(
+                "INSERT OR IGNORE INTO runs(id,revision,project_id,source,execution,phase,workspace,lease,base_card,payload) VALUES (?,?,?,?,?,?,?,?,?,?)",
+              )
+              .run(
+                id,
+                revision,
+                run.projectId,
+                source,
+                execution,
+                phase,
+                root,
+                lease,
+                baseCard,
+                payload,
+              );
+            if (!inserted.changes) throw new TaskLoopError({ code: "revision_conflict" });
+          } else {
+            const result = connection
+              .prepare(
+                "UPDATE runs SET revision=?,execution=?,phase=?,workspace=?,lease=?,base_card=coalesce(?,base_card),payload=? WHERE id=? AND revision=?",
+              )
+              .run(
+                revision,
+                execution,
+                phase,
+                root,
+                lease,
+                baseCard,
+                payload,
+                id,
+                expectedRevision,
+              );
+            if (!result.changes) throw new TaskLoopError({ code: "revision_conflict" });
+          }
+          const step: TaskLoopStep = {
+            runId: id,
+            revision,
+            phase,
+            statusReason: run.statusReason,
+            commandId: run.commandId,
+            messageId: run.messageId,
+            cardDigest: run.card?.cardDigest ?? null,
+            createdAt: run.updatedAt,
+          };
+          connection.prepare("INSERT INTO steps VALUES (?,?,?)").run(id, revision, encode(step));
+          if (options.baseline)
+            connection
+              .prepare("INSERT INTO snapshots VALUES (?,?,'baseline',?)")
+              .run(id, revision, encode(options.baseline));
+          if (projectRecipe)
+            connection
+              .prepare(
+                "INSERT INTO project_recipes VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET payload=excluded.payload",
+              )
+              .run(run.projectId, encode(projectRecipe));
+          connection.exec("COMMIT");
+        } catch (cause) {
+          connection.exec("ROLLBACK");
+          throw cause;
+        }
+        for (const thread of [source, execution]) {
+          if (!thread) continue;
+          if (
+            terminal &&
+            !connection
+              .prepare(
+                "SELECT 1 FROM runs WHERE (source=? OR execution=?) AND phase NOT IN ('completed','failed','cancelled') LIMIT 1",
+              )
+              .get(thread, thread)
+          )
+            protectedThreads.delete(thread);
+          else protectedThreads.add(thread);
+        }
+      },
+      catch: storageError,
+    });
+    yield* write.pipe(
+      Effect.andThen(
+        PubSub.publish(changes, {
+          type: "upsert" as const,
+          run,
+          ...(projectRecipe ? { projectRecipe } : {}),
+        }),
+      ),
+      Effect.uninterruptible,
+    );
+    return run;
+  });
+  return TaskLoopStore.of({
+    save,
+    list,
+    get,
+    getByThread,
+    getByExecution: Effect.fn("TaskLoopStore.getByExecution")((threadId: ThreadId) =>
+      read(() => {
+        const row = db?.prepare("SELECT payload FROM runs WHERE execution=?").get(threadId);
+        return row ? decodeRun(row.payload) : null;
+      }),
+    ),
+    isProtected: (id) => protectedThreads.has(id),
+    workspace: Effect.fn("TaskLoopStore.workspace")((id: string) =>
+      read(() => {
+        const root = db?.prepare("SELECT workspace FROM runs WHERE id=?").get(id)?.workspace;
+        return typeof root === "string" ? root : null;
+      }),
+    ),
+    recipe: Effect.fn("TaskLoopStore.recipe")((projectId: ProjectId) =>
+      read(() => {
+        const row = db
+          ?.prepare("SELECT payload FROM project_recipes WHERE project_id=?")
+          .get(projectId);
+        return row ? decodeRecipe(row.payload) : null;
+      }),
+    ),
+    baseCard: Effect.fn("TaskLoopStore.baseCard")((id: string) =>
+      read(() => {
+        const card = db?.prepare("SELECT base_card FROM runs WHERE id=?").get(id)?.base_card;
+        return card ? decodeCard(card) : null;
+      }),
+    ),
+    recoveryCandidates: read(
+      () =>
+        db
+          ?.prepare("SELECT payload FROM runs WHERE phase IN ('challenging','developing')")
+          .all()
+          .map((row) => decodeRun(row.payload)) ?? [],
+    ),
+    subscribe: (input) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(changes);
+          const snapshot = yield* list(input);
+          return Stream.make({ type: "snapshot" as const, ...snapshot }).pipe(
+            Stream.concat(
+              Stream.fromSubscription(subscription).pipe(
+                Stream.filter(
+                  (event) =>
+                    input.projectId === undefined || event.run.projectId === input.projectId,
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
+  });
+});
+
+export const layer = Layer.effect(TaskLoopStore, make);

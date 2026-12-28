@@ -1,6 +1,9 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    // Evaluations also import the mobile and browser client modules.
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },

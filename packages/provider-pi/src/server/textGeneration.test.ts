@@ -112,6 +112,95 @@ it.effect("runs Pi offline, since the process is stopped as soon as it answers",
   }),
 );
 
+it.effect("runs task-loop challenges without Pi tools or extensions", () =>
+  Effect.gen(function* () {
+    const response = "Challenge output is returned without parsing it here.";
+    const prompt = "Check the proposed solution without using tools.";
+    const pi = yield* makeFakePi(response);
+    const launches: Array<ChildProcess.StandardCommand> = [];
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (ChildProcess.isStandardCommand(command)) launches.push(command);
+      return pi.spawner.spawn(command);
+    });
+    const textGeneration = yield* makePiTextGeneration(
+      {
+        enabled: true,
+        binaryPath: "pi",
+        launchArgs: "--extension unsafe-extension.ts --tools read,bash",
+        customModels: [],
+      },
+      {
+        OPENAI_API_KEY: "synthetic-provider-key",
+        GITHUB_TOKEN: "synthetic-unrelated-key",
+        T3_MCP_BEARER_TOKEN: "synthetic-mcp-token",
+        NODE_OPTIONS: "--no-warnings",
+      },
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+    const result = yield* textGeneration.generateTaskLoopChallenge!({
+      cwd: process.cwd(),
+      prompt,
+      modelSelection: createModelSelection(ProviderInstanceId.make("pi"), "demo/demo-model"),
+    });
+
+    assert.equal(result, response);
+    assert.equal(launches.length, 1);
+    const launch = launches[0];
+    const args = launch?.args.map(String) ?? [];
+    assert.include(args, "--no-tools");
+    assert.include(args, "--no-extensions");
+    assert.notInclude(args, "--tools");
+    assert.notInclude(args, "--extension");
+    assert.notInclude(args, "unsafe-extension.ts");
+    assert.equal(launch?.options.extendEnv, false);
+    assert.equal(launch?.options.env?.OPENAI_API_KEY, "synthetic-provider-key");
+    assert.isUndefined(launch?.options.env?.GITHUB_TOKEN);
+    assert.isUndefined(launch?.options.env?.T3_MCP_BEARER_TOKEN);
+    assert.isUndefined(launch?.options.env?.NODE_OPTIONS);
+    const selected = pi.received.find((record) => record["type"] === "set_model");
+    assert.equal(selected?.["provider"], "demo");
+    assert.equal(selected?.["modelId"], "demo-model");
+    assert.equal(pi.received.find((record) => record["type"] === "prompt")?.["message"], prompt);
+  }),
+);
+
+it.effect(
+  "does not import Pi user instructions, skills, or prompt templates into a challenge",
+  () =>
+    Effect.gen(function* () {
+      const pi = yield* makeFakePi("Challenge reply.");
+      const launches: Array<ChildProcess.StandardCommand> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command)) launches.push(command);
+        return pi.spawner.spawn(command);
+      });
+      const textGeneration = yield* makePiTextGeneration(
+        {
+          enabled: true,
+          binaryPath: "pi",
+          launchArgs:
+            "--skill unsafe-skill --system-prompt unsafe-system --prompt-template unsafe-template",
+          customModels: [],
+        },
+        {},
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      yield* textGeneration.generateTaskLoopChallenge!({
+        cwd: process.cwd(),
+        prompt: "Challenge this result.",
+        modelSelection: createModelSelection(ProviderInstanceId.make("pi"), "default"),
+      });
+
+      const args = launches[0]?.args.map(String) ?? [];
+      assert.notInclude(args, "--skill");
+      assert.notInclude(args, "--system-prompt");
+      assert.notInclude(args, "--prompt-template");
+      assert.include(args, "--no-skills");
+      assert.include(args, "--no-context-files");
+      assert.include(args, "--no-prompt-templates");
+    }),
+);
+
 const failedTurnWith = (errorMessage: string) => ({
   type: "message_end",
   message: { role: "assistant", stopReason: "error", errorMessage },

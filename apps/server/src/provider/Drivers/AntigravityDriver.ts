@@ -99,6 +99,7 @@ import {
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import {
+  isolatedGenerationEnvironment,
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
@@ -625,6 +626,7 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      isolated = false,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -653,9 +655,33 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      const helperHome = isolated
+        ? yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-isolated-" }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: "Cannot create isolated home.",
+                  cause,
+                }),
+            ),
+          )
+        : undefined;
+      const helperEnv = helperHome
+        ? {
+            ...isolatedGenerationEnvironment(baseEnv, "antigravity"),
+            HOME: helperHome,
+            USERPROFILE: helperHome,
+            AGY_UNIFIED_LOGIN: baseEnv.AGY_UNIFIED_LOGIN,
+            SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+            AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+          }
+        : undefined;
       const profile = yield* prepareAntigravityProfile({
-        profileDirectory,
-        baseEnv: processEnvironment,
+        profileDirectory: helperHome ? path.join(helperHome, ".gemini") : profileDirectory,
+        ...(isolated ? { isolatedFrom: profileDirectory } : {}),
+        baseEnv: helperEnv ?? processEnvironment,
         auth,
         userHome,
       }).pipe(
@@ -682,11 +708,13 @@ export const AntigravityDriver: ProviderDriver<
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-      );
+      const profileMcpNames = isolated
+        ? []
+        : yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
       const logFile =
         profileMcpLogFile === undefined
           ? undefined
@@ -703,7 +731,7 @@ export const AntigravityDriver: ProviderDriver<
           installation: executable,
           profile,
           cwd,
-          baseEnv,
+          baseEnv: helperEnv ?? baseEnv,
           auth,
           logFile,
         }),
@@ -763,6 +791,7 @@ export const AntigravityDriver: ProviderDriver<
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterRuntimeInput,
+      isolated = false,
     ): Effect.fn.Return<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       AcpErrors.AcpError | ProviderSetupError,
@@ -777,13 +806,24 @@ export const AntigravityDriver: ProviderDriver<
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
+        isolated,
       );
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
-        spawn,
+        spawn: isolated
+          ? {
+              ...spawn,
+              args: [
+                ...spawn.args,
+                "--sandbox",
+                "--include-default-customizations=false",
+                "--disable-telemetry",
+              ],
+            }
+          : spawn,
         profileMcpNames,
       });
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
@@ -1262,6 +1302,7 @@ export const AntigravityDriver: ProviderDriver<
       }),
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
+      isolatedChallenge: true,
       driver: DRIVER,
       load: Effect.promise(() => import("../../textGeneration/AntigravityTextGeneration.ts")).pipe(
         Effect.flatMap(({ makeAntigravityTextGeneration }) =>
@@ -1269,11 +1310,14 @@ export const AntigravityDriver: ProviderDriver<
             profileDirectory,
             defaultModel,
             withProcess: authFlow.withProcess,
-            makeRuntime: (cwd) =>
-              makeRuntime({
-                cwd,
-                mcpServers: [],
-              }),
+            makeRuntime: (cwd, isolated) =>
+              makeRuntime(
+                {
+                  cwd,
+                  mcpServers: [],
+                },
+                isolated,
+              ),
           }),
         ),
       ),

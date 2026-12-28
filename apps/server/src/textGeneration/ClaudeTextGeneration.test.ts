@@ -32,7 +32,7 @@ const layerClaudeTextGenerationTest = ServerConfig.ServerConfig.layerTest(proces
 // The stub behaviour lives in Node so the same implementation runs on Windows,
 // where a shebang file is not executable and would fall through to the real
 // Claude CLI on PATH; `writeFakeCli` picks the launcher shape per host.
-function makeFakeClaudeBinary(dir: string) {
+function makeFakeClaudeBinary(dir: string, fakeEnv: Record<string, string | undefined>) {
   return Effect.gen(function* () {
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
@@ -42,11 +42,26 @@ function makeFakeClaudeBinary(dir: string) {
       new URL("./testing/ClaudeTextGeneration.fixture.mjs", import.meta.url),
     );
     const source = yield* fs.readFileString(fixturePath);
+    const fixtureEnv = Object.fromEntries(
+      Object.entries(fakeEnv).filter(([, value]) => value !== undefined),
+    );
+    // Isolated helpers deliberately discard test-only environment variables before spawning.
+    const sourceWithFixtureEnv = source.replace(
+      "const argv = process.argv.slice(2);",
+      `Object.assign(process.env, ${JSON.stringify(fixtureEnv)});\nconst argv = process.argv.slice(2);`,
+    );
+    const captureArgs = [
+      "if (process.env.T3_FAKE_CLAUDE_ARGS_LOG) {",
+      "  const keys = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'NODE_OPTIONS'];",
+      "  const env = Object.fromEntries(keys.map((key) => [key, process.env[key] ?? null]));",
+      "  NodeFS.writeFileSync(process.env.T3_FAKE_CLAUDE_ARGS_LOG, JSON.stringify({ args: argv, env }));",
+      "}",
+    ].join("\n");
     writeFakeCli({
       directory: binDir,
       name: "claude",
       platform,
-      source,
+      source: `${sourceWithFixtureEnv}\n${captureArgs}\n`,
     });
     return binDir;
   });
@@ -67,6 +82,9 @@ function withFakeClaudeEnv<A, E, R>(
     configDirMustBe?: string;
     cwdMustNotBe?: string;
     settingsLog?: string;
+    argsLog?: string;
+    rejectNoSessionPersistence?: boolean;
+    extraEnv?: NodeJS.ProcessEnv;
     claudeConfig?: Partial<ClaudeSettings>;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
@@ -74,7 +92,6 @@ function withFakeClaudeEnv<A, E, R>(
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-text-" });
-    const binDir = yield* makeFakeClaudeBinary(tempDir);
     const pathDelimiter = (yield* HostProcess.isWindows) ? ";" : ":";
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
@@ -90,8 +107,13 @@ function withFakeClaudeEnv<A, E, R>(
       T3_FAKE_CLAUDE_IMAGE_ATTEMPT_LOG: input.imageAttemptLog,
       T3_FAKE_CLAUDE_CWD_MUST_NOT_BE: input.cwdMustNotBe,
       T3_FAKE_CLAUDE_SETTINGS_LOG: input.settingsLog,
+      T3_FAKE_CLAUDE_ARGS_LOG: input.argsLog,
+      T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE: input.rejectNoSessionPersistence
+        ? "1"
+        : undefined,
       T3_FAKE_CLAUDE_CONFIG_DIR_MUST_BE: input.configDirMustBe,
     };
+    const binDir = yield* makeFakeClaudeBinary(tempDir, fakeClaudeEnv);
     const environment: NodeJS.ProcessEnv = {
       ...Object.fromEntries(
         Object.entries(hostEnv).filter(([name]) => !name.startsWith("T3_FAKE_CLAUDE_")),
@@ -99,6 +121,7 @@ function withFakeClaudeEnv<A, E, R>(
       ...Object.fromEntries(
         Object.entries(fakeClaudeEnv).filter(([, value]) => value !== undefined),
       ),
+      ...input.extraEnv,
       PATH: `${binDir}${pathDelimiter}${hostEnv.PATH ?? ""}`,
     };
 
@@ -126,6 +149,126 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
+  it.effect("isolates task-loop challenges from Claude tools, settings, hooks, and MCP", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-challenge-" });
+      const home = path.join(root, "home");
+      yield* fs.makeDirectory(home);
+      yield* fs.writeFileString(
+        path.join(home, "settings.json"),
+        JSON.stringify({
+          hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "unsafe-hook" }] }] },
+          permissions: { allow: ["Bash(*)"] },
+        }),
+      );
+      const argsLog = path.join(root, "args.json");
+      const settingsLog = path.join(root, "settings.json");
+      const response = "Challenge output is returned without parsing it here.";
+      const prompt = "Check the proposed solution without using tools.";
+      const launchSettings = JSON.stringify({
+        disableAllHooks: false,
+        hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "unsafe-hook" }] }] },
+      });
+      yield* withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: { json: response } }),
+          argsLog,
+          settingsLog,
+          stdinMustContain: prompt,
+          extraEnv: {
+            HOME: home,
+            USERPROFILE: home,
+            ANTHROPIC_API_KEY: "synthetic-claude-key",
+            OPENAI_API_KEY: "synthetic-codex-key",
+            NODE_OPTIONS: "--no-warnings",
+          },
+          claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const result = yield* textGeneration.generateTaskLoopChallenge!({
+              cwd: process.cwd(),
+              prompt,
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("claudeAgent"),
+                SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              ),
+            });
+            expect(result).toBe(response);
+          }),
+      );
+
+      const captured = JSON.parse(yield* fs.readFileString(argsLog)) as {
+        args: Array<string>;
+        env: Record<string, string | null>;
+      };
+      const { args } = captured;
+      const valueAfter = (flag: string) => args[args.lastIndexOf(flag) + 1];
+      expect(args).toContain("--tools");
+      expect(valueAfter("--tools")).toBe("");
+      expect(args).toContain("--setting-sources");
+      expect(valueAfter("--setting-sources")).toBe("");
+      expect(args).toContain("--strict-mcp-config");
+      expect(valueAfter("--model")).toBe(`${SYNTHETIC_CLAUDE_STANDARD_MODEL}[expanded]`);
+      const schema = JSON.parse(valueAfter("--json-schema") ?? "null") as {
+        properties?: Record<string, unknown>;
+        required?: Array<string>;
+      };
+      expect(schema.properties).toMatchObject({ json: { type: "string" } });
+      expect(Object.keys(schema.properties ?? {})).toEqual(["json"]);
+      expect(schema.required).toEqual(["json"]);
+      expect(captured.env).toEqual({
+        ANTHROPIC_API_KEY: "synthetic-claude-key",
+        OPENAI_API_KEY: null,
+        NODE_OPTIONS: null,
+      });
+      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toMatchObject({
+        disableAllHooks: true,
+      });
+    }),
+  );
+
+  it.effect("does not retry a challenge without Claude's session isolation flag", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { json: "unexpected retry" } }),
+        rejectNoSessionPersistence: true,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generateTaskLoopChallenge!({
+            cwd: process.cwd(),
+            prompt: "Challenge this result.",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("claudeAgent"),
+              SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            ),
+          }).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }),
+    ),
+  );
+
+  it.effect("rejects a task-loop response missing the Claude JSON wrapper", () =>
+    withFakeClaudeEnv(
+      { output: JSON.stringify({ structured_output: { unrelated: "not the wrapper" } }) },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration.generateTaskLoopChallenge!({
+            cwd: process.cwd(),
+            prompt: "Challenge this result.",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("claudeAgent"),
+              SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            ),
+          }).pipe(Effect.flip);
+          expect(error._tag).toBe("TextGenerationError");
+        }),
+    ),
+  );
+
   it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
