@@ -87,6 +87,7 @@ function limitsReport(snapshot: ServerConfigSnapshot, readAt: string) {
       limits: {
         checkedAt: account.limits.checkedAt,
         windows: account.limits.windows.map(reportWindow),
+        ...(account.limits.credits ? { credits: account.limits.credits } : {}),
         ...(account.limits.resetCredits
           ? {
               resetCredits: {

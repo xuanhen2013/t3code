@@ -4,6 +4,8 @@ import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
 import { ThreadIssueLink } from "@t3tools/contracts/issue";
@@ -25,6 +27,7 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   configAtom: null as unknown,
+  providersAtom: null as unknown,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -127,6 +130,7 @@ vi.mock(import("~/state/server"), async (importOriginal) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
+      providersValueAtom: (() => state.providersAtom) as never,
     },
   };
 });
@@ -225,7 +229,7 @@ import { toastManager } from "../ui/toast";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
-import { ThreadDetailsContext } from "./ThreadDetailsUsage";
+import { ThreadDetailsContext, ThreadDetailsUsage } from "./ThreadDetailsUsage";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -249,6 +253,10 @@ function setup(input: {
   if (state.configAtom === null) {
     state.configAtom = Atom.make<unknown>(undefined);
   }
+  if (state.providersAtom === null) {
+    state.providersAtom = Atom.make<readonly ServerProvider[]>([]);
+  }
+  appAtomRegistry.set(state.providersAtom as Atom.Writable<readonly ServerProvider[]>, []);
   appAtomRegistry.set(
     state.configAtom as Atom.Writable<unknown>,
     state.configLoaded
@@ -314,6 +322,47 @@ function setup(input: {
     },
   };
 }
+
+it("updates a credit-only account in thread details and hides it when cleared", async () => {
+  using _fixture = setup({ workspaceRoot: "/project", folder: "/project" });
+  const environmentId = EnvironmentId.make("environment");
+  const instanceId = ProviderInstanceId.make("codex");
+  const checkedAt = "2026-10-25T16:00:00.000Z";
+  const provider: ServerProvider = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt,
+      windows: [],
+      credits: { hasCredits: true, unlimited: false, balance: "123.4500" },
+    },
+  };
+  const providers = state.providersAtom as Atom.Writable<readonly ServerProvider[]>;
+  appAtomRegistry.set(providers, [provider]);
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <ThreadDetailsUsage
+        environmentId={environmentId}
+        providerInstanceId={instanceId}
+        model={null}
+        sources={[]}
+        cwd={null}
+      />
+    </RegistryContext.Provider>,
+  );
+  await expect.element(screen.getByText(/123\.45/)).toBeVisible();
+  appAtomRegistry.set(providers, [{ ...provider, usageLimits: { checkedAt, windows: [] } }]);
+  await expect.element(screen.getByText(/123\.45/)).not.toBeInTheDocument();
+});
 
 const machines = (["This Mac", "Server"] as const).map((label, index) => ({
   environmentId: EnvironmentId.make(index === 0 ? "environment" : "other"),

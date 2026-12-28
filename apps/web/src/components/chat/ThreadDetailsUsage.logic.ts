@@ -13,13 +13,18 @@ import {
   hubRoutes,
   instanceHubs,
   sortUsageWindows,
+  type LimitAccount,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
 export type ThreadDetailsLimits =
   | { readonly kind: "instance"; readonly limits: ServerProviderUsageLimits }
-  | { readonly kind: "pool"; readonly windows: readonly LimitPoolWindow[] };
+  | {
+      readonly kind: "pool";
+      readonly windows: readonly LimitPoolWindow[];
+      readonly accounts: readonly LimitAccount[];
+    };
 
 // collectLimitAccounts keys its input by environment; the card reads one, so any id serves.
 const CARD_ENVIRONMENT = EnvironmentId.make("thread-details");
@@ -45,11 +50,11 @@ export function resolveThreadDetailsLimits(
     (fallbackOwn && fallbackWindows !== fallbackOwn.windows
       ? { ...fallbackOwn, windows: fallbackWindows! }
       : fallbackOwn);
-  if (!own) return null;
+  const instance = own ? ({ kind: "instance", limits: own } as const) : null;
   const hubs = instanceHubs(provider, sources);
-  if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
+  if (hubs.length === 0 || (own && limitsNotice(own) === null)) return instance;
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
+  return hubPool(provider.driver, model, providers, hubs, now) ?? instance;
 }
 
 export function resolveThreadHttpQuotas(
@@ -115,7 +120,13 @@ function hubPool(
     ],
   ]);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
-  return pools.length > 0 ? { kind: "pool", windows: pools.flatMap(displayLimitWindows) } : null;
+  return pools.length > 0
+    ? {
+        kind: "pool",
+        windows: pools.flatMap(displayLimitWindows),
+        accounts: pools.flatMap((pool) => pool.accounts),
+      }
+    : null;
 }
 
 export function poolSources(window: Pick<LimitPoolWindow, "members">) {

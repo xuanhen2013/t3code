@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { type ServerProvider } from "@t3tools/contracts/server";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,9 +15,130 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import "~/index.css";
 
 import { render } from "../../../test/render";
+import { usageLimitsBannerItem } from "../chat/ComposerUsageLimits";
+import { LimitWindows } from "./UsageLimits";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 
 const checkedAt = "2026-10-25T16:00:00.000Z";
+
+it("localizes the credit balance and the individual usage tooltip", async () => {
+  await using screen = await render(
+    <LimitWindows
+      driver={ProviderDriverKind.make("codex")}
+      windows={[
+        {
+          id: "individual",
+          kind: "monthly",
+          label: "Monthly",
+          usedPercent: 25,
+          used: "25.00",
+          limit: "100.00",
+        },
+      ]}
+      credits={{ hasCredits: true, unlimited: false, balance: "53096.0039175000" }}
+      now={Date.parse(checkedAt)}
+    />,
+    { locale: "zh" },
+  );
+  await expect.element(screen.getByText("点数余额 · 53,096")).toBeVisible();
+  await screen.getByRole("img", { name: /已用点数 · 25 \/ 100/ }).hover();
+  await expect.element(page.getByText("已用点数 · 25 / 100")).toBeVisible();
+});
+
+it("shows and clears credit-only balances in the regular usage display and /usage banner", async () => {
+  const credits = { hasCredits: true, unlimited: false, balance: "123.4500" };
+  const driver = ProviderDriverKind.make("codex");
+  await using screen = await render(
+    <LimitWindows driver={driver} windows={[]} credits={credits} now={Date.parse(checkedAt)} />,
+  );
+  await expect.element(screen.getByText(/123\.45/)).toBeVisible();
+
+  await screen.rerender(
+    <LimitWindows
+      driver={driver}
+      windows={[]}
+      credits={{ hasCredits: true, unlimited: true }}
+      now={Date.parse(checkedAt)}
+    />,
+  );
+  await expect.element(screen.getByText(/Unlimited/)).toBeVisible();
+  await screen.rerender(
+    <LimitWindows
+      driver={driver}
+      windows={[]}
+      credits={{ hasCredits: false, unlimited: false, balance: "10" }}
+      now={Date.parse(checkedAt)}
+    />,
+  );
+  await expect.element(screen.getByText("Credit balance · 10")).toBeVisible();
+  await screen.rerender(<LimitWindows driver={driver} windows={[]} now={Date.parse(checkedAt)} />);
+  await expect.element(screen.getByText(/Credit balance|Credits/)).not.toBeInTheDocument();
+
+  const report = {
+    createdAt: checkedAt,
+    accounts: [
+      {
+        id: "codex",
+        driver,
+        label: "Codex",
+        instanceId: ProviderInstanceId.make("codex"),
+        limits: { checkedAt, windows: [], credits },
+      },
+    ],
+    notices: [],
+  };
+  const banner = usageLimitsBannerItem("usage", report, EnvironmentId.make("desk"), () => {});
+  await screen.rerender(<>{banner.children}</>);
+  await expect.element(screen.getByText(/123\.45/)).toBeVisible();
+  await expect.element(screen.getByText("No limits reported.")).not.toBeInTheDocument();
+});
+
+it("shows credit-only native and hub accounts in pooled usage", async () => {
+  const native = {
+    ...managedChatGpt("codex", "Native"),
+    auth: { status: "authenticated" as const },
+    usageLimits: {
+      checkedAt,
+      windows: [],
+      credits: { hasCredits: true, unlimited: false, balance: "53096.0039175000" },
+    },
+  };
+  const presentations = new Map([
+    [
+      EnvironmentId.make("desk"),
+      {
+        entry: { target: { label: "Desk" } },
+        serverConfig: {
+          providers: [native],
+          usageLimitSources: [
+            {
+              id: UsageLimitSourceId.make("hub"),
+              kind: "cliproxy" as const,
+              label: "Hub",
+              checkedAt,
+              accounts: [
+                {
+                  id: "hub-account",
+                  driver: ProviderDriverKind.make("codex"),
+                  usageLimits: {
+                    checkedAt,
+                    windows: [],
+                    credits: { hasCredits: true, unlimited: true },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  ]);
+  await using screen = await render(
+    <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+  );
+  await expect.element(screen.getByText(/53,096/)).toBeVisible();
+  await expect.element(screen.getByText(/Unlimited/)).toBeVisible();
+});
 
 function managedChatGpt(instanceId: string, displayName: string): ServerProvider {
   return {

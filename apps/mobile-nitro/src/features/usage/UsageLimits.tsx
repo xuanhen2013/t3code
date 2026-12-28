@@ -18,6 +18,7 @@ import {
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
+  creditBalanceText,
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import * as Atom from "effect/reactivity/Atom";
@@ -466,6 +467,14 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
             description={details?.description}
           />
         ))}
+        {pool.accounts.map((entry) => {
+          const balance = creditBalanceText(entry.limits.credits, m);
+          return balance ? (
+            <Text key={entry.key} fontSize={14} color={theme.secondary} numberOfLines={0}>
+              {single ? balance : `${accountName(entry, m)} · ${balance}`}
+            </Text>
+          ) : null;
+        })}
       </View>
     </View>
   );

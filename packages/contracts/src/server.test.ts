@@ -37,7 +37,11 @@ import {
   diffServerSettingsWire,
   encodeSparseServerSettings,
 } from "./settings.ts";
-import { type UsageLimitSourceSnapshot, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
+import {
+  ProviderUsageLimitsUpdate,
+  type UsageLimitSourceSnapshot,
+  UsageLimitSourceSnapshots,
+} from "./providerUsageLimits.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
@@ -66,6 +70,51 @@ const baseProviderSnapshot = {
 };
 
 describe("provider status deltas", () => {
+  it("round-trips credits-only changes and individual amounts through provider deltas", () => {
+    const previous = decodeServerProvider({
+      ...baseProviderSnapshot,
+      usageLimits: {
+        checkedAt: "2026-04-10T00:00:00.000Z",
+        windows: [
+          {
+            id: "individual",
+            kind: "monthly",
+            label: "Monthly",
+            usedPercent: 25,
+            used: "25.00",
+            limit: "100.00",
+          },
+        ],
+        credits: { hasCredits: true, unlimited: false, balance: "10" },
+      },
+    });
+    expect(previous.usageLimits?.windows[0]).toMatchObject({ used: "25.00", limit: "100.00" });
+    const next = decodeServerProvider({
+      ...previous,
+      usageLimits: {
+        ...previous.usageLimits,
+        credits: { hasCredits: true, unlimited: false, balance: "9.50" },
+      },
+    });
+    const codec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+    const delta = serverProviderDeltas([previous], [next]);
+    const wire = JSON.parse(JSON.stringify(Schema.encodeSync(codec)({ providers: delta })));
+    const received = Schema.decodeUnknownSync(codec)(wire).providers;
+    expect(applyServerProviderDeltas([previous], received)).toEqual([next]);
+    expect(received[0]?.usageLimits?.credits).toEqual({
+      hasCredits: true,
+      unlimited: false,
+      balance: "9.50",
+    });
+
+    const decodeUpdate = Schema.decodeUnknownSync(ProviderUsageLimitsUpdate);
+    expect(decodeUpdate({ windows: [], credits: null })).toEqual({ windows: [], credits: null });
+    expect(decodeUpdate({ windows: [], credits: { hasCredits: true, unlimited: true } })).toEqual({
+      windows: [],
+      credits: { hasCredits: true, unlimited: true },
+    });
+  });
+
   it("send a provider's lists only when they change and rebuild the full list", () => {
     const codex = decodeServerProvider({
       ...baseProviderSnapshot,

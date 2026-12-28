@@ -42,6 +42,7 @@ import {
 } from "../../provider/CodexProvider.ts";
 import {
   codexRateLimitsToUpdate,
+  mainCodexRateLimits,
   mergeCodexRateLimits,
   codexMessageResetAt,
   codexTimeZone,
@@ -6450,6 +6451,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
+        const publishUsageLimits = Effect.fnUntraced(function* (
+          snapshot: CodexRateLimitSnapshot,
+          previous: CodexRateLimitSnapshot | undefined,
+        ) {
+          // A running app-server can still report the previous login's allowance.
+          if (!adapterOptions.onUsageLimits || !isUsageLoginCurrent()) return;
+          const update = codexRateLimitsToUpdate(snapshot, previous);
+          if (update) {
+            const checkedAt = DateTime.formatIso(yield* DateTime.now);
+            yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
+          }
+        });
+
         yield* client.handleServerNotification("account/rateLimits/updated", (payload) =>
           Effect.gen(function* () {
             const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (previous) =>
@@ -6473,12 +6487,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 turnItem: updated,
               });
             }
-            const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
-            // A running app-server can still report the previous login's allowance.
-            if (update && adapterOptions.onUsageLimits && isUsageLoginCurrent()) {
-              const checkedAt = DateTime.formatIso(yield* DateTime.now);
-              yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
-            }
+            yield* publishUsageLimits(payload.rateLimits, previous);
           }).pipe(Effect.orDie),
         );
 
@@ -6488,11 +6497,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           const response = yield* client
             .request("account/rateLimits/read", null)
             .pipe(Effect.timeout("10 seconds"));
-          const read = response.rateLimitsByLimitId?.codex ?? response.rateLimits;
+          const read = mainCodexRateLimits(response.rateLimits, response.rateLimitsByLimitId);
           // A notification that landed during the read is newer than it.
-          yield* Ref.update(rateLimitSnapshot, (current) =>
+          const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (current) =>
             current === sent ? mergeCodexRateLimits(current, read) : current,
           );
+          if (previous === sent) yield* publishUsageLimits(read, previous);
         }).pipe(
           // The terminal waits on this read, so no failure may skip it; interruption ends both.
           Effect.catchCauseIf(

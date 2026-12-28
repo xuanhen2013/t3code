@@ -3,6 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
+  type ServerProviderCredits,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts/providerUsageLimits";
@@ -21,10 +22,11 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { Fragment, useLayoutEffect, useState } from "react";
+import { Fragment, type ReactNode, useLayoutEffect, useState } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
+import { cn } from "../../lib/utils";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
@@ -41,7 +43,12 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
-import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  creditBalanceText,
+  creditUsageText,
+  formatResetsIn,
+  resetCreditChoices,
+} from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -145,6 +152,7 @@ function WindowBar({
     ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)
     : null;
   const label = window.label;
+  const spend = creditUsageText(window, m);
   const summary = showUsed
     ? timeLeft === null
       ? resetsIn
@@ -167,7 +175,7 @@ function WindowBar({
         <div
           ref={barRef}
           role="img"
-          aria-label={summary}
+          aria-label={spend ? `${summary} · ${spend}` : summary}
           tabIndex={0}
           className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         />
@@ -184,6 +192,7 @@ function WindowBar({
                   ? gt`${{ remaining }}% left · ${{ timeLeft }}% of the window left`
                   : gt`${{ remaining }}% left`}
             </span>
+            {spend ? <span className="tabular-nums">{spend}</span> : null}
             {timeLeft !== null ? (
               <span className="text-muted-foreground">
                 <T>The line is where even spending would be.</T>
@@ -221,16 +230,42 @@ function WindowBar({
   );
 }
 
+export function CreditBalance({
+  credits,
+  children,
+  className,
+}: {
+  readonly credits: ServerProviderCredits | undefined;
+  readonly children?: ReactNode;
+  readonly className?: string | undefined;
+}) {
+  const text = creditBalanceText(credits, useMessages());
+  if (!text) return null;
+  return (
+    <div
+      className={cn(
+        "col-span-full flex min-w-0 items-center gap-2 text-xs text-muted-foreground tabular-nums",
+        className,
+      )}
+    >
+      {children}
+      <span className="wrap-anywhere">{text}</span>
+    </div>
+  );
+}
+
 export function LimitWindows({
   driver,
   accentColor,
   windows,
+  credits,
   now,
   compact = false,
 }: {
   readonly driver: ServerProvider["driver"];
   readonly accentColor?: string | undefined;
   readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
+  readonly credits?: ServerProviderCredits | undefined;
   readonly now: number;
   readonly compact?: boolean;
 }) {
@@ -267,6 +302,7 @@ export function LimitWindows({
           </Fragment>
         );
       })}
+      <CreditBalance credits={credits} />
     </div>
   );
 }

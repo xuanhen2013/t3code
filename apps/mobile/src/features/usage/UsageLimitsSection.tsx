@@ -20,7 +20,13 @@ import {
   usageLimitDisplayPercent,
   resetCountdown,
 } from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  creditBalanceText,
+  creditUsageText,
+  formatDuration,
+  limitsNotice,
+  resetCreditChoices,
+} from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ReactNode, use, useContext, useRef, useState } from "react";
 import * as Atom from "effect/reactivity/Atom";
@@ -72,6 +78,7 @@ function WindowRow(props: {
   const pace = paceOf(window, now);
   const m = useMessages();
   const resetsIn = resetLabels(window, now, m)?.full;
+  const spend = creditUsageText(window, m);
   const [barWidth, setBarWidth] = useState(0);
   const tickX =
     tick === null || barWidth < 6
@@ -146,6 +153,7 @@ function WindowRow(props: {
           />
         ) : null}
       </View>
+      {spend ? <Text className="text-xs tabular-nums text-foreground-muted">{spend}</Text> : null}
       {pace || resetsIn ? (
         <View className="flex-row justify-between gap-3">
           <Text className="text-xs text-foreground-tertiary">
@@ -201,6 +209,7 @@ export function AccountLimits(props: {
   const m = useMessages();
   if (!limits) return null;
   const notice = limitsNotice(limits, m);
+  const balance = creditBalanceText(limits.credits, m);
   const externalUsage = limits.externalUsage;
   const padding = dense ? "px-4 py-3" : "p-4";
   return (
@@ -231,6 +240,9 @@ export function AccountLimits(props: {
           {limits.windows.map((window) => (
             <WindowRow key={window.id} window={window} color={color} now={now} />
           ))}
+          {balance ? (
+            <Text className="text-sm tabular-nums text-foreground-muted">{balance}</Text>
+          ) : null}
         </View>
       )}
       {externalUsage ? (

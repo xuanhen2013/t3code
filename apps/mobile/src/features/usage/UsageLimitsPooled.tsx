@@ -18,6 +18,8 @@ import {
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
+  creditBalanceText,
+  creditUsageText,
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
@@ -685,6 +687,14 @@ export function UsageLimitsSection({
                 wide={wide}
               />
             ))}
+            {pool.accounts.map((entry) => {
+              const balance = creditBalanceText(entry.limits.credits, m);
+              return balance ? (
+                <Text key={entry.key} className="text-sm tabular-nums text-foreground-muted">
+                  {single ? balance : `${accountName(entry, m)} · ${balance}`}
+                </Text>
+              ) : null;
+            })}
           </View>
         );
       })}
@@ -769,6 +779,9 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
   const evenPace = window ? paceRemainingPercent(window, now) : null;
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
+  const m = useMessages();
+  const balance = creditBalanceText(account?.limits.credits, m);
+  const spend = window && creditUsageText(window, m);
   const [revealed, setRevealed] = useState(false);
   const gt = useGT();
   return (
@@ -824,6 +837,12 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   </T>
                 )}
               </Text>
+              {spend ? (
+                <Text className="text-sm tabular-nums text-foreground-muted">{spend}</Text>
+              ) : null}
+              {balance ? (
+                <Text className="text-sm tabular-nums text-foreground-muted">{balance}</Text>
+              ) : null}
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>

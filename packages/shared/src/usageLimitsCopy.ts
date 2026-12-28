@@ -1,5 +1,6 @@
 import type {
   ProviderConsumeResetCreditInput,
+  ServerProviderCredits,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
@@ -11,6 +12,8 @@ import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   collectLimitNotices as collectLimitNoticesWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
+  formatCreditBalance,
+  hasDisplayableCredits,
   type LimitPool,
   type LimitPresentations,
   limitsNotice as limitsNoticeWith,
@@ -21,6 +24,23 @@ import {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+export function creditBalanceText(
+  credits: ServerProviderCredits | undefined,
+  resolve: M = mSource,
+): string | null {
+  if (!credits || !hasDisplayableCredits(credits)) return null;
+  if (credits.unlimited) return resolve(msg("Credits · Unlimited"));
+  if (!credits.balance) return resolve(msg("Credits available"));
+  return resolve(msg`Credit balance · ${{ balance: formatCreditBalance(credits.balance) }}`);
+}
+
+export function creditUsageText(window: ServerProviderUsageWindow, resolve: M = mSource) {
+  if (!window.used && !window.limit) return null;
+  const used = formatCreditBalance(window.used ?? "");
+  const limit = formatCreditBalance(window.limit ?? "");
+  return resolve(msg`Credits used · ${{ used }} / ${{ limit }}`);
+}
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
   Record<string, { readonly label: string | Msg; readonly description: string }>

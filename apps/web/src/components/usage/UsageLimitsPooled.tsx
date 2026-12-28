@@ -44,10 +44,18 @@ import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import {
+  CreditBalance,
+  PaceIcon,
+  ResetCreditDialog,
+  barColor,
+  usePaceMark,
+  useResetCredit,
+} from "./UsageLimits";
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
+  creditUsageText,
   cursorUsageWindowDetails,
   formatDuration,
   formatResetsIn,
@@ -156,6 +164,22 @@ function Row({ label, children }: { readonly label: string; readonly children: R
   );
 }
 
+export function PoolCreditBalances({
+  accounts,
+  className,
+}: {
+  readonly accounts: readonly LimitAccount[];
+  readonly className?: string;
+}) {
+  return accounts.map((account) => (
+    <CreditBalance key={account.key} credits={account.limits.credits} className={className}>
+      {accounts.length > 1 ? (
+        <AccountName account={account} className="max-w-1/2 truncate text-foreground" />
+      ) : null}
+    </CreditBalance>
+  ));
+}
+
 function SegmentPopover({
   account,
   badgeText,
@@ -181,6 +205,7 @@ function SegmentPopover({
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const resetsIn = formatResetsIn(window, now, m, "in");
+  const spend = creditUsageText(window, m);
   const where =
     account.environments.length > 0
       ? account.environments.map((environment) => environment.label).join(", ")
@@ -232,7 +257,7 @@ function SegmentPopover({
               : gt({ context: "remaining usage" })`Left`
           }
         >
-          {displayed}%
+          {displayed}%{spend ? <span className="block wrap-anywhere">{spend}</span> : null}
         </Row>
         {window.resetsAt ? (
           <Row label={gt({ context: "when the usage window resets" })`Resets`}>
@@ -428,6 +453,7 @@ function SegmentTriggers({
       ? gt`${{ name }}: ${{ used: displayed }}% used`
       : gt`${{ name }}: ${{ remaining }}% left`,
     resetsIn,
+    creditUsageText(window, m),
     timeLeft === null ? null : gt`${{ timeLeft }}% of the window left`,
     credits
       ? gt`${plural(
@@ -841,6 +867,7 @@ function PoolSection({
           />
         );
       })}
+      <PoolCreditBalances accounts={pool.accounts} />
     </section>
   );
 }

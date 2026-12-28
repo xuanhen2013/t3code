@@ -194,6 +194,7 @@ it("sameProvidersIgnoringCheckedAt ignores volatile check stamps but catches rea
     usageLimits: {
       checkedAt: "2026-10-25T00:00:00.000Z",
       windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 25 }],
+      credits: { hasCredits: true, unlimited: false, balance: "10" },
     },
     versionAdvisory: {
       status: "current",
@@ -226,6 +227,20 @@ it("sameProvidersIgnoringCheckedAt ignores volatile check stamps but catches rea
     ),
   );
   assert.isFalse(sameProvidersIgnoringCheckedAt([base], [{ ...base, status: "warning" }]));
+  assert.isFalse(
+    sameProvidersIgnoringCheckedAt(
+      [base],
+      [
+        {
+          ...base,
+          usageLimits: {
+            ...base.usageLimits!,
+            credits: { hasCredits: true, unlimited: false, balance: "9.50" },
+          },
+        },
+      ],
+    ),
+  );
   assert.isFalse(
     sameProvidersIgnoringCheckedAt(
       [base],

@@ -7,6 +7,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { planUsageWindows } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 
 const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   session: 0,
@@ -32,8 +33,13 @@ function sortWindows(
 export function makeUsageLimits(input: {
   readonly checkedAt: string;
   readonly windows: Iterable<ServerProviderUsageWindow>;
+  readonly credits?: ProviderUsageLimitsUpdate["credits"];
 }): ServerProviderUsageLimits {
-  return { checkedAt: input.checkedAt, windows: sortWindows(input.windows) };
+  return {
+    checkedAt: input.checkedAt,
+    windows: sortWindows(input.windows),
+    ...(input.credits ? { credits: input.credits } : {}),
+  };
 }
 
 export function makeUnavailableUsageLimits(input: {
@@ -52,10 +58,10 @@ export function makeUnavailableUsageLimits(input: {
 }
 
 // A token tick advances the display timestamp for the whole snapshot. Keep
-// the actual probe and window times server-side, including across metadata refreshes.
+// the actual probe and field times server-side, including across metadata refreshes.
 const probes = new WeakMap<
   ServerProviderUsageLimits["windows"],
-  ServerProviderUsageLimits | null
+  { readonly original: ServerProviderUsageLimits | null; readonly creditsAt: string | undefined }
 >();
 const updateTimes = new WeakMap<ServerProviderUsageWindow, string>();
 // A usage or health check can omit the workspace id. Its windows are fresh, but
@@ -70,7 +76,7 @@ export type UsageReport = ServerProvider & { readonly partial?: boolean };
 export function usageProbeTime(provider: ServerProvider, field: "usage" | "workspace" = "usage") {
   const limits = provider.usageLimits;
   if (!limits) return;
-  const original = probes.get(limits.windows);
+  const original = probes.get(limits.windows)?.original;
   const probe = original === undefined ? limits : original;
   if (!probe) return;
   return field === "workspace"
@@ -81,7 +87,7 @@ export function usageProbeTime(provider: ServerProvider, field: "usage" | "works
 export function usageReports(provider: ServerProvider): UsageReport[] {
   const limits = provider.usageLimits;
   if (!limits) return [provider];
-  const probe = probes.get(limits.windows);
+  const probe = probes.get(limits.windows)?.original;
   if (probe === undefined) return [provider];
   const reports: UsageReport[] = probe ? [{ ...provider, usageLimits: probe }] : [];
   for (const [checkedAt, windows] of Map.groupBy(
@@ -101,17 +107,26 @@ export function applyUsageLimitsUpdate(input: {
   readonly acceptStreamedUsageLimits?: boolean;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+  const credits = update.credits === undefined ? previous?.credits : update.credits;
+  const creditsChanged = !Equal.equals(previous?.credits, credits ?? undefined);
+  if (
+    (update.windows.length === 0 && !creditsChanged) ||
+    previous?.unavailable?.reason === "unsupported"
+  ) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
-  let changed = false;
+  let changed = creditsChanged;
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
       ...window,
       usedPercent: clampPercent(window.usedPercent),
+      ...(window.used === undefined && existing?.used !== undefined ? { used: existing.used } : {}),
+      ...(window.limit === undefined && existing?.limit !== undefined
+        ? { limit: existing.limit }
+        : {}),
       ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
         ? { resetsAt: existing.resetsAt }
         : {}),
@@ -134,9 +149,12 @@ export function applyUsageLimitsUpdate(input: {
   }
   const unavailable =
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
-  const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() });
+  const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values(), credits });
   const probe = previous && probes.get(previous.windows);
-  probes.set(limits.windows, probe === undefined ? (previous ?? null) : probe);
+  probes.set(limits.windows, {
+    original: probe === undefined ? (previous ?? null) : probe.original,
+    creditsAt: creditsChanged ? input.checkedAt : probe?.creditsAt,
+  });
   return {
     ...limits,
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
@@ -152,6 +170,8 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
     a.kind === b.kind &&
     a.label === b.label &&
     a.usedPercent === b.usedPercent &&
+    a.used === b.used &&
+    a.limit === b.limit &&
     a.overageAllowed === b.overageAllowed &&
     (a.modelIds === b.modelIds ||
       (a.modelIds !== undefined &&
@@ -181,7 +201,8 @@ export function resolveUsageLimitsAfterProbe(input: {
     );
   }
   if (!published) return probed;
-  const previous = probes.get(published.windows);
+  const streamed = probes.get(published.windows);
+  const previous = streamed?.original;
   if (
     published.unavailable &&
     (published.unavailable.reason !== "probeFailed" || previous === undefined)
@@ -194,7 +215,7 @@ export function resolveUsageLimitsAfterProbe(input: {
     !probed.needsUsageAccess &&
     Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)
   ) {
-    // A tick during a probe only supersedes the windows it updated.
+    // A tick during a probe supersedes only the fields it updated, including a credit clear.
     if (
       previous !== undefined &&
       (!previous || previous.unavailable || previous.checkedAt < probed.checkedAt)
@@ -204,10 +225,22 @@ export function resolveUsageLimitsAfterProbe(input: {
         if ((updateTimes.get(window) ?? "") > probed.checkedAt) merged.set(window.id, window);
       }
       const windows = sortWindows(merged.values());
-      probes.set(windows, probed);
-      return { ...probed, checkedAt: published.checkedAt, windows };
+      const creditsAt = streamed?.creditsAt;
+      const keepCredits = creditsAt !== undefined && creditsAt > probed.checkedAt;
+      probes.set(windows, { original: probed, creditsAt: keepCredits ? creditsAt : undefined });
+      return {
+        ...probed,
+        checkedAt: published.checkedAt,
+        windows,
+        ...(keepCredits ? { credits: published.credits } : {}),
+      };
     }
-    return { ...probed, checkedAt: published.checkedAt, windows: published.windows };
+    return {
+      ...probed,
+      checkedAt: published.checkedAt,
+      windows: published.windows,
+      credits: published.credits,
+    };
   }
   return probed;
 }

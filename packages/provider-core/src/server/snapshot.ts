@@ -29,9 +29,6 @@ export interface ManagedServerProvider {
     readonly fresh?: boolean;
   }) => Effect.Effect<void, ServerSettingsError>;
   readonly streamChanges: Stream.Stream<ServerProvider>;
-  /**
-   * Merge windows by ID and set any authLabel; an update with no window leaves the snapshot
-   * untouched unless it sets `needsUsageAccess`.
-   */
+  /** Merge windows by ID. A balance or access change can arrive without any windows. */
   readonly applyUsageLimits: (update: ProviderUsageLimitsReport) => Effect.Effect<void>;
 }

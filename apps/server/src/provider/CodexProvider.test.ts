@@ -277,6 +277,36 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
 
+it.effect("exposes credits from a Codex account probe without requiring usage windows", () =>
+  Effect.gen(function* () {
+    const status = yield* checkCodexProviderStatus(
+      defaultCodexSettings,
+      () =>
+        Effect.succeed({
+          account: {
+            account: { type: "chatgpt", email: "test@example.com", planType: "pro" },
+            requiresOpenaiAuth: false,
+          },
+          nativeUsage: true,
+          rateLimits: {
+            snapshot: { credits: { hasCredits: true, unlimited: false, balance: " 123.4500 " } },
+            resetCredits: undefined,
+          },
+          version: "1.0.0",
+          models: [],
+          skills: [],
+        }),
+      {},
+    );
+    assert.deepStrictEqual(status.usageLimits?.windows, []);
+    assert.deepStrictEqual(status.usageLimits?.credits, {
+      hasCredits: true,
+      unlimited: false,
+      balance: "123.4500",
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
     additionalSpeedTiers: [],

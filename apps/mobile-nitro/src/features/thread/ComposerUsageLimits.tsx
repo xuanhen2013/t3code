@@ -13,7 +13,7 @@ import {
   remainingPercent,
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
-import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { creditBalanceText, creditUsageText, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { msg } from "gt-i18n";
 import { type ReactNode, useState } from "react";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
@@ -152,6 +152,7 @@ function AccountLimits(props: {
       (String(account.instanceId) !== String(account.driver) ? account.instanceId : driverLabel)
     : account.label;
   const notice = limitsNotice(account.limits, m);
+  const balance = creditBalanceText(account.limits.credits, m);
   const resetCreditInput =
     account.resetCreditInput ??
     (account.instanceId ? { instanceId: account.instanceId } : undefined);
@@ -186,6 +187,11 @@ function AccountLimits(props: {
           <WindowRow key={window.id} window={window} color={color} now={now} />
         ))
       )}
+      {!notice && balance ? (
+        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+          {balance}
+        </Text>
+      ) : null}
       {account.limits.externalUsage ? (
         <OpenLink url={account.limits.externalUsage.url} label={m(msg("Manage usage"))} />
       ) : null}
@@ -235,6 +241,7 @@ function WindowRow(props: {
   );
   const pace = paceOf(window, now);
   const resetsIn = resetLabels(window, now, m)?.full;
+  const spend = creditUsageText(window, m);
   // apps/mobile's fixed bg-red-500 / bg-amber-500, the same in light and dark.
   const fill = remaining <= 10 ? "#fb2c36" : remaining <= 30 ? "#fe9a00" : props.color;
   return (
@@ -273,6 +280,11 @@ function WindowRow(props: {
           </View>
         )}
       </View>
+      {spend ? (
+        <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+          {spend}
+        </Text>
+      ) : null}
       {pace || resetsIn ? (
         <View layout={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
           <Text fontSize={12} color={theme.tertiary}>

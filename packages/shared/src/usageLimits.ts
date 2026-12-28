@@ -5,6 +5,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
   UsageLimitsReport,
   ProviderConsumeResetCreditInput,
+  ServerProviderCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
   UsageLimitSourceAccount,
@@ -26,6 +27,25 @@ import * as DateTime from "effect/DateTime";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
+
+let creditFormatter: Intl.NumberFormat | undefined;
+
+export function formatCreditBalance(balance: string): string {
+  const text = balance.trim();
+  if (!text || text.toLowerCase() === "nan") return "–";
+  const value = Number(text);
+  if (!Number.isFinite(value) || value < 0) return text;
+  if (value > 0 && value < 0.01) return "<0.01";
+  creditFormatter ??= new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+  return creditFormatter.format(value);
+}
+
+export function hasDisplayableCredits(credits: ServerProviderCredits | undefined): boolean {
+  if (!credits) return false;
+  if (credits.unlimited || credits.hasCredits) return true;
+  const balance = Number(credits.balance);
+  return Number.isFinite(balance) && balance > 0;
+}
 
 // Seat-based Codex plans spend credits only after their plan windows. An empty
 // credit balance is a hard limit only on plans without those windows.
@@ -432,12 +452,35 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
   }));
 }
 
+// A newer hub reading may report only windows. Compare balances by their own source times.
+function recordBalance(
+  balances: Map<string, ServerProviderUsageLimits>,
+  key: string,
+  limits: ServerProviderUsageLimits,
+) {
+  if (!limits.credits) return;
+  const previous = balances.get(key);
+  if (!previous || Date.parse(limits.checkedAt) > Date.parse(previous.checkedAt)) {
+    balances.set(key, limits);
+  }
+}
+
+function preferUsageReading(next: ServerProviderUsageLimits, previous: ServerProviderUsageLimits) {
+  // A balance-only account has no windows to replace an existing reading with.
+  if (Boolean(next.windows.length) !== Boolean(previous.windows.length)) {
+    return next.windows.length > 0;
+  }
+  return Date.parse(next.checkedAt) > Date.parse(previous.checkedAt);
+}
+
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
+  const balances = new Map<string, ServerProviderUsageLimits>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
   const planSources = new Map<string, LimitAccount>();
   const merge = (key: string, next: LimitAccount) => {
+    recordBalance(balances, key, next.limits);
     // Prefer hub redemption to clear its routing cooldown too; displayed balance still follows the freshest read.
     const previousHub = hubRedeems.get(key);
     if (
@@ -468,7 +511,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       accounts.set(key, next);
       return;
     }
-    const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
     const environments = [
       ...previous.environments,
       ...next.environments.filter(
@@ -476,7 +518,8 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           !previous.environments.some((seen) => seen.environmentId === candidate.environmentId),
       ),
     ];
-    const winner = fresher ? next : previous;
+    const winner = preferUsageReading(next.limits, previous.limits) ? next : previous;
+    const balance = balances.get(key)?.credits;
     const creditSource = creditSources.get(key);
     // A hub e-mail names the account better than the driver's default instance name.
     const hubEmail = [previous, next].some(
@@ -501,6 +544,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
       limits: {
         ...winner.limits,
+        ...(balance ? { credits: balance } : {}),
         ...(creditSource?.limits.resetCredits
           ? { resetCredits: creditSource.limits.resetCredits }
           : { resetCredits: undefined }),
@@ -958,7 +1002,9 @@ export function limitsNotice(
   if (limits.unavailable?.reason === "probeFailed") {
     return limits.unavailable.message ?? copy.probeFailed();
   }
-  return limits.windows.length === 0 ? copy.noLimitsReported() : null;
+  return limits.windows.length === 0 && !hasDisplayableCredits(limits.credits)
+    ? copy.noLimitsReported()
+    : null;
 }
 
 export function collectLimitNotices(
@@ -1090,7 +1136,8 @@ export const USAGE_LIMITS_COMMAND = {
 } satisfies ServerProviderSlashCommand;
 
 export function isUsageLimitsCommand(prompt: string): boolean {
-  return prompt.trim().toLowerCase() === "/usage-limits";
+  const command = prompt.trim().toLowerCase();
+  return command === "/usage-limits" || command === "/usage";
 }
 
 // A hub that could not be read may route any driver. An HTTP quota source never lists accounts
@@ -1226,6 +1273,7 @@ export function collectProviderUsageLimits(
       ? new Set(hubs.flatMap((source) => source.accounts.filter(routes).map(resolveKey)))
       : null;
   type NativeSnapshot = { provider: ServerProvider; limits: ServerProviderUsageLimits };
+  const balances = new Map<string, ServerProviderUsageLimits>();
   const nativeByAccount = new Map<
     string,
     { usage: NativeSnapshot; credits: NativeSnapshot | null }
@@ -1239,11 +1287,11 @@ export function collectProviderUsageLimits(
     const previous = nativeByAccount.get(key);
     const previousUsable = previous ? limitsNotice(previous.usage.limits) === null : false;
     const usable = limitsNotice(snapshot.limits) === null;
+    if (usable && accountKey) recordBalance(balances, accountKey, snapshot.limits);
     const providerWins =
       !previous ||
       (usable && !previousUsable) ||
-      (usable === previousUsable &&
-        Date.parse(snapshot.limits.checkedAt) > Date.parse(previous.usage.limits.checkedAt));
+      (usable === previousUsable && preferUsageReading(snapshot.limits, previous.usage.limits));
     const previousCredit = previous?.credits;
     const credits =
       snapshot.limits.resetCredits &&
@@ -1260,7 +1308,7 @@ export function collectProviderUsageLimits(
   const nativeAccountKeys = new Set(
     native.flatMap(({ usage: { provider, limits } }) => {
       const key = resolveKey(nativeReport(provider));
-      return key && limits.windows.length && !limits.unavailable ? [key] : [];
+      return key && limitsNotice(limits) === null ? [key] : [];
     }),
   );
   const accounts: Array<UsageLimitsReport["accounts"][number]> = [];
@@ -1270,20 +1318,18 @@ export function collectProviderUsageLimits(
     credits,
   } of native) {
     const key = resolveKey(nativeReport(provider));
-    // Only a hub this instance reaches may redeem a credit for its thread.
-    const hubCredits = shownHubs
+    const matchingHubs = shownHubs
       .flatMap((source) => source.accounts.map((account) => ({ source, account })))
       .filter(
         ({ account }) =>
-          key !== null &&
-          resolveKey(account) === key &&
-          account.usageLimits.resetCredits &&
-          !limitsNotice(account.usageLimits),
+          key !== null && resolveKey(account) === key && !limitsNotice(account.usageLimits),
       )
       .sort(
         (a, b) =>
           Date.parse(b.account.usageLimits.checkedAt) - Date.parse(a.account.usageLimits.checkedAt),
-      )[0];
+      );
+    // Only a hub this instance reaches may redeem a credit for its thread.
+    const hubCredits = matchingHubs.find(({ account }) => account.usageLimits.resetCredits);
     const hubCreditId = hubCredits?.account.usageLimits.resetCredits?.nextCreditId;
     const showHubCredits =
       hubCredits &&
@@ -1293,7 +1339,22 @@ export function collectProviderUsageLimits(
     const shownCredits = showHubCredits
       ? hubCredits.account.usageLimits.resetCredits
       : credits?.limits.resetCredits;
-    const orderedLimits = withOrderedWindows(provider.driver, limits);
+    let orderedLimits = withOrderedWindows(provider.driver, limits);
+    if (key && nativeAccountKeys.has(key)) {
+      for (const { account } of matchingHubs) recordBalance(balances, key, account.usageLimits);
+      const balance = balances.get(key)?.credits;
+      const windows = limits.windows.length
+        ? undefined
+        : matchingHubs.find(({ account }) => account.usageLimits.windows.length)?.account
+            .usageLimits.windows;
+      if (balance && (balance !== limits.credits || windows)) {
+        orderedLimits = {
+          ...orderedLimits,
+          credits: balance,
+          windows: windows ?? orderedLimits.windows,
+        };
+      }
+    }
     accounts.push({
       id: provider.instanceId,
       driver: provider.driver,

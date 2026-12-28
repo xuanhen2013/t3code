@@ -17,14 +17,48 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  formatCreditBalance,
+  hasDisplayableCredits,
+  isUsageLimitsCommand,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { creditBalanceText } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
+
+describe("credit balances", () => {
+  it.each([
+    ["53096.0039175000", "53,096"],
+    [" 123.4500 ", "123.45"],
+    ["0", "0"],
+    ["0.004", "<0.01"],
+    ["unknown", "unknown"],
+    ["NaN", "–"],
+  ])("formats %s as %s", (balance, expected) => {
+    expect(formatCreditBalance(balance)).toBe(expected);
+  });
+
+  it("shows a balance, availability, or unlimited and hides absent credits", () => {
+    const balance = { hasCredits: true, unlimited: false, balance: "53096.0039175000" };
+    expect(hasDisplayableCredits(undefined)).toBe(false);
+    expect(hasDisplayableCredits({ hasCredits: false, unlimited: false })).toBe(false);
+    expect(hasDisplayableCredits(balance)).toBe(true);
+    expect(hasDisplayableCredits({ hasCredits: false, unlimited: false, balance: "10" })).toBe(
+      true,
+    );
+    expect(creditBalanceText({ hasCredits: false, unlimited: false, balance: "10" })).toBe(
+      "Credit balance · 10",
+    );
+    expect(creditBalanceText(balance)).toBe("Credit balance · 53,096");
+    expect(creditBalanceText({ hasCredits: true, unlimited: true })).toBe("Credits · Unlimited");
+    expect(creditBalanceText({ hasCredits: true, unlimited: false })).toBe("Credits available");
+    expect(creditBalanceText(undefined)).toBeNull();
+  });
+});
 
 const window = {
   id: "five_hour",
@@ -264,6 +298,39 @@ describe("pools", () => {
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
 
+  it("retains a hub account with credits but no allowance windows in its pool", () => {
+    const limits = {
+      checkedAt,
+      windows: [],
+      credits: { hasCredits: true, unlimited: false, balance: "123.45" },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [
+              {
+                ...source,
+                accounts: [
+                  { id: "codex-a", driver: ProviderDriverKind.make("codex"), usageLimits: limits },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(presentations);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.limits.credits).toEqual(limits.credits);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(pool?.accounts[0]?.limits.credits).toEqual(limits.credits);
+    expect(pool?.windows).toEqual([]);
+  });
+
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({
       driver: claude,
@@ -434,6 +501,77 @@ describe("pools", () => {
     expect(account?.limits.resetCredits?.availableCount).toBe(2);
     expect(account?.redeem).toEqual({ environmentId: "env-a", input: { instanceId: "claude" } });
     expect(account?.environments).toEqual([{ environmentId: "env-a", label: "Laptop" }]);
+  });
+
+  it("keeps a Codex balance when a fresher hub supplies only windows", () => {
+    const codex = ProviderDriverKind.make("codex");
+    const native = provider({
+      auth: { status: "authenticated", email: "same@example.com" },
+      usageLimits: {
+        checkedAt,
+        windows: [{ ...window, id: "primary", usedPercent: 40 }],
+        credits: { hasCredits: true, unlimited: false, balance: "123.45" },
+      },
+    });
+    const hub = {
+      ...source,
+      accounts: [
+        {
+          id: "codex-same",
+          driver: codex,
+          email: "same@example.com",
+          usageLimits: {
+            checkedAt: "2026-09-03T11:30:00.000Z",
+            windows: [{ ...window, id: "primary", usedPercent: 55 }],
+          },
+        },
+      ],
+    };
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: { providers: [native], usageLimitSources: [hub] },
+        },
+      ],
+    ]);
+    const [account] = collectLimitAccounts(input);
+    expect(account?.limits.windows[0]?.usedPercent).toBe(55);
+    expect(account?.limits.credits).toEqual(native.usageLimits?.credits);
+    const report = collectProviderUsageLimits(native.instanceId, [native], [hub], now);
+    expect(report?.accounts[0]?.limits.credits).toEqual(native.usageLimits?.credits);
+
+    const newerCredits = { hasCredits: true, unlimited: false, balance: "9" };
+    const creditOnlyHub = {
+      ...hub,
+      accounts: [
+        {
+          ...hub.accounts[0]!,
+          usageLimits: {
+            checkedAt: "2026-09-03T11:30:00.000Z",
+            windows: [],
+            credits: newerCredits,
+          },
+        },
+      ],
+    };
+    const creditOnlyInput = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: { providers: [native], usageLimitSources: [creditOnlyHub] },
+        },
+      ],
+    ]);
+    const [merged] = collectLimitAccounts(creditOnlyInput);
+    expect(merged?.limits.windows[0]?.usedPercent).toBe(40);
+    expect(merged?.limits.credits).toEqual(newerCredits);
+    expect(
+      collectProviderUsageLimits(native.instanceId, [native], [creditOnlyHub], now)?.accounts[0]
+        ?.limits.credits,
+    ).toEqual(newerCredits);
   });
 
   it("redeems on the environment whose snapshot supplied the credits on show", () => {
@@ -1146,6 +1284,12 @@ describe("pooled account columns", () => {
 });
 
 describe("/usage-limits", () => {
+  it("recognizes both the established command and its short alias", () => {
+    expect(isUsageLimitsCommand("/usage-limits")).toBe(true);
+    expect(isUsageLimitsCommand("/usage")).toBe(true);
+    expect(isUsageLimitsCommand("/usage extra")).toBe(false);
+  });
+
   const limits = { checkedAt: "2026-09-03T11:00:00.000Z", windows: [window] };
   const selected = provider({
     usageLimits: limits,

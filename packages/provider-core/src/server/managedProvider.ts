@@ -448,7 +448,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             ? previous
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
           : complete
-            ? makeUsageLimits(update)
+            ? makeUsageLimits({
+                ...update,
+                credits: update.credits === undefined ? previous?.credits : update.credits,
+              })
             : applyUsageLimitsUpdate({
                 previous,
                 update,

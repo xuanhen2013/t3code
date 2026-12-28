@@ -21,6 +21,67 @@ const weekly = {
 const published = { checkedAt, windows: [session, weekly] };
 
 describe("applyUsageLimitsUpdate", () => {
+  it("publishes a credits-only update and clear without losing windows", () => {
+    const initial = {
+      ...published,
+      credits: { hasCredits: true, unlimited: false, balance: "10" },
+    };
+    const later = "2026-09-03T12:00:05.000Z";
+    const updated = applyUsageLimitsUpdate({
+      previous: initial,
+      checkedAt: later,
+      update: { windows: [], credits: { hasCredits: true, unlimited: false, balance: "9.50" } },
+    });
+    expect(updated).toMatchObject({
+      checkedAt: later,
+      windows: initial.windows,
+      credits: { hasCredits: true, unlimited: false, balance: "9.50" },
+    });
+    const windowOnly = applyUsageLimitsUpdate({
+      previous: updated,
+      checkedAt: later,
+      update: { windows: [{ ...session, usedPercent: 45 }] },
+    });
+    expect(windowOnly?.credits).toEqual(updated?.credits);
+    expect(windowOnly?.windows[0]?.usedPercent).toBe(45);
+    expect(
+      applyUsageLimitsUpdate({
+        previous: updated,
+        checkedAt: later,
+        update: { windows: [], credits: { hasCredits: true, unlimited: false, balance: "9.50" } },
+      }),
+    ).toBe(updated);
+    const cleared = applyUsageLimitsUpdate({
+      previous: updated,
+      checkedAt: "2026-09-03T12:00:06.000Z",
+      update: { windows: [], credits: null },
+    });
+    expect(cleared?.windows).toEqual(initial.windows);
+    expect(cleared?.credits).toBeUndefined();
+    expect(
+      applyUsageLimitsUpdate({ previous: cleared, checkedAt: later, update: { windows: [] } }),
+    ).toBe(cleared);
+  });
+
+  it("updates the individual amounts without a percentage change", () => {
+    const individual = {
+      id: "individual",
+      kind: "monthly",
+      label: "Monthly",
+      usedPercent: 25,
+      used: "25",
+      limit: "100",
+    } as const;
+    const previous = { checkedAt, windows: [individual] };
+    const next = applyUsageLimitsUpdate({
+      previous,
+      checkedAt: "2026-09-03T12:00:05.000Z",
+      update: { windows: [{ ...individual, used: "25.50" }] },
+    });
+    expect(next).not.toBe(previous);
+    expect(next?.windows[0]).toMatchObject({ usedPercent: 25, used: "25.50", limit: "100" });
+  });
+
   it("returns the published object itself when no window moved", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,
@@ -82,6 +143,35 @@ describe("applyUsageLimitsUpdate", () => {
 });
 
 describe("resolveUsageLimitsAfterProbe", () => {
+  it.each([
+    [
+      { hasCredits: true, unlimited: false, balance: "9" },
+      { hasCredits: true, unlimited: false, balance: "9" },
+    ],
+    [null, undefined],
+  ])(
+    "keeps a newer streamed credit change (%s) when an older probe completes",
+    (credits, expected) => {
+      const base = {
+        ...published,
+        credits: { hasCredits: true, unlimited: false, balance: "10" },
+      };
+      const live = applyUsageLimitsUpdate({
+        previous: base,
+        checkedAt: "2026-09-03T12:00:05.000Z",
+        update: { windows: [], credits },
+      });
+      const olderProbe = {
+        ...base,
+        checkedAt: "2026-09-03T12:00:03.000Z",
+        credits: { hasCredits: true, unlimited: false, balance: "11" },
+      };
+      const resolved = resolveUsageLimitsAfterProbe({ published: live, probed: olderProbe });
+      expect(resolved?.credits).toEqual(expected);
+      expect(resolved?.windows).toEqual(olderProbe.windows);
+    },
+  );
+
   it("uses read order for windows while taking metadata from the successful probe", () => {
     const live = {
       checkedAt: "2026-09-03T12:00:05.000Z",

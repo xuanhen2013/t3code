@@ -16,7 +16,7 @@ import {
   remainingPercent,
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { creditUsageText, formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
@@ -40,7 +40,8 @@ import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
-import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+import { CreditBalance } from "../usage/UsageLimits";
+import { AccountChip, accountInitials, PoolCreditBalances } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -292,6 +293,11 @@ export function ThreadDetailsUsage({
             </Collapsible>
           );
         })}
+        {resolved?.kind === "pool" ? (
+          <PoolCreditBalances accounts={resolved.accounts} className="min-h-6 px-2.5" />
+        ) : !notice ? (
+          <CreditBalance credits={limits?.credits} className="min-h-6 px-2.5" />
+        ) : null}
       </div>
     </ThreadDetailsSection>
   );
@@ -516,6 +522,14 @@ function LimitRow({
         }
       : null;
   const timing = [
+    ...("members" in window
+      ? window.members.map(({ account, window: memberWindow }) => {
+          const spend = creditUsageText(memberWindow, m);
+          if (!spend || accounts === 1) return spend;
+          const name = account.displayName ?? account.email;
+          return name ? `${name.includes("@") ? accountInitials(name) : name} · ${spend}` : spend;
+        })
+      : [creditUsageText(window, m)]),
     pace && timeLeft !== null
       ? `${m(PACE_LABEL[pace])} · ${gt`${{ timeLeft }}% of the window left`}`
       : null,

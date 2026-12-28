@@ -37,7 +37,7 @@ const unsupported: ServerProviderUsageLimits = {
   unavailable: { reason: "unsupported" },
 };
 
-function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
+function claudeInstance(usageLimits: ServerProviderUsageLimits | undefined): ServerProvider {
   return {
     instanceId,
     driver: claude,
@@ -55,7 +55,7 @@ function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider 
     models: [],
     slashCommands: [],
     skills: [],
-    usageLimits,
+    ...(usageLimits ? { usageLimits } : {}),
   };
 }
 
@@ -111,6 +111,40 @@ function shown(
 }
 
 describe("resolveThreadDetailsLimits", () => {
+  it("keeps a credit-only native snapshot available to thread details", () => {
+    const creditOnly = {
+      checkedAt,
+      windows: [],
+      credits: { hasCredits: true, unlimited: false, balance: "123.45" },
+    };
+    const own = { ...claudeInstance(creditOnly), driver: codex };
+    expect(resolveThreadDetailsLimits(instanceId, null, [own], [], now)).toEqual({
+      kind: "instance",
+      limits: creditOnly,
+    });
+  });
+
+  it("keeps routed credit-only hub accounts in thread details without windows", () => {
+    const creditOnly = {
+      checkedAt,
+      windows: [],
+      credits: { hasCredits: true, unlimited: false, balance: "123.45" },
+    };
+    for (const own of [unsupported, undefined]) {
+      const resolved = resolveThreadDetailsLimits(
+        instanceId,
+        "gpt-test",
+        [claudeInstance(own)],
+        [hub("Hub", [{ id: "codex", driver: codex, models: ["gpt-test"], limits: creditOnly }])],
+        now,
+      );
+      expect(resolved?.kind).toBe("pool");
+      if (resolved?.kind !== "pool") continue;
+      expect(resolved.windows).toEqual([]);
+      expect(resolved.accounts[0]?.limits.credits).toEqual(creditOnly.credits);
+    }
+  });
+
   it("pools only the accounts the hub routes the model to, even of another driver", () => {
     const sources = [
       hub("Hub", [
