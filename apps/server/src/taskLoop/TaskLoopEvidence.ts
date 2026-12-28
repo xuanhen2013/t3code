@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import { TaskLoopError, type TaskLoopConfig } from "@t3tools/contracts/taskLoop";
+import { TaskLoopError, type TaskLoopDeliveryTarget } from "@t3tools/contracts/taskLoop";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as ProcessRunner from "../processRunner.ts";
@@ -138,26 +138,47 @@ export const makeEvidence = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
   });
+  const canUseWorktree = Effect.fn("TaskLoopEvidence.canUseWorktree")(function* (root: string) {
+    // HEAD:./ also excludes unborn repositories and untracked folders inside a parent repository.
+    const check = yield* git(root, [
+      "rev-parse",
+      "--is-inside-work-tree",
+      "--verify",
+      "--quiet",
+      "HEAD:./",
+    ]);
+    return check.code === 0 && check.stdout.startsWith("true\n");
+  });
   // Resolve from the registered project. Do not run Git or open files at a foreign thread path.
+  const worktrees = Effect.fn("TaskLoopEvidence.worktrees")(function* (root: string) {
+    const trees = yield* git(root, ["worktree", "list", "--porcelain", "-z"]);
+    if (trees.code !== 0 || trees.stdoutInvalidUtf8 || trees.stdoutTruncated)
+      return yield* new TaskLoopError({ code: "workspace_unavailable" });
+    const prefix = yield* git(root, ["rev-parse", "--show-prefix"]);
+    if (prefix.code !== 0 || prefix.stdoutInvalidUtf8 || prefix.stdoutTruncated)
+      return yield* new TaskLoopError({ code: "workspace_unavailable" });
+    const relative = prefix.stdout.replace(/\r?\n$/, "");
+    return trees.stdout.split("\0\0").flatMap((entry) => {
+      const [location, ...fields] = entry.split("\0");
+      if (!location?.startsWith("worktree ")) return [];
+      const branch = fields.find((line) => line.startsWith("branch refs/heads/"));
+      return [
+        {
+          cwd: NodePath.resolve(location.slice(9), relative),
+          branch: branch?.slice("branch refs/heads/".length),
+        },
+      ];
+    });
+  });
   const ownsWorktree = Effect.fn("TaskLoopEvidence.ownsWorktree")(function* (
     root: string,
     cwd: string,
   ) {
-    if (root === cwd) return true;
-    const trees = yield* git(root, ["worktree", "list", "--porcelain", "-z"]);
-    if (trees.code !== 0 || trees.stdoutInvalidUtf8 || trees.stdoutTruncated) return false;
-    const prefix = yield* git(root, ["rev-parse", "--show-prefix"]);
-    if (prefix.code !== 0 || prefix.stdoutInvalidUtf8 || prefix.stdoutTruncated) return false;
-    const relative = prefix.stdout.replace(/\r?\n$/, "");
-    return trees.stdout
-      .split("\0")
-      .some(
-        (line) => line.startsWith("worktree ") && NodePath.resolve(line.slice(9), relative) === cwd,
-      );
+    return root === cwd || (yield* worktrees(root)).some((tree) => tree.cwd === cwd);
   });
   const delivery = Effect.fn("TaskLoopEvidence.delivery")(function* (
     cwd: string,
-  ): Effect.fn.Return<TaskLoopConfig["deliveryTarget"]> {
+  ): Effect.fn.Return<TaskLoopDeliveryTarget> {
     const remotes = yield* git(cwd, [
       "config",
       "--local",
@@ -258,5 +279,5 @@ export const makeEvidence = Effect.gen(function* () {
       excerpts,
     };
   });
-  return { baseline, delivery, collect, ownsWorktree };
+  return { baseline, delivery, collect, ownsWorktree, worktrees, canUseWorktree };
 });

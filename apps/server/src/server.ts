@@ -742,7 +742,7 @@ const layerOrchestrationApplication = Layer.merge(
 const layerTaskLoop = TaskLoopService.layer.pipe(
   Layer.provideMerge(
     TaskLoopAgents.layer.pipe(
-      Layer.provide(Layer.merge(ProcessRunner.layer, TaskFolderStore.layer)),
+      Layer.provide(Layer.mergeAll(ProcessRunner.layer, TaskFolderStore.layer, layerGitWorkflow)),
     ),
   ),
   Layer.provideMerge(TaskLoopStore.layer),

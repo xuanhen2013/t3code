@@ -17,6 +17,7 @@ import type {
   TaskLoopEvent,
   TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
+import { TaskLoopError } from "@t3tools/contracts/taskLoop";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -103,6 +104,13 @@ interface FixtureOptions {
   readonly reviewerCannotIsolate?: boolean;
   readonly challengeGeneration?: NonNullable<ProviderTextGeneration["generateTaskLoopChallenge"]>;
   readonly maxRuntimeMode?: RuntimeMode;
+  readonly lockedTaskLoopDefaults?: boolean;
+  readonly failFirstExecutionDispatch?: boolean;
+  readonly taskLoopDefaults?: {
+    readonly developerPresetId: string | null;
+    readonly reviewerPresetId: string | null;
+    readonly reviewMode: "auto" | "manual";
+  };
   readonly scriptedTurns?: Array<McpToolkitSupport.ScriptedStartedTurn>;
   readonly interruptions?: Array<string>;
   readonly interruptBarrier?: Effect.Effect<void>;
@@ -185,6 +193,7 @@ const makeFixtureLayer = (
     readonly instanceId: string;
     readonly input: ChallengeInput;
   }>,
+  path: Path.Path,
 ) => {
   const developer = makeProvider(developerSelection, options, calls);
   const instances = [
@@ -208,6 +217,8 @@ const makeFixtureLayer = (
     makeProvider(reviewerSelection, options, calls),
   ];
   const settings = {
+    worktreesDirectory: path.join(path.dirname(workspace), "worktrees"),
+    ...(options.taskLoopDefaults ? { taskLoopDefaults: options.taskLoopDefaults } : {}),
     providerInstances: {
       [developerId]: { driver: "codex", enabled: true },
       [reviewerId]: { driver: "claude", enabled: options.disabledReviewer !== true },
@@ -256,7 +267,7 @@ const makeFixtureLayer = (
   const store = storeLayer.pipe(Layer.provideMerge(base));
   const agentLayer = TaskLoopAgents.layer.pipe(Layer.provide(registry));
   const managedSettings =
-    options.maxRuntimeMode === undefined
+    options.maxRuntimeMode === undefined && !options.lockedTaskLoopDefaults
       ? Layer.empty
       : Layer.effect(
           ServerSettings.ServerSettingsService,
@@ -265,26 +276,48 @@ const makeFixtureLayer = (
               ...service,
               managedPolicy: {
                 organization: "Task loop test",
-                lockedSettings: [],
-                limits: { maxRuntimeMode: options.maxRuntimeMode! },
+                lockedSettings: options.lockedTaskLoopDefaults ? ["taskLoopDefaults"] : [],
+                ...(options.maxRuntimeMode === undefined
+                  ? {}
+                  : { limits: { maxRuntimeMode: options.maxRuntimeMode } }),
               },
             }),
           ),
         ).pipe(Layer.provide(base));
-  const agents = agentLayer.pipe(Layer.provide(managedSettings), Layer.provideMerge(store));
-  return TaskLoopService.layer.pipe(Layer.provideMerge(agents));
+  const originalAgents = agentLayer.pipe(Layer.provide(managedSettings), Layer.provideMerge(store));
+  const agents = options.failFirstExecutionDispatch
+    ? Layer.effect(
+        TaskLoopAgents.TaskLoopAgents,
+        Effect.map(TaskLoopAgents.TaskLoopAgents, (service) => {
+          let failed = false;
+          return TaskLoopAgents.TaskLoopAgents.of({
+            ...service,
+            launchExecutionThread: (...args) => {
+              if (!failed) {
+                failed = true;
+                return Effect.fail(new TaskLoopError({ code: "dispatch_failed" }));
+              }
+              return service.launchExecutionThread(...args);
+            },
+          });
+        }),
+      ).pipe(Layer.provideMerge(originalAgents))
+    : originalAgents;
+  return TaskLoopService.layer.pipe(Layer.provide(managedSettings), Layer.provideMerge(agents));
 };
 
-const seed = (workspace: string, messageCount = 1) =>
+const seed = (workspace: string, messageCount = 1, gitRepository = true) =>
   Effect.gen(function* () {
-    const git = yield* GitVcsDriver.GitVcsDriver;
-    for (const args of [
-      ["init", "-b", "main"],
-      ["config", "user.email", "task-loop@example.test"],
-      ["config", "user.name", "Task Loop Test"],
-      ["commit", "--allow-empty", "-m", "initial"],
-    ]) {
-      yield* git.execute({ operation: "task-loop-test", cwd: workspace, args });
+    if (gitRepository) {
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      for (const args of [
+        ["init", "-b", "main"],
+        ["config", "user.email", "task-loop@example.test"],
+        ["config", "user.name", "Task Loop Test"],
+        ["commit", "--allow-empty", "-m", "initial"],
+      ]) {
+        yield* git.execute({ operation: "task-loop-test", cwd: workspace, args });
+      }
     }
     const projects = yield* ProjectStore.ProjectStoreV2;
     yield* projects.apply({
@@ -347,11 +380,14 @@ const withFixture = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const workspace = yield* fs.realPath(
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(
       yield* fs.makeTempDirectoryScoped({ prefix: "t3-task-loop-service-" }),
     );
+    const workspace = path.join(root, "project");
+    yield* fs.makeDirectory(workspace);
     const calls: Array<{ readonly instanceId: string; readonly input: ChallengeInput }> = [];
-    const layer = makeFixtureLayer(workspace, options, calls);
+    const layer = makeFixtureLayer(workspace, options, calls, path);
     return yield* test({ workspace, calls }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -370,7 +406,13 @@ const settled = (service: TaskLoopService.TaskLoopService["Service"], id: string
     Effect.map(Option.getOrThrow),
   );
 
-const addSource = (threadId: ThreadId) =>
+const addSource = (
+  threadId: ThreadId,
+  location: { readonly branch: string | null; readonly worktreePath: string | null } = {
+    branch: null,
+    worktreePath: null,
+  },
+) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* orchestrator.dispatch({
@@ -382,11 +424,19 @@ const addSource = (threadId: ThreadId) =>
       modelSelection: developerSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: null,
-      worktreePath: null,
+      branch: location.branch,
+      worktreePath: location.worktreePath,
       createdBy: "user",
       creationSource: "web",
     });
+    const sink = yield* EventSink.EventSinkV2;
+    const message = makeMessage(
+      threadId,
+      MessageId.make(`message:${threadId}:source`),
+      DateTime.makeUnsafe(at),
+      { role: "user", text: "Consider the workspace before starting this task." },
+    );
+    yield* sink.write({ events: [messageUpdatedEvent(`event:${threadId}:source`, message)] });
   });
 
 const directInput = (requestId: string, threadId = sourceId) =>
@@ -398,23 +448,27 @@ const directInput = (requestId: string, threadId = sourceId) =>
     config: { developerPresetId: "developer", useWorktree: false },
   }) as const;
 
+const confirmCard = (service: TaskLoopService.TaskLoopService["Service"], ready: TaskLoopRun) =>
+  service.updateCard({
+    runId: ready.id,
+    expectedRevision: ready.revision,
+    answers: [{ id: "lock-scope", selectedOptionId: "canonical", customNote: null }],
+  });
+
 const challengeAndConfirm = (
   service: TaskLoopService.TaskLoopService["Service"],
   requestId: string,
+  useWorktree = false,
 ) =>
   Effect.gen(function* () {
     const started = yield* service.challenge({
       requestId,
       sourceThreadId: sourceId,
-      config: { developerPresetId: "developer", useWorktree: false },
+      config: { developerPresetId: "developer", useWorktree },
     });
     const ready = yield* settled(service, started.id);
     expect(ready.phase).toBe("awaiting_card");
-    return yield* service.updateCard({
-      runId: ready.id,
-      expectedRevision: ready.revision,
-      answers: [{ id: "lock-scope", selectedOptionId: "canonical", customNote: null }],
-    });
+    return yield* confirmCard(service, ready);
   });
 
 const actualRun = (run: TaskLoopRun) =>
@@ -425,6 +479,32 @@ const actualRun = (run: TaskLoopRun) =>
     });
     expect(projection.runs).toHaveLength(1);
     return projection.runs[0]!;
+  });
+
+const workspaceRecord = (runId: string) =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    const record = yield* Effect.sync(() => {
+      using db = new NodeSqlite.DatabaseSync(path.join(config.stateDir, "task-loop.sqlite"), {
+        readOnly: true,
+      });
+      const run = db.prepare("SELECT workspace, lease FROM runs WHERE id=?").get(runId);
+      const snapshots = db
+        .prepare(
+          "SELECT payload FROM snapshots WHERE run_id=? AND kind='baseline' ORDER BY revision",
+        )
+        .all(runId);
+      expect(run).toBeDefined();
+      return { run: run!, snapshots };
+    });
+    return {
+      workspace: record.run.workspace,
+      lease: record.run.lease,
+      baselines: yield* Effect.forEach(record.snapshots, (snapshot) =>
+        decodeBaseline(snapshot.payload),
+      ),
+    };
   });
 
 // A new store layer opens a new SQLite connection and rebuilds protection from disk.
@@ -1122,7 +1202,7 @@ it.live(
       ).pipe(Layer.provide(NodeServices.layer));
       const options = { databaseLayer, storeStateDir: path.join(root, "task-loop-state") };
       const calls: Array<{ readonly instanceId: string; readonly input: ChallengeInput }> = [];
-      const firstLayer = makeFixtureLayer(workspace, options, calls);
+      const firstLayer = makeFixtureLayer(workspace, options, calls, path);
       const before = yield* Effect.gen(function* () {
         yield* seed(workspace);
         const service = yield* TaskLoopService.TaskLoopService;
@@ -1140,7 +1220,7 @@ it.live(
         return { pending, actualId: actual.id };
       }).pipe(Effect.provide(firstLayer));
 
-      const secondLayer = makeFixtureLayer(workspace, options, calls);
+      const secondLayer = makeFixtureLayer(workspace, options, calls, path);
       yield* Effect.gen(function* () {
         const store = yield* TaskLoopStore.TaskLoopStore;
         const threads = yield* ThreadManagement.ThreadManagementService;
@@ -1439,4 +1519,643 @@ it.live(
         });
       }),
     ),
+);
+
+it.live.each(["bound", "unbound"] as const)(
+  "reuses the worktree after restart when its workspace is %s",
+  (binding) =>
+    withFixture({ failFirstExecutionDispatch: binding === "bound" }, ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const store = yield* TaskLoopStore.TaskLoopStore;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const path = yield* Path.Path;
+        const git = (cwd: string, args: string[]) =>
+          driver.execute({ operation: "task-loop-test", cwd, args });
+        const listWorktrees = () => git(workspace, ["worktree", "list", "--porcelain"]);
+
+        const { pending, selected } = yield* binding === "bound"
+          ? Effect.gen(function* () {
+              const interrupted = yield* service.launch({
+                ...directInput("failed-dispatch"),
+                config: { developerPresetId: "developer", useWorktree: true },
+              });
+              expect(interrupted).toMatchObject({
+                phase: "paused",
+                statusReason: { code: "dispatch_failed" },
+              });
+              const selected = yield* store.workspace(interrupted.id);
+              expect(selected).toEqual(expect.any(String));
+              expect(selected).not.toBe(workspace);
+              const pending: TaskLoopRun = {
+                ...interrupted,
+                revision: interrupted.revision + 1,
+                phase: "developing",
+                statusReason: { code: "dispatch_pending" },
+              };
+              yield* store.save(pending, interrupted.revision, { workspace: selected! });
+              return { pending, selected: selected! };
+            })
+          : Effect.gen(function* () {
+              const confirmed = yield* challengeAndConfirm(service, "interrupted-preparing", true);
+              const pending: TaskLoopRun = {
+                ...confirmed,
+                revision: confirmed.revision + 1,
+                phase: "developing",
+                statusReason: { code: "preparing_workspace" },
+                branch: "task-loop-crash-recovery",
+                executionThreadId: ThreadId.make("thread:interrupted-worktree"),
+                commandId: CommandId.make("task-loop:dispatch:interrupted-worktree"),
+                messageId: MessageId.make("task-loop:message:interrupted-worktree"),
+              };
+              yield* store.save(pending, confirmed.revision);
+              const saved = yield* store.get(pending.id);
+              expect(saved).toMatchObject({
+                phase: "developing",
+                statusReason: { code: "preparing_workspace" },
+                branch: pending.branch,
+                config: { useWorktree: true },
+              });
+              expect(saved?.worktreePath).toBeUndefined();
+              expect(yield* store.workspace(pending.id)).toBeNull();
+              expect(yield* workspaceRecord(pending.id)).toMatchObject({
+                workspace: null,
+                lease: null,
+                baselines: [],
+              });
+
+              const selected = path.join(path.dirname(workspace), "crash-recovery-worktree");
+              yield* git(workspace, ["worktree", "add", "-b", pending.branch!, selected, "HEAD"]);
+              expect((yield* git(selected, ["branch", "--show-current"])).stdout.trim()).toBe(
+                pending.branch,
+              );
+              expect(yield* store.get(pending.id)).toEqual(saved);
+              expect(yield* store.workspace(pending.id)).toBeNull();
+              return { pending, selected };
+            });
+
+        expect(pending.executionThreadId).not.toBeNull();
+        expect(yield* threads.getThreadShell(pending.executionThreadId!)).toBeNull();
+        expect(yield* threads.hasAcceptedReceipt(pending.commandId!)).toBe(false);
+        const before = (yield* listWorktrees()).stdout;
+        expect(before).toContain("worktree " + selected + "\n");
+        const restarted = TaskLoopService.layer.pipe(
+          Layer.provideMerge(Layer.fresh(TaskLoopStore.layer)),
+        );
+        yield* Effect.gen(function* () {
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          const service = yield* TaskLoopService.TaskLoopService;
+          expect(yield* store.get(pending.id)).toEqual(pending);
+          expect(store.isProtected(pending.executionThreadId!)).toBe(true);
+          yield* TaskLoopReactor.recover;
+          const recovered = (yield* store.get(pending.id))!;
+          expect(recovered).toMatchObject({
+            phase: "paused",
+            statusReason: { code: "restart_interrupted" },
+            branch: pending.branch,
+            executionThreadId: pending.executionThreadId,
+            commandId: pending.commandId,
+            messageId: pending.messageId,
+          });
+          if (binding === "unbound") {
+            expect(recovered.worktreePath).toBeUndefined();
+            expect(yield* store.workspace(pending.id)).toBeNull();
+          }
+          const retried = yield* service.resume({
+            runId: recovered.id,
+            expectedRevision: recovered.revision,
+          });
+          expect(retried).toMatchObject({
+            phase: "developing",
+            executionThreadId: pending.executionThreadId,
+            branch: pending.branch,
+            worktreePath: selected,
+          });
+          expect(yield* threads.getThreadShell(retried.executionThreadId!)).toMatchObject({
+            branch: pending.branch,
+            worktreePath: selected,
+          });
+          expect(yield* workspaceRecord(retried.id)).toMatchObject({
+            workspace: selected,
+            lease: selected,
+          });
+          expect((yield* listWorktrees()).stdout).toBe(before);
+        }).pipe(Effect.provide(restarted));
+      }),
+    ),
+);
+
+it.live.each(["direct", "challenge"] as const)(
+  "uses the selected Git workspace for %s execution, leases and recovery",
+  (entry) =>
+    withFixture({}, ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const git = (cwd: string, args: string[]) =>
+          driver.execute({ operation: "task-loop-test", cwd, args });
+        const linked = path.join(path.dirname(workspace), "source-worktree");
+        yield* git(workspace, ["worktree", "add", "-b", "source-branch", linked]);
+        yield* fs.writeFileString(path.join(workspace, "main-only.txt"), "untracked on main\n");
+        const linkedSource = ThreadId.make("thread:linked-source");
+        const location = { branch: "source-branch", worktreePath: linked };
+        yield* addSource(linkedSource, location);
+
+        const service = yield* TaskLoopService.TaskLoopService;
+        const store = yield* TaskLoopStore.TaskLoopStore;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const reuse = yield* service.launch({
+          ...directInput("reuse-worktree", linkedSource),
+          config: { developerPresetId: "developer", useWorktree: true },
+        });
+        expect(reuse.phase).toBe("developing");
+        expect(yield* threads.getThreadShell(reuse.executionThreadId!)).toMatchObject(location);
+        expect(yield* workspaceRecord(reuse.id)).toMatchObject({
+          workspace: linked,
+          lease: linked,
+          baselines: [{ branch: "source-branch", untracked: [] }],
+        });
+
+        const inheritedInput = { ...directInput("inherit-worktree"), config: {} };
+        const challengeInput = { requestId: inheritedInput.requestId, sourceThreadId: sourceId };
+        const isolated = yield* entry === "direct"
+          ? service.launch(inheritedInput)
+          : Effect.gen(function* () {
+              const started = yield* service.challenge(challengeInput);
+              const ready = yield* settled(service, started.id);
+              expect(ready.config.useWorktree).toBe(true);
+              const confirmed = yield* confirmCard(service, ready);
+              return yield* service.launch({
+                runId: confirmed.id,
+                expectedRevision: confirmed.revision,
+              });
+            });
+        expect(isolated).toMatchObject({ phase: "developing", config: { useWorktree: true } });
+        const isolatedThread = yield* threads.getThreadShell(isolated.executionThreadId!);
+        expect(isolatedThread?.worktreePath).toEqual(expect.any(String));
+        expect(isolatedThread?.worktreePath).not.toBe(workspace);
+        expect(isolatedThread?.worktreePath).not.toBe(linked);
+        const isolatedPath = yield* fs.realPath(isolatedThread!.worktreePath!);
+        const isolatedBranch = (yield* git(isolatedPath, [
+          "branch",
+          "--show-current",
+        ])).stdout.trim();
+        expect(isolatedBranch).not.toBe("");
+        expect(isolatedThread?.branch).toBe(isolatedBranch);
+        const persisted = yield* store.get(isolated.id);
+        expect(persisted).toEqual(isolated);
+        expect(persisted).toMatchObject({ branch: isolatedBranch, worktreePath: isolatedPath });
+        expect(yield* workspaceRecord(isolated.id)).toMatchObject({
+          workspace: isolatedPath,
+          lease: isolatedPath,
+          baselines: [{ branch: isolatedBranch, untracked: [] }],
+        });
+        const before = (yield* git(workspace, ["worktree", "list", "--porcelain"])).stdout;
+        expect(before).toContain(`worktree ${isolatedPath}\n`);
+
+        const retryRequest =
+          entry === "direct" ? service.launch(inheritedInput) : service.challenge(challengeInput);
+        expect(yield* Effect.flip(retryRequest)).toMatchObject({ code: "revision_conflict" });
+        const pending = {
+          ...isolated,
+          revision: isolated.revision + 1,
+          statusReason: { code: "dispatch_pending" as const },
+        };
+        yield* store.save(pending, isolated.revision);
+        yield* TaskLoopReactor.recover;
+        const recovered = (yield* store.get(isolated.id))!;
+        expect(recovered).toMatchObject({
+          phase: "developing",
+          executionThreadId: isolated.executionThreadId,
+          statusReason: { code: "running" },
+        });
+        const stopping = yield* service.pause({
+          runId: recovered.id,
+          expectedRevision: recovered.revision,
+        });
+        yield* TaskLoopReactor.onRunUpdated(yield* actualRun(stopping));
+        const paused = (yield* store.get(isolated.id))!;
+        expect(paused.phase).toBe("paused");
+        const resumed = yield* service.resume({
+          runId: paused.id,
+          expectedRevision: paused.revision,
+        });
+        expect(resumed).toMatchObject({
+          phase: "developing",
+          executionThreadId: isolated.executionThreadId,
+        });
+        expect((yield* threads.getThreadShell(resumed.executionThreadId!))?.worktreePath).toBe(
+          isolatedPath,
+        );
+        expect(yield* workspaceRecord(resumed.id)).toMatchObject({
+          workspace: isolatedPath,
+          lease: isolatedPath,
+          baselines: [{ branch: isolatedBranch, untracked: [] }],
+        });
+        expect((yield* git(workspace, ["worktree", "list", "--porcelain"])).stdout).toBe(before);
+      }),
+    ),
+);
+
+it.live.each(["direct", "challenge"] as const)(
+  "uses the main checkout for %s when a worktree source opts out of worktrees",
+  (entry) =>
+    withFixture({}, ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const linked = path.join(path.dirname(workspace), "source-worktree");
+        yield* driver.execute({
+          operation: "task-loop-test",
+          cwd: workspace,
+          args: ["worktree", "add", "-b", "source-branch", linked],
+        });
+        yield* fs.writeFileString(path.join(workspace, "main-only.txt"), "untracked on main\n");
+        yield* fs.writeFileString(path.join(linked, "linked-only.txt"), "untracked on linked\n");
+        const linkedSource = ThreadId.make("thread:linked-source-main");
+        yield* addSource(linkedSource, { branch: "source-branch", worktreePath: linked });
+        const service = yield* TaskLoopService.TaskLoopService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const run = yield* entry === "direct"
+          ? service.launch(directInput("linked-to-main", linkedSource))
+          : Effect.gen(function* () {
+              const started = yield* service.challenge({
+                requestId: "linked-to-main",
+                sourceThreadId: linkedSource,
+                config: { developerPresetId: "developer", useWorktree: false },
+              });
+              const ready = yield* settled(service, started.id);
+              const confirmed = yield* confirmCard(service, ready);
+              return yield* service.launch({
+                runId: confirmed.id,
+                expectedRevision: confirmed.revision,
+              });
+            });
+        expect(run.phase).toBe("developing");
+        const execution = yield* threads.getThreadShell(run.executionThreadId!);
+        expect(execution?.worktreePath).toBeNull();
+        expect(["main", null]).toContain(execution?.branch);
+        expect(yield* workspaceRecord(run.id)).toMatchObject({
+          workspace,
+          lease: workspace,
+          baselines: [{ branch: "main", untracked: ["main-only.txt"] }],
+        });
+      }),
+    ),
+);
+
+it.live("drops a remembered worktree default for non-Git projects", () =>
+  withFixture({}, ({ workspace }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace, 1, false);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const started = yield* service.challenge({
+        requestId: "non-git-old-recipe",
+        sourceThreadId: sourceId,
+        config: { useWorktree: false },
+      });
+      const old = yield* settled(service, started.id);
+      const remembered = yield* store.save(
+        { ...old, revision: old.revision + 1, config: { ...old.config, useWorktree: true } },
+        old.revision,
+        { rememberRecipe: true },
+      );
+      yield* service.cancel({ runId: remembered.id, expectedRevision: remembered.revision });
+
+      const next = yield* service.challenge({
+        requestId: "non-git-default",
+        sourceThreadId: sourceId,
+      });
+      const ready = yield* settled(service, next.id);
+      expect(ready).toMatchObject({ phase: "awaiting_card", config: { useWorktree: false } });
+      const confirmed = yield* confirmCard(service, ready);
+      const launched = yield* service.launch({
+        runId: confirmed.id,
+        expectedRevision: confirmed.revision,
+      });
+      expect(launched.phase).toBe("developing");
+      expect(yield* workspaceRecord(launched.id)).toMatchObject({
+        workspace,
+        lease: workspace,
+        baselines: [{ head: null, branch: null }],
+      });
+    }),
+  ),
+);
+
+it.live.each(["challenge", "updateCard", "launch"] as const)(
+  "rejects an explicit non-Git worktree in %s",
+  (entry) =>
+    withFixture({}, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace, 1, false);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const store = yield* TaskLoopStore.TaskLoopStore;
+        if (entry !== "updateCard") {
+          const request =
+            entry === "launch"
+              ? service.launch({
+                  ...directInput("non-git-explicit"),
+                  config: { developerPresetId: "developer", useWorktree: true },
+                })
+              : service.challenge({
+                  requestId: "non-git-explicit",
+                  sourceThreadId: sourceId,
+                  config: { developerPresetId: "developer", useWorktree: true },
+                });
+          expect(yield* Effect.flip(request)).toMatchObject({ code: "workspace_unavailable" });
+          expect(calls).toEqual([]);
+          expect((yield* service.list({ projectId })).runs).toEqual([]);
+          return;
+        }
+        const started = yield* service.challenge({
+          requestId: "non-git-card",
+          sourceThreadId: sourceId,
+          config: { useWorktree: false },
+        });
+        const ready = yield* settled(service, started.id);
+        expect(calls).toHaveLength(1);
+        expect(
+          yield* Effect.flip(
+            service.updateCard({
+              runId: ready.id,
+              expectedRevision: ready.revision,
+              config: { useWorktree: true },
+            }),
+          ),
+        ).toMatchObject({ code: "workspace_unavailable" });
+        expect(calls).toHaveLength(1);
+        expect(yield* store.get(ready.id)).toEqual(ready);
+      }),
+    ),
+);
+
+it.live(
+  "falls back from deleted recipe presets but keeps explicit invalid selections as errors",
+  () =>
+    withFixture({}, ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const first = yield* service.launch({
+          ...directInput("old-presets"),
+          config: {
+            developerPresetId: "developer",
+            reviewerPresetId: "reviewer",
+            useWorktree: false,
+          },
+        });
+        expect(first.phase).toBe("developing");
+        const current = yield* settings.getSettings;
+        const developer = current.modelPresets.find((preset) => preset.id === "developer")!;
+        const reviewer = current.modelPresets.find((preset) => preset.id === "reviewer")!;
+        yield* settings.updateSettings({
+          modelPresets: [
+            { ...developer, id: "fallback-developer", alias: "fallback-developer" },
+            { ...reviewer, id: "fallback-reviewer", alias: "fallback-reviewer" },
+          ],
+          taskLoopDefaults: {
+            developerPresetId: "fallback-developer",
+            reviewerPresetId: "fallback-reviewer",
+            reviewMode: "manual",
+          },
+        });
+        const other = ThreadId.make("thread:preset-fallback");
+        yield* addSource(other);
+        const inherited = yield* service.challenge({
+          requestId: "fallback-default",
+          sourceThreadId: other,
+        });
+        const ready = yield* settled(service, inherited.id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          config: {
+            developerPresetId: "fallback-developer",
+            reviewerPresetId: "fallback-reviewer",
+          },
+          developerSelection,
+          reviewerSelection,
+        });
+        yield* service.cancel({ runId: ready.id, expectedRevision: ready.revision });
+
+        yield* settings.updateSettings({
+          taskLoopDefaults: { developerPresetId: null, reviewerPresetId: null },
+        });
+        const noDefaults = yield* service.challenge({
+          requestId: "fallback-null",
+          sourceThreadId: other,
+        });
+        const automatic = yield* settled(service, noDefaults.id);
+        expect(automatic).toMatchObject({
+          phase: "awaiting_card",
+          config: { developerPresetId: null, reviewerPresetId: null },
+          developerSelection,
+          reviewerSelection,
+        });
+        yield* service.cancel({ runId: automatic.id, expectedRevision: automatic.revision });
+
+        for (const [requestId, config] of [
+          ["explicit-developer-missing", { developerPresetId: "developer" }],
+          ["explicit-reviewer-missing", { reviewerPresetId: "reviewer" }],
+        ] as const) {
+          const invalid = yield* service.challenge({ requestId, sourceThreadId: other, config });
+          expect(invalid).toMatchObject({
+            phase: "paused",
+            statusReason: { code: "preset_missing" },
+          });
+          yield* service.cancel({ runId: invalid.id, expectedRevision: invalid.revision });
+        }
+      }),
+    ),
+);
+
+const managedTaskLoopOptions = {
+  lockedTaskLoopDefaults: true,
+  taskLoopDefaults: {
+    developerPresetId: "developer",
+    reviewerPresetId: "reviewer",
+    reviewMode: "manual",
+  },
+} as const;
+
+it.live("uses managed task-loop defaults over an older recipe and explicit challenge config", () =>
+  withFixture(managedTaskLoopOptions, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const seedRun = yield* service.challenge({
+        requestId: "old-policy-recipe",
+        sourceThreadId: sourceId,
+      });
+      const old = yield* settled(service, seedRun.id);
+      const override = {
+        developerPresetId: "reviewer",
+        reviewerPresetId: "developer",
+        reviewMode: "auto",
+      } as const;
+      const remembered = yield* store.save(
+        {
+          ...old,
+          revision: old.revision + 1,
+          config: {
+            ...old.config,
+            ...override,
+          },
+        },
+        old.revision,
+        { rememberRecipe: true },
+      );
+      yield* service.cancel({ runId: remembered.id, expectedRevision: remembered.revision });
+
+      for (const [requestId, config] of [
+        ["policy-defaults", undefined],
+        ["policy-override", override],
+      ] as const) {
+        const started = yield* service.challenge({
+          requestId,
+          sourceThreadId: sourceId,
+          ...(config ? { config } : {}),
+        });
+        const ready = yield* settled(service, started.id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          config: managedTaskLoopOptions.taskLoopDefaults,
+          developerSelection,
+          reviewerSelection,
+        });
+        expect(calls.at(-1)).toMatchObject({
+          instanceId: reviewerId,
+          input: { modelSelection: reviewerSelection },
+        });
+        yield* service.cancel({ runId: ready.id, expectedRevision: ready.revision });
+      }
+      expect(calls).toHaveLength(3);
+    }),
+  ),
+);
+
+it.live("enforces managed task-loop defaults while allowing unrelated card changes", () =>
+  withFixture(managedTaskLoopOptions, ({ workspace }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const started = yield* service.challenge({
+        requestId: "policy-defaults",
+        sourceThreadId: sourceId,
+      });
+      const ready = yield* settled(service, started.id);
+      expect(ready).toMatchObject({
+        phase: "awaiting_card",
+        config: managedTaskLoopOptions.taskLoopDefaults,
+      });
+      const forbidden = [
+        { developerPresetId: "reviewer" },
+        { reviewerPresetId: "developer" },
+        { reviewMode: "auto" },
+      ] as const;
+      for (const config of forbidden) {
+        expect(
+          yield* Effect.flip(
+            service.updateCard({ runId: ready.id, expectedRevision: ready.revision, config }),
+          ),
+        ).toMatchObject({ code: "permission_denied" });
+      }
+      expect(
+        yield* Effect.flip(
+          service.setReviewMode({
+            runId: ready.id,
+            expectedRevision: ready.revision,
+            reviewMode: "auto",
+          }),
+        ),
+      ).toMatchObject({ code: "permission_denied" });
+      for (const [index, config] of forbidden.entries()) {
+        expect(
+          yield* Effect.flip(service.launch({ ...directInput("policy-launch-" + index), config })),
+        ).toMatchObject({ code: "permission_denied" });
+      }
+      expect(yield* store.get(ready.id)).toEqual(ready);
+      const updated = yield* service.updateCard({
+        runId: ready.id,
+        expectedRevision: ready.revision,
+        card: { title: "Allowed task card edit" },
+        config: { deliveryTarget: "gitee_push" },
+        answers: [{ id: "lock-scope", selectedOptionId: "canonical", customNote: null }],
+      });
+      expect(updated).toMatchObject({
+        card: { title: "Allowed task card edit", deliveryTarget: "gitee_push" },
+        config: managedTaskLoopOptions.taskLoopDefaults,
+      });
+      let prior = updated;
+      for (const config of forbidden) {
+        const stale = yield* store.save(
+          { ...updated, revision: prior.revision + 1, config: { ...updated.config, ...config } },
+          prior.revision,
+        );
+        expect(
+          yield* Effect.flip(service.launch({ runId: stale.id, expectedRevision: stale.revision })),
+        ).toMatchObject({ code: "permission_denied" });
+        expect(stale.executionThreadId).toBeNull();
+        expect(yield* store.get(stale.id)).toEqual(stale);
+        prior = stale;
+      }
+      const repaired = yield* service.updateCard({
+        runId: prior.id,
+        expectedRevision: prior.revision,
+        config: managedTaskLoopOptions.taskLoopDefaults,
+      });
+      const launched = yield* service.launch({
+        runId: repaired.id,
+        expectedRevision: repaired.revision,
+      });
+      expect(launched.phase).toBe("developing");
+    }),
+  ),
+);
+
+it.live("dismisses a failed run without affecting a newer active run from the same source", () =>
+  withFixture({ response: "not valid JSON" }, ({ workspace }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const started = yield* service.challenge({
+        requestId: "failed-before-active",
+        sourceThreadId: sourceId,
+        config: { useWorktree: false },
+      });
+      const failed = yield* settled(service, started.id);
+      expect(failed).toMatchObject({
+        phase: "failed",
+        badge: { color: "amber", needsAttention: true },
+      });
+      const active = yield* service.launch(directInput("active-after-failure"));
+      expect(active.phase).toBe("developing");
+      const lease = yield* workspaceRecord(active.id);
+      const cancelled = yield* service.cancel({
+        runId: failed.id,
+        expectedRevision: failed.revision,
+      });
+      expect(cancelled).toMatchObject({
+        phase: "cancelled",
+        statusReason: { code: "user_cancelled" },
+        badge: { color: "none", needsAttention: false },
+      });
+      expect(yield* store.get(active.id)).toEqual(active);
+      expect(yield* store.getByThread({ threadId: sourceId })).toEqual(active);
+      expect(store.isProtected(sourceId)).toBe(true);
+      expect(store.isProtected(active.executionThreadId!)).toBe(true);
+      expect(yield* workspaceRecord(active.id)).toEqual(lease);
+    }),
+  ),
 );

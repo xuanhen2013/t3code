@@ -347,6 +347,9 @@ describe("task-loop environment atoms", () => {
       const updatesApplied = yield* Deferred.make<void>();
       const replacementApplied = yield* Deferred.make<void>();
       const legacyApplied = yield* Deferred.make<void>();
+      const failedHistoryApplied = yield* Deferred.make<void>();
+      const successfulRetryApplied = yield* Deferred.make<void>();
+      const reusedExecutionApplied = yield* Deferred.make<void>();
       const unsubActive = registry.subscribe(
         activeRuns,
         (runs) => {
@@ -358,6 +361,15 @@ describe("task-loop environment atoms", () => {
           }
           if (runs.length === 1 && runs[0]?.id === "c") {
             Deferred.doneUnsafe(replacementApplied, Exit.void);
+          }
+          if (runs.some((entry) => entry.id === "historical-failure")) {
+            Deferred.doneUnsafe(failedHistoryApplied, Exit.void);
+          }
+          if (runs.some((entry) => entry.id === "successful-retry")) {
+            Deferred.doneUnsafe(successfulRetryApplied, Exit.void);
+          }
+          if (runs.some((entry) => entry.id === "reused-execution-source")) {
+            Deferred.doneUnsafe(reusedExecutionApplied, Exit.void);
           }
         },
         { immediate: true },
@@ -482,6 +494,53 @@ describe("task-loop environment atoms", () => {
       expect(registry.get(atoms.taskLoopAvailableAtom(legacyEnvironment))).toBe(true);
       expect(registry.get(legacyRuns)).toEqual([legacy]);
       expect(registry.get(activeRuns)).toEqual([c]);
+
+      const historicalFailure = run({
+        id: "historical-failure",
+        executionThreadId: executionThread,
+        phase: "failed",
+        statusReason: { code: "dispatch_failed" },
+      });
+      yield* Queue.offer(activeEvents, {
+        type: "snapshot",
+        runs: [historicalFailure],
+        projectRecipes: [],
+      });
+      yield* Deferred.await(failedHistoryApplied);
+      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(1);
+
+      const otherExecutionThread = ThreadId.make("execution-2");
+      const successfulRetry = run({
+        id: "successful-retry",
+        executionThreadId: otherExecutionThread,
+        phase: "completed",
+        statusReason: { code: "development_completed" },
+        badge: { color: "green", needsAttention: false, round: 1, maxRounds: 3 },
+        createdAt: "2026-11-02T00:00:00.000Z",
+        updatedAt: "2026-11-02T00:00:00.000Z",
+      });
+      yield* Queue.offer(activeEvents, { type: "upsert", run: successfulRetry });
+      yield* Deferred.await(successfulRetryApplied);
+      expect(registry.get(activeRuns)).toEqual([successfulRetry, historicalFailure]);
+      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(0);
+
+      const reusedExecutionSource = run({
+        id: "reused-execution-source",
+        sourceThreadId: executionThread,
+      });
+      yield* Queue.offer(activeEvents, { type: "upsert", run: reusedExecutionSource });
+      yield* Deferred.await(reusedExecutionApplied);
+      expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
+        new Set([otherExecutionThread]),
+      );
+      expect(
+        registry.get(
+          atoms.taskLoopByThreadAtom({
+            environmentId: activeEnvironment,
+            threadId: executionThread,
+          }),
+        ),
+      ).toEqual(reusedExecutionSource);
     }),
   );
 });

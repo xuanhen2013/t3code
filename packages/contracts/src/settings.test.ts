@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, expectTypeOf, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
@@ -21,6 +21,13 @@ import {
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
+import type {
+  TaskCardPatch,
+  TaskLoopConfigPatch,
+  TaskLoopDeliveryTarget,
+  TaskLoopReviewMode,
+  TaskLoopRun,
+} from "@t3tools/contracts/taskLoop";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
@@ -85,6 +92,11 @@ describe("model preset settings", () => {
     expect(() =>
       decodeServerSettingsPatch({ taskLoopDefaults: { reviewMode: "unlimited" } }),
     ).toThrow();
+
+    expectTypeOf<TaskLoopReviewMode>().toEqualTypeOf<TaskLoopRun["config"]["reviewMode"]>();
+    expectTypeOf<TaskLoopDeliveryTarget>().toEqualTypeOf<TaskLoopRun["config"]["deliveryTarget"]>();
+    expectTypeOf<TaskLoopConfigPatch>().toMatchTypeOf<Partial<TaskLoopRun["config"]>>();
+    expectTypeOf<TaskCardPatch>().toMatchTypeOf<Partial<NonNullable<TaskLoopRun["card"]>>>();
   });
 
   it("rejects duplicate identities or Unicode-normalized aliases and invalid preset fields", () => {

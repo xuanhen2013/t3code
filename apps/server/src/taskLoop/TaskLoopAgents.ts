@@ -32,6 +32,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -76,11 +77,30 @@ const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const git = yield* GitWorkflow.GitWorkflowService;
   const fs = yield* FileSystem.FileSystem;
   const evidence = yield* makeEvidence;
   const folders = Option.getOrUndefined(
     yield* Effect.serviceOption(TaskFolderStore.TaskFolderStore),
   );
+
+  const realPath = (path: string) =>
+    fs.realPath(path).pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
+  const checkedWorktree = Effect.fn("TaskLoopAgents.checkedWorktree")(function* (
+    projectId: ProjectId,
+    root: string,
+    path: string,
+  ) {
+    const cwd = yield* realPath(path);
+    const folder = folders
+      ? yield* folders
+          .findContaining(cwd)
+          .pipe(Effect.mapError(TaskLoopError.redact("permission_denied")))
+      : null;
+    const owned = folder ? folder.projectId === projectId : yield* evidence.ownsWorktree(root, cwd);
+    if (!owned) return yield* new TaskLoopError({ code: "permission_denied" });
+    return cwd;
+  });
 
   const source = Effect.fn("TaskLoopAgents.source")(function* (
     threadId: ThreadId,
@@ -100,23 +120,10 @@ const make = Effect.gen(function* () {
     );
     if (!project || project.archivedAt !== null)
       return yield* new TaskLoopError({ code: "project_unavailable" });
-    const cwd = yield* fs
-      .realPath(thread.worktreePath ?? project.workspaceRoot)
-      .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
-    if (thread.worktreePath) {
-      const root = yield* fs
-        .realPath(project.workspaceRoot)
-        .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
-      const folder = folders
-        ? yield* folders
-            .findContaining(cwd)
-            .pipe(Effect.mapError(TaskLoopError.redact("permission_denied")))
-        : null;
-      const owned = folder
-        ? folder.projectId === thread.projectId
-        : yield* evidence.ownsWorktree(root, cwd);
-      if (!owned) return yield* new TaskLoopError({ code: "permission_denied" });
-    }
+    const root = yield* realPath(project.workspaceRoot);
+    const cwd = thread.worktreePath
+      ? yield* checkedWorktree(thread.projectId, root, thread.worktreePath)
+      : root;
     const settings = yield* settingsService.getSettings.pipe(
       Effect.mapError(TaskLoopError.redact("provider_unavailable")),
     );
@@ -127,9 +134,46 @@ const make = Effect.gen(function* () {
     let runtimeMode = thread.runtimeMode;
     for (const limit of [ceiling, caller?.runtimeMode])
       if (limit && isRuntimeModeAbove(runtimeMode, limit)) runtimeMode = limit;
-    return { thread, project, cwd, settings, runtimeMode };
+    return { thread, project, root, cwd, settings, runtimeMode };
   });
   type Source = Effect.Success<ReturnType<typeof source>>;
+
+  const prepareWorktree = Effect.fn("TaskLoopAgents.prepareWorktree")(function* (
+    context: Source,
+    run: TaskLoopRun,
+    retry: boolean,
+  ) {
+    const { root, settings } = context;
+    const { branch, commandId } = run;
+    if (!branch || !commandId || (yield* threads.hasAcceptedReceipt(commandId)))
+      return yield* new TaskLoopError({ code: "dispatch_failed" });
+    // A process can stop between creating the branch, adding its checkout and binding the lease.
+    const findCheckout = evidence
+      .worktrees(root)
+      .pipe(Effect.map((trees) => trees.find((tree) => tree.branch === branch)?.cwd));
+    let path = retry ? yield* findCheckout : undefined;
+    if (!path) {
+      const existingBranch =
+        retry &&
+        (yield* git
+          .hasCommit({ cwd: root, refName: "refs/heads/" + branch })
+          .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable"))));
+      yield* git
+        .createWorktree(
+          {
+            cwd: root,
+            path: null,
+            ...(existingBranch ? { refName: branch } : { refName: "HEAD", newRefName: branch }),
+          },
+          { worktreesDirectory: settings.worktreesDirectory, refreshIndexBeforeReturning: true },
+        )
+        .pipe(Effect.mapError(TaskLoopError.redact("workspace_unavailable")));
+      path = yield* findCheckout;
+    }
+    if (!path || path === root || (yield* realPath(path)) !== path)
+      return yield* new TaskLoopError({ code: "workspace_unavailable" });
+    return path;
+  });
 
   const resolve = Effect.fn("TaskLoopAgents.resolve")(function* (
     context: Source,
@@ -405,8 +449,8 @@ const make = Effect.gen(function* () {
               modelSelection,
               runtimeMode,
               interactionMode: "default",
-              branch: context.thread.branch,
-              worktreePath: context.thread.worktreePath,
+              branch: run.branch ?? null,
+              worktreePath: run.worktreePath ?? null,
               launchedFrom: { threadId: context.thread.id },
               initialMessage,
             },
@@ -431,6 +475,11 @@ const make = Effect.gen(function* () {
   });
   return {
     source,
+    defaultsLocked:
+      settingsService.managedPolicy?.lockedSettings.includes("taskLoopDefaults") === true,
+    canUseWorktree: evidence.canUseWorktree,
+    checkedWorktree,
+    prepareWorktree,
     resolve,
     conversation,
     runChallenge,

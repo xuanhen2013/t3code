@@ -348,6 +348,7 @@ export const runPiVersionCommand = Effect.fn("PiProviderStatus.runPiVersionComma
     command,
     ChildProcess.make(spawnCommand.command, spawnCommand.args, {
       env: environment,
+      extendEnv: false,
       shell: spawnCommand.shell,
       ...(cwd === undefined ? {} : { cwd }),
     }),

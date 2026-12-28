@@ -198,12 +198,28 @@ const make = Effect.gen(function* () {
           ) {
             throw new TaskLoopError({ code: "revision_conflict" });
           }
-          if (old?.workspace && workspace && old.workspace !== workspace)
+          // A challenge pins the source. Only the first dispatch may bind a different checkout.
+          if (
+            old?.workspace &&
+            workspace &&
+            old.workspace !== workspace &&
+            (old.execution || !execution)
+          )
             throw new TaskLoopError({ code: "workspace_changed" });
-          const root = workspace ?? old?.workspace ?? null;
+          const preparing =
+            phase === "developing" && run.statusReason.code === "preparing_workspace";
+          if (
+            preparing &&
+            (!execution ||
+              !run.branch ||
+              !run.config.useWorktree ||
+              (old?.execution && old.workspace))
+          )
+            throw new TaskLoopError({ code: "invalid_phase" });
+          const root = preparing ? null : (workspace ?? old?.workspace ?? null);
           const lease =
             phase === "developing" || phase === "checking" || phase === "delivering" ? root : null;
-          if (phase === "developing" && !lease)
+          if (phase === "developing" && !lease && !preparing)
             throw new TaskLoopError({ code: "workspace_unavailable" });
           if (
             lease &&

@@ -1,8 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -11,7 +15,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { checkPiProviderStatus } from "./status.ts";
+import { checkPiProviderStatus, runPiVersionCommand } from "./status.ts";
 
 const encoder = new TextEncoder();
 const decodeRpcRequest = Schema.decodeSync(
@@ -186,6 +190,56 @@ const BROKEN_ADVISORY = {
 } as const;
 
 describe("PiProvider", () => {
+  it.live("runs the version probe with only its configured environment", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pi-version-" });
+      const binaryPath = writeFakeCli({
+        directory,
+        name: "pi",
+        source: `process.stdout.write(JSON.stringify({
+          args: process.argv.slice(2),
+          hostOnly: process.env.T3_PI_VERSION_HOST_ONLY ?? null,
+          included: process.env.T3_PI_VERSION_INCLUDED,
+          override: process.env.T3_PI_VERSION_OVERRIDE,
+        }));`,
+      });
+      const hostEnvironment = yield* HostProcess.Environment;
+      const hostPath =
+        Object.entries(hostEnvironment).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+      const separator = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
+      const executablePath = yield* HostProcess.ExecutablePath;
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          vi.stubEnv("T3_PI_VERSION_HOST_ONLY", "host-secret");
+          vi.stubEnv("T3_PI_VERSION_OVERRIDE", "host-value");
+        }),
+        () => Effect.sync(() => vi.unstubAllEnvs()),
+      );
+
+      const output = yield* runPiVersionCommand(
+        { ...settings, binaryPath },
+        {
+          PATH: [path.dirname(executablePath), hostPath].join(separator),
+          T3_PI_VERSION_INCLUDED: "configured",
+          T3_PI_VERSION_OVERRIDE: "configured",
+        },
+      );
+      assert.equal(output.code, 0);
+      assert.equal(
+        output.stdout,
+        JSON.stringify({
+          args: ["--version"],
+          hostOnly: null,
+          included: "configured",
+          override: "configured",
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("reports a version the policy rates broken as an error", () =>
     Effect.gen(function* () {
       const snapshot = yield* checkPiProviderStatus(settings, undefined, undefined, () =>

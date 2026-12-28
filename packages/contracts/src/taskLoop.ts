@@ -1,8 +1,10 @@
 import * as Schema from "effect/Schema";
 import {
   CommandId,
+  GitRefName,
   IsoDateTime,
   MessageId,
+  NonBlankString,
   PositiveInt,
   ProjectId,
   ThreadId,
@@ -15,7 +17,9 @@ const Id = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 const Line = TrimmedNonEmptyString.check(Schema.isMaxLength(640));
 const Lines = Schema.Array(Line).check(Schema.isMaxLength(12));
 const DeliveryTarget = Schema.Literals(["local_commit", "gitee_push", "pull_request"]);
+export type TaskLoopDeliveryTarget = typeof DeliveryTarget.Type;
 const ReviewMode = Schema.Literals(["auto", "manual"]);
+export type TaskLoopReviewMode = typeof ReviewMode.Type;
 const cardFields = {
   title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   goal: TrimmedNonEmptyString.check(Schema.isMaxLength(8192)),
@@ -50,6 +54,7 @@ const CardPatch = Schema.Struct({
   acceptance: Schema.optionalKey(cardFields.acceptance),
   deliveryTarget: Schema.optionalKey(DeliveryTarget),
 });
+export type TaskCardPatch = typeof CardPatch.Type;
 const uniqueIds = Schema.makeFilter(
   (items: ReadonlyArray<{ readonly id: string }>) =>
     new Set(items.map((item) => item.id)).size === items.length,
@@ -97,6 +102,7 @@ const ConfigPatch = Schema.Struct({
   deliveryTarget: Schema.optionalKey(DeliveryTarget),
   useWorktree: Schema.optionalKey(Schema.Boolean),
 });
+export type TaskLoopConfigPatch = typeof ConfigPatch.Type;
 
 export const TaskLoopPhase = Schema.Literals([
   "challenging",
@@ -152,6 +158,7 @@ const StatusReason = Schema.Struct({
     Schema.Literals([
       "challenge_started",
       "card_ready",
+      "preparing_workspace",
       "dispatch_pending",
       "running",
       "pause_requested",
@@ -178,6 +185,8 @@ export const TaskLoopRun = Schema.Struct({
   sourceThreadId: ThreadId,
   throughMessageId: Schema.NullOr(MessageId),
   executionThreadId: Schema.NullOr(ThreadId),
+  branch: Schema.optionalKey(Schema.NullOr(GitRefName)),
+  worktreePath: Schema.optionalKey(Schema.NullOr(NonBlankString)),
   commandId: Schema.NullOr(CommandId),
   messageId: Schema.NullOr(MessageId),
   phase: TaskLoopPhase,

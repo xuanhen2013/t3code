@@ -73,13 +73,17 @@ export function createTaskLoopAtoms<R, E>(
       const byThread = new Map<ThreadId, TaskLoopRun>();
       const executionIds = new Set<ThreadId>();
       let attention = 0;
-      for (const run of get(taskLoopRunsAtom(environmentId))) {
-        if (!byThread.has(run.sourceThreadId)) byThread.set(run.sourceThreadId, run);
-        if (run.executionThreadId && run.executionThreadId !== run.sourceThreadId) {
-          executionIds.add(run.executionThreadId);
-          if (!byThread.has(run.executionThreadId)) byThread.set(run.executionThreadId, run);
-        }
+      const runs = get(taskLoopRunsAtom(environmentId));
+      // Snapshots are newest first. A former execution thread can now own its own runs.
+      for (const run of runs) {
+        if (byThread.has(run.sourceThreadId)) continue;
+        byThread.set(run.sourceThreadId, run);
         if (run.badge.needsAttention) attention++;
+      }
+      for (const run of runs) {
+        if (!run.executionThreadId || byThread.has(run.executionThreadId)) continue;
+        executionIds.add(run.executionThreadId);
+        byThread.set(run.executionThreadId, run);
       }
       return { byThread, executionIds, attention };
     }),
