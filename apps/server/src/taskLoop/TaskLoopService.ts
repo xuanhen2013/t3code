@@ -57,8 +57,7 @@ const make = Effect.gen(function* () {
     { settings }: Source,
     config: TaskLoopConfigPatch,
   ) {
-    if (!agents.defaultsLocked) return;
-    for (const key of ["developerPresetId", "reviewerPresetId", "reviewMode"] as const) {
+    for (const key of agents.lockedDefaults) {
       if (config[key] !== undefined && config[key] !== settings.taskLoopDefaults[key])
         return yield* new TaskLoopError({ code: "permission_denied" });
     }
@@ -103,9 +102,9 @@ const make = Effect.gen(function* () {
       deliveryTarget:
         input.config?.deliveryTarget ?? recipe?.deliveryTarget ?? (yield* agents.delivery(cwd)),
       ...input.config,
-      ...(agents.defaultsLocked ? defaults : {}),
       useWorktree,
     };
+    for (const key of agents.lockedDefaults) Object.assign(config, { [key]: defaults[key] });
     const now = DateTime.formatIso(yield* DateTime.now);
     const card =
       "requirement" in input
@@ -243,7 +242,7 @@ const make = Effect.gen(function* () {
     const run = yield* current(input);
     if ((run.phase !== "awaiting_card" && run.phase !== "paused") || run.executionThreadId)
       return yield* new TaskLoopError({ code: "invalid_phase" });
-    if (input.config && (agents.defaultsLocked || input.config.useWorktree)) {
+    if (input.config && (agents.lockedDefaults.size > 0 || input.config.useWorktree)) {
       const context = yield* agents.source(run.sourceThreadId, run.projectId);
       yield* checkDefaults(context, input.config);
       if (input.config.useWorktree && !(yield* agents.canUseWorktree(context.root)))
@@ -437,7 +436,7 @@ const make = Effect.gen(function* () {
     const run = yield* current(input);
     if (["completed", "failed", "cancelled"].includes(run.phase))
       return yield* new TaskLoopError({ code: "invalid_phase" });
-    if (agents.defaultsLocked)
+    if (agents.lockedDefaults.has("reviewMode"))
       yield* checkDefaults(yield* agents.source(run.sourceThreadId, run.projectId), input);
     const next = yield* transition(
       { ...run, config: { ...run.config, reviewMode: input.reviewMode } },

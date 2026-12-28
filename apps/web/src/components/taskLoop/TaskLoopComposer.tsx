@@ -13,7 +13,7 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { draftSendGroup } from "~/lib/draftThreadGroup";
-import { randomUUID } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
@@ -33,6 +33,7 @@ export interface TaskLoopEntry {
 }
 
 export function useTaskLoopComposer(input: {
+  collapsed: boolean;
   entry: TaskLoopEntry | null;
   thread: Thread | undefined;
   threadRef: ScopedThreadRef;
@@ -118,7 +119,7 @@ export function useTaskLoopComposer(input: {
     const live = useComposerDraftStore.getState();
     if (text && live.getComposerDraft(threadRef)?.prompt === prompt) live.setPrompt(threadRef, "");
   };
-  const label = hasHistory ? gt`Challenge & draft card` : gt`Challenge first`;
+  const label = hasHistory && !input.collapsed ? gt`Challenge & draft card` : gt`Challenge first`;
   const launchLabel = gt`Launch loop`;
   const developer = presetName(recipe, "developerPresetId", modelSelection.model);
   const reviewer = presetName(recipe, "reviewerPresetId", gt`Reviewer`);
@@ -150,7 +151,14 @@ export function useTaskLoopComposer(input: {
         }
       >
         <ScanSearchIcon className="size-3.5" />
-        <span className="hidden max-w-36 truncate @[510px]/actions:inline">{label}</span>
+        <span
+          className={cn(
+            "hidden max-w-12 truncate text-xs @[420px]/actions:inline @[420px]/actions:max-w-24 @[510px]/actions:max-w-36",
+            input.collapsed && "@[340px]/actions:inline",
+          )}
+        >
+          {label}
+        </span>
         {turns >= 8 && (
           <span className="hidden font-normal opacity-80 @[650px]/actions:inline">
             · {gt`${{ turns }} turns`}
@@ -177,7 +185,9 @@ export function useTaskLoopComposer(input: {
           }
         >
           <RocketIcon className="size-3.5" />
-          <span className="hidden max-w-28 truncate @[570px]/actions:inline">{launchLabel}</span>
+          <span className="hidden max-w-14 truncate @[340px]/actions:inline @[420px]/actions:max-w-16 @[510px]/actions:max-w-28">
+            {launchLabel}
+          </span>
         </SharedTooltipTrigger>
         <RecipePopover recipe={recipe} disabled={blocked} />
       </div>

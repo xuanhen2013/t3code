@@ -79,9 +79,9 @@ export function TaskLoopRunwayBar({
   return (
     <section
       data-testid="task-loop-runway"
-      className="@container/runway pointer-events-auto mx-auto w-full min-w-0 max-w-(--chat-content-max-width) overflow-hidden rounded-xl border border-border bg-background text-xs shadow-xs"
+      className="@container/runway pointer-events-auto min-w-0 overflow-hidden rounded-xl border border-border bg-background text-xs shadow-xs"
     >
-      <ol className="flex items-center justify-between gap-1 px-2 py-2 @[580px]/runway:px-3">
+      <ol className="flex items-center justify-between gap-1 px-2 py-2 sm:py-3 @[580px]/runway:px-3">
         {labels.map((label, index) => {
           const done =
             (index === 0 && !!run.card && stage > 0) || (phase === "completed" && index === 1);
@@ -130,7 +130,7 @@ export function TaskLoopRunwayBar({
               <ChevronDownIcon className={cn("size-3", expanded && "rotate-180")} />
             </Button>
           )}
-          <span className="px-1 text-2xs tabular-nums text-muted-foreground">{gt`Round ${{ round: badge.round }}/${{ limit: badge.maxRounds }}`}</span>
+          <span className="me-1 border-e border-input ps-1 pe-2 text-2xs tabular-nums text-muted-foreground">{gt`Round ${{ round: badge.round }}/${{ limit: badge.maxRounds }}`}</span>
           <Button
             size="compact"
             data-testid="task-loop-mode"
@@ -148,7 +148,7 @@ export function TaskLoopRunwayBar({
           </Button>
           <span
             className={cn(
-              "min-w-0 flex-1 basis-12 px-1 wrap-anywhere text-muted-foreground",
+              "min-w-0 flex-1 basis-12 px-1 font-semibold wrap-anywhere text-info-foreground",
               badge.needsAttention && "text-warning-foreground",
               phase === "completed" && "text-success-foreground",
             )}

@@ -19,6 +19,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
+import { ScrollArea } from "../ui/scroll-area";
 import { Textarea } from "../ui/textarea";
 import { RecipeStrip, presetName, type Recipe } from "./TaskLoopRecipe";
 import { cardLabel, taskLoopFailure, taskLoopReason } from "./taskLoopCopy";
@@ -207,9 +208,9 @@ function ReviewDesk({
     <section
       aria-label={gt`Review task card`}
       data-testid="task-loop-desk"
-      className="@container/desk mb-2 flex max-h-[min(360px,52dvh)] min-w-0 flex-col overflow-hidden rounded-2xl border border-task-loop/30 bg-background text-xs shadow-md shadow-task-loop/5"
+      className="@container/desk mb-2 grid max-h-[min(32rem,58dvh)] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] overflow-hidden rounded-2xl border border-task-loop/30 bg-background text-xs shadow-md shadow-task-loop/5 min-[840px]:max-h-[min(360px,52dvh)]"
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
+      <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         {questions.length ? (
           <span className="flex min-w-0 items-center gap-1.5 font-medium text-task-loop-foreground">
             <ScanSearchIcon className="size-4 shrink-0" />
@@ -229,108 +230,111 @@ function ReviewDesk({
           onClick={onBack}
         >{gt`Back to chat`}</Button>
       </header>
-      <div
-        className={cn(
-          "grid min-h-0 min-w-0 grid-cols-1 overflow-y-auto overscroll-contain",
-          questions.length > 0 && "min-[840px]:@[560px]/desk:grid-cols-[2fr_3fr]",
-        )}
-      >
-        {questions.length > 0 && (
-          <div className="min-w-0 space-y-3 bg-muted/30 p-3 min-[840px]:@[560px]/desk:overflow-y-auto">
-            <h3 className="font-semibold">{gt`Quick questions`}</h3>
-            {questions.map((q) => (
-              <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-1.5 wrap-anywhere">
-                <legend className="font-medium">{q.question}</legend>
-                <p className="text-2xs leading-relaxed text-muted-foreground">
-                  {q.evidence} · {q.impact}
-                </p>
-                <RadioGroup
-                  aria-label={q.question}
-                  value={q.selectedOptionId ?? ""}
-                  disabled={busy}
-                  onValueChange={(selectedOptionId) =>
-                    setDraft(answerTaskQuestion(draft, q.id, { selectedOptionId }))
-                  }
-                >
-                  {q.options.map((option) => (
-                    <label
-                      key={option.id}
-                      className={cn(
-                        "flex cursor-pointer items-center gap-2 rounded-lg border p-2",
-                        q.selectedOptionId === option.id
-                          ? "border-task-loop/50 bg-task-loop/5"
-                          : "border-border bg-background hover:border-task-loop",
-                      )}
-                    >
-                      <Radio value={option.id} />
-                      <span className="min-w-0 flex-1">{option.label}</span>
-                      {option.recommended && (
-                        <span className="text-3xs font-medium text-task-loop-foreground">{gt`Recommended`}</span>
-                      )}
-                    </label>
-                  ))}
-                </RadioGroup>
-                <Input
-                  size="compact"
-                  aria-label={gt`Add a note`}
-                  placeholder={gt`Add a note`}
-                  maxLength={2048}
-                  value={q.customNote ?? ""}
-                  onChange={(event) =>
-                    setDraft(
-                      answerTaskQuestion(draft, q.id, { customNote: event.currentTarget.value }),
-                    )
-                  }
-                />
-              </fieldset>
-            ))}
-          </div>
-        )}
+      <ScrollArea scrollFade radius="none" className="min-w-0">
         <div
-          data-testid="task-loop-card"
-          className="min-w-0 space-y-1.5 p-3 min-[840px]:@[560px]/desk:overflow-y-auto"
-        >
-          <div className="mb-2 flex items-center gap-1.5">
-            <ClipboardListIcon className="size-3.5" />
-            <h3 className="flex-1 font-semibold">{gt`Clean task card`}</h3>
-            <span className="tabular-nums text-muted-foreground">{gt`${{ count }}/8 lines`}</span>
-          </div>
-          {count > 10 && (
-            <p className="text-warning-foreground">{gt`Long instructions can drift off course. Aim for 5–8 lines.`}</p>
+          className={cn(
+            "grid min-w-0 grid-cols-1",
+            questions.length > 0 &&
+              "min-[840px]:@[560px]/desk:h-full min-[840px]:@[560px]/desk:grid-cols-[2fr_3fr]",
           )}
-          {fieldKeys.map((key) => (
-            <label
-              key={key}
-              className="grid min-w-0 grid-cols-[minmax(4rem,23%)_minmax(0,1fr)] items-start gap-1.5"
-            >
-              <span className="pt-1.5 text-muted-foreground">{m(cardLabel[key])}</span>
-              <Textarea
-                size="sm"
-                rows={1}
-                disabled={busy}
-                aria-label={m(cardLabel[key])}
-                value={fields[key]}
-                maxLength={key === "title" ? 160 : key === "goal" ? 8192 : undefined}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDraft({
-                    ...draft,
-                    fields: { ...fields, [key]: value },
-                    base: { ...draft.base, [key]: value },
-                  });
-                }}
-              />
-            </label>
-          ))}
-          <Anchors anchors={fields.codeAnchors} />
+        >
+          {questions.length > 0 && (
+            <div className="min-w-0 space-y-3 bg-muted/30 p-3 min-[840px]:@[560px]/desk:overflow-y-auto">
+              <h3 className="font-semibold">{gt`Quick questions`}</h3>
+              {questions.map((q) => (
+                <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-1.5 wrap-anywhere">
+                  <legend className="font-medium">{q.question}</legend>
+                  <p className="text-2xs leading-relaxed text-muted-foreground">
+                    {q.evidence} · {q.impact}
+                  </p>
+                  <RadioGroup
+                    aria-label={q.question}
+                    value={q.selectedOptionId ?? ""}
+                    disabled={busy}
+                    onValueChange={(selectedOptionId) =>
+                      setDraft(answerTaskQuestion(draft, q.id, { selectedOptionId }))
+                    }
+                  >
+                    {q.options.map((option) => (
+                      <label
+                        key={option.id}
+                        className={cn(
+                          "flex cursor-pointer items-center gap-2 rounded-lg border p-2",
+                          q.selectedOptionId === option.id
+                            ? "border-task-loop/50 bg-task-loop/5"
+                            : "border-border bg-background hover:border-task-loop",
+                        )}
+                      >
+                        <Radio value={option.id} />
+                        <span className="min-w-0 flex-1">{option.label}</span>
+                        {option.recommended && (
+                          <span className="text-3xs font-medium text-task-loop-foreground">{gt`Recommended`}</span>
+                        )}
+                      </label>
+                    ))}
+                  </RadioGroup>
+                  <Input
+                    size="compact"
+                    aria-label={gt`Add a note`}
+                    placeholder={gt`Add a note`}
+                    maxLength={2048}
+                    value={q.customNote ?? ""}
+                    onChange={(event) =>
+                      setDraft(
+                        answerTaskQuestion(draft, q.id, { customNote: event.currentTarget.value }),
+                      )
+                    }
+                  />
+                </fieldset>
+              ))}
+            </div>
+          )}
+          <div
+            data-testid="task-loop-card"
+            className="min-w-0 space-y-1.5 p-3 min-[840px]:@[560px]/desk:overflow-y-auto [&_textarea]:resize-none"
+          >
+            <div className="mb-2 flex items-center gap-1.5">
+              <ClipboardListIcon className="size-3.5" />
+              <h3 className="flex-1 font-semibold">{gt`Clean task card`}</h3>
+              <span className="tabular-nums text-muted-foreground">{gt`${{ count }}/8 lines`}</span>
+            </div>
+            {count > 10 && (
+              <p className="text-warning-foreground">{gt`Long instructions can drift off course. Aim for 5–8 lines.`}</p>
+            )}
+            {fieldKeys.map((key) => (
+              <label
+                key={key}
+                className="grid min-w-0 grid-cols-[minmax(4rem,23%)_minmax(0,1fr)] items-start gap-1.5"
+              >
+                <span className="pt-1.5 text-muted-foreground">{m(cardLabel[key])}</span>
+                <Textarea
+                  size="sm"
+                  rows={1}
+                  disabled={busy}
+                  aria-label={m(cardLabel[key])}
+                  value={fields[key]}
+                  maxLength={key === "title" ? 160 : key === "goal" ? 8192 : undefined}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setDraft({
+                      ...draft,
+                      fields: { ...fields, [key]: value },
+                      base: { ...draft.base, [key]: value },
+                    });
+                  }}
+                />
+              </label>
+            ))}
+            <Anchors anchors={fields.codeAnchors} />
+          </div>
         </div>
-      </div>
+      </ScrollArea>
       {(error || (attempted && invalid)) && (
-        <p role="alert" className="shrink-0 px-3 py-1 text-destructive-foreground">
+        <p role="alert" className="px-3 py-1 text-destructive-foreground">
           {error ?? invalid}
         </p>
       )}
-      <footer className="flex shrink-0 items-center gap-1.5 border-t border-border px-2 py-2">
+      <footer className="flex min-w-0 items-center gap-1.5 border-t border-border px-2 py-2">
         <RecipeStrip run={run} recipe={{ ...recipe, config, change }} />
         <Button
           type="button"

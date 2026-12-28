@@ -47,7 +47,11 @@ export function ChatBannerLane(props: {
           : "chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col"
       }
     >
-      {props.runway}
+      {props.runway && (
+        <div className="mx-auto w-full max-w-(--chat-content-max-width) border-b border-border bg-background pt-1 pb-2 sm:pb-3">
+          {props.runway}
+        </div>
+      )}
       <ProviderStatusBanner
         environmentId={props.environmentId}
         status={providerStatus}

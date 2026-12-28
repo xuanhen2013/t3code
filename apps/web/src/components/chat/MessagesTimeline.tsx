@@ -84,7 +84,6 @@ import {
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
 import { taskLoopHistory } from "../taskLoop/taskLoop.logic";
-import { Button } from "../ui/button";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
@@ -97,6 +96,7 @@ import {
   Minimize2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
 } from "lucide-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
@@ -1645,17 +1645,25 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
       {history && (
         <div className="chat-content-lane flex justify-center py-2">
-          <Button
+          <button
             type="button"
-            variant="secondary"
-            size="xs-multiline"
+            className="flex max-w-full cursor-pointer items-center gap-2 rounded-full border border-task-loop/20 bg-task-loop/5 px-3 py-1.5 text-xs hover:border-task-loop/40 hover:bg-task-loop/10 focus-visible:outline-2 focus-visible:outline-ring"
             data-testid="task-loop-history"
             aria-expanded={showHistory}
             onClick={() => setExpandedThrough(showHistory ? null : taskLoopThrough)}
           >
-            {gt`Earlier exploration (${{ count: history.count }} messages) · Context isolated`}
-            <span className="font-semibold">{showHistory ? gt`Collapse` : gt`Show history`}</span>
-          </Button>
+            <span className="min-w-0 text-balance tracking-wide">
+              {gt`Earlier exploration (${{ count: history.count }} messages) · Context isolated`}
+            </span>
+            <span className="flex shrink-0 items-center gap-1 border-s border-task-loop/20 ps-2 font-semibold text-task-loop-foreground">
+              {showHistory ? gt`Collapse` : gt`Show history`}
+              {showHistory ? (
+                <ChevronUpIcon className="size-3.5" />
+              ) : (
+                <ChevronDownIcon className="size-3.5" />
+              )}
+            </span>
+          </button>
         </div>
       )}
     </>

@@ -5090,6 +5090,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         context: { composerEmpty: true, turnRunning: true },
       });
   const taskLoopActions = useTaskLoopComposer({
+    collapsed: isComposerCollapsedMobile,
     entry:
       !pendingPrimaryAction &&
       !isEditingQueuedMessage &&
@@ -5116,6 +5117,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     speechInput.state.phase === "idle" &&
     speechDownload === null &&
     !speechInput.setup.open;
+  const collapsedTaskLoopActions = hideComposerFooter ? taskLoopActions : null;
+  const restingControls = showInlineRestingControls ? (
+    <div
+      ref={setInlineRestingControlsHost}
+      className={
+        collapsedTaskLoopActions ? "min-w-0 flex-1" : "absolute inset-x-4 bottom-2 min-w-0"
+      }
+    >
+      <div
+        ref={attachRestingComposerControls}
+        data-chat-composer-resting-controls="true"
+        aria-hidden={restingControlsVisible ? undefined : true}
+        inert={restingControlsVisible ? undefined : true}
+        className={cn(
+          "relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
+          !restingControlsVisible && "invisible",
+        )}
+      >
+        {composerControls}
+      </div>
+    </div>
+  ) : null;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -5258,38 +5281,52 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             )}
           >
             {showCollapsedMobilePromptRow ? (
-              <div className="flex items-center justify-between gap-2 px-3 py-2">
-                {hideComposerFooter && taskLoopActions?.left}
-                <button
-                  type="button"
-                  data-chat-composer-transition-prompt="true"
-                  className={cn(
-                    "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
-                    prompt.trim() ? "text-foreground" : "text-placeholder",
-                  )}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={expandMobileComposerStable}
-                  aria-label={gt`Expand composer`}
+              <div
+                className={cn(
+                  "flex items-center justify-between gap-2 px-3 py-2",
+                  collapsedTaskLoopActions && "@container/actions flex-wrap gap-y-1",
+                )}
+              >
+                <div
+                  className={
+                    collapsedTaskLoopActions
+                      ? "flex min-h-8 w-full min-w-0 items-center gap-2"
+                      : "contents"
+                  }
                 >
-                  {prompt.trim() ? (
-                    <CollapsedComposerPromptPreview
-                      prompt={prompt}
-                      skills={selectedProviderSkills}
-                      contextRecords={composerContextRecords}
-                      theme={resolvedTheme}
-                    />
-                  ) : showProviderUnavailable ? (
-                    gt`Enable a provider in Settings`
-                  ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
-                    <span dir="auto" className="block truncate text-start">
-                      {offeredPromptSuggestion}
-                    </span>
-                  ) : (
-                    gt`Ask anything...`
-                  )}
-                </button>
-                {collapsedComposerImagePreviews}
-                {hideComposerFooter && taskLoopActions?.right}
+                  <button
+                    type="button"
+                    data-chat-composer-transition-prompt="true"
+                    className={cn(
+                      "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
+                      prompt.trim() ? "text-foreground" : "text-placeholder",
+                    )}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={expandMobileComposerStable}
+                    aria-label={gt`Expand composer`}
+                  >
+                    {prompt.trim() ? (
+                      <CollapsedComposerPromptPreview
+                        prompt={prompt}
+                        skills={selectedProviderSkills}
+                        contextRecords={composerContextRecords}
+                        theme={resolvedTheme}
+                      />
+                    ) : showProviderUnavailable ? (
+                      gt`Enable a provider in Settings`
+                    ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
+                      <span dir="auto" className="block truncate text-start">
+                        {offeredPromptSuggestion}
+                      </span>
+                    ) : (
+                      gt`Ask anything...`
+                    )}
+                  </button>
+                  {collapsedComposerImagePreviews}
+                </div>
+                {collapsedTaskLoopActions && restingControls}
+                {collapsedTaskLoopActions?.left}
+                {collapsedTaskLoopActions?.right}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5671,26 +5708,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 </div>
               </div>
             )}
-            {showInlineRestingControls ? (
-              <div className="h-8">
-                <div
-                  ref={setInlineRestingControlsHost}
-                  className="absolute bottom-2 inset-x-4 min-w-0"
-                >
-                  <div
-                    ref={attachRestingComposerControls}
-                    data-chat-composer-resting-controls="true"
-                    aria-hidden={restingControlsVisible ? undefined : true}
-                    inert={restingControlsVisible ? undefined : true}
-                    className={cn(
-                      "relative flex w-max min-w-0 max-w-full items-center gap-1 text-muted-foreground/70 [&_button]:text-xs!",
-                      !restingControlsVisible && "invisible",
-                    )}
-                  >
-                    {composerControls}
-                  </div>
-                </div>
-              </div>
+            {showInlineRestingControls && !collapsedTaskLoopActions ? (
+              <div className="h-8">{restingControls}</div>
             ) : null}
           </div>
         </div>

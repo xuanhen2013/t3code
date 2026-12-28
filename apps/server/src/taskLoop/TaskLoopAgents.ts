@@ -4,6 +4,7 @@ import {
   type MessageId,
   type ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -479,10 +480,15 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(TaskLoopError.redact("dispatch_failed")));
   });
+  const defaultFields = ["developerPresetId", "reviewerPresetId", "reviewMode"] as const;
+  const lockedDefaults: ReadonlySet<(typeof defaultFields)[number]> = new Set(
+    defaultFields.filter((field) =>
+      isManagedSettingPath(settingsService.managedPolicy, `taskLoopDefaults.${field}`),
+    ),
+  );
   return {
     source,
-    defaultsLocked:
-      settingsService.managedPolicy?.lockedSettings.includes("taskLoopDefaults") === true,
+    lockedDefaults,
     canUseWorktree: evidence.canUseWorktree,
     checkedWorktree,
     prepareWorktree,

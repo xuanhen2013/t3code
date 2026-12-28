@@ -104,7 +104,7 @@ interface FixtureOptions {
   readonly reviewerCannotIsolate?: boolean;
   readonly challengeGeneration?: NonNullable<ProviderTextGeneration["generateTaskLoopChallenge"]>;
   readonly maxRuntimeMode?: RuntimeMode;
-  readonly lockedTaskLoopDefaults?: boolean;
+  readonly lockedSettings?: readonly string[];
   readonly failFirstExecutionDispatch?: boolean;
   readonly taskLoopDefaults?: {
     readonly developerPresetId: string | null;
@@ -267,7 +267,7 @@ const makeFixtureLayer = (
   const store = storeLayer.pipe(Layer.provideMerge(base));
   const agentLayer = TaskLoopAgents.layer.pipe(Layer.provide(registry));
   const managedSettings =
-    options.maxRuntimeMode === undefined && !options.lockedTaskLoopDefaults
+    options.maxRuntimeMode === undefined && !options.lockedSettings?.length
       ? Layer.empty
       : Layer.effect(
           ServerSettings.ServerSettingsService,
@@ -276,7 +276,7 @@ const makeFixtureLayer = (
               ...service,
               managedPolicy: {
                 organization: "Task loop test",
-                lockedSettings: options.lockedTaskLoopDefaults ? ["taskLoopDefaults"] : [],
+                lockedSettings: [...(options.lockedSettings ?? [])],
                 ...(options.maxRuntimeMode === undefined
                   ? {}
                   : { limits: { maxRuntimeMode: options.maxRuntimeMode } }),
@@ -2107,7 +2107,6 @@ it.live(
 );
 
 const managedTaskLoopOptions = {
-  lockedTaskLoopDefaults: true,
   taskLoopDefaults: {
     developerPresetId: "developer",
     reviewerPresetId: "reviewer",
@@ -2115,8 +2114,23 @@ const managedTaskLoopOptions = {
   },
 } as const;
 
-it.live("uses managed task-loop defaults over an older recipe and explicit challenge config", () =>
-  withFixture(managedTaskLoopOptions, ({ workspace, calls }) =>
+const managedTaskLoopCases = [
+  {
+    ...managedTaskLoopOptions,
+    name: "whole defaults",
+    lockedSettings: ["taskLoopDefaults"],
+    developerLocked: true,
+  },
+  {
+    ...managedTaskLoopOptions,
+    name: "reviewer and review mode leaves",
+    lockedSettings: ["taskLoopDefaults.reviewerPresetId", "taskLoopDefaults.reviewMode"],
+    developerLocked: false,
+  },
+] as const;
+
+it.live.each(managedTaskLoopCases)("uses managed defaults for recipes: $name", (policy) =>
+  withFixture(policy, ({ workspace, calls }) =>
     Effect.gen(function* () {
       yield* seed(workspace);
       const service = yield* TaskLoopService.TaskLoopService;
@@ -2157,8 +2171,11 @@ it.live("uses managed task-loop defaults over an older recipe and explicit chall
         const ready = yield* settled(service, started.id);
         expect(ready).toMatchObject({
           phase: "awaiting_card",
-          config: managedTaskLoopOptions.taskLoopDefaults,
-          developerSelection,
+          config: {
+            ...managedTaskLoopOptions.taskLoopDefaults,
+            developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+          },
+          developerSelection: policy.developerLocked ? developerSelection : reviewerSelection,
           reviewerSelection,
         });
         expect(calls.at(-1)).toMatchObject({
@@ -2172,8 +2189,8 @@ it.live("uses managed task-loop defaults over an older recipe and explicit chall
   ),
 );
 
-it.live("enforces managed task-loop defaults while allowing unrelated card changes", () =>
-  withFixture(managedTaskLoopOptions, ({ workspace }) =>
+it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name", (policy) =>
+  withFixture(policy, ({ workspace }) =>
     Effect.gen(function* () {
       yield* seed(workspace);
       const service = yield* TaskLoopService.TaskLoopService;
@@ -2188,7 +2205,7 @@ it.live("enforces managed task-loop defaults while allowing unrelated card chang
         config: managedTaskLoopOptions.taskLoopDefaults,
       });
       const forbidden = [
-        { developerPresetId: "reviewer" },
+        ...(policy.developerLocked ? [{ developerPresetId: "reviewer" } as const] : []),
         { reviewerPresetId: "developer" },
         { reviewMode: "auto" },
       ] as const;
@@ -2218,12 +2235,18 @@ it.live("enforces managed task-loop defaults while allowing unrelated card chang
         runId: ready.id,
         expectedRevision: ready.revision,
         card: { title: "Allowed task card edit" },
-        config: { deliveryTarget: "gitee_push" },
+        config: {
+          deliveryTarget: "gitee_push",
+          ...(policy.developerLocked ? {} : { developerPresetId: "reviewer" }),
+        },
         answers: [{ id: "lock-scope", selectedOptionId: "canonical", customNote: null }],
       });
       expect(updated).toMatchObject({
         card: { title: "Allowed task card edit", deliveryTarget: "gitee_push" },
-        config: managedTaskLoopOptions.taskLoopDefaults,
+        config: {
+          ...managedTaskLoopOptions.taskLoopDefaults,
+          developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+        },
       });
       let prior = updated;
       for (const config of forbidden) {
@@ -2241,13 +2264,19 @@ it.live("enforces managed task-loop defaults while allowing unrelated card chang
       const repaired = yield* service.updateCard({
         runId: prior.id,
         expectedRevision: prior.revision,
-        config: managedTaskLoopOptions.taskLoopDefaults,
+        config: {
+          ...managedTaskLoopOptions.taskLoopDefaults,
+          developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+        },
       });
       const launched = yield* service.launch({
         runId: repaired.id,
         expectedRevision: repaired.revision,
       });
-      expect(launched.phase).toBe("developing");
+      expect(launched).toMatchObject({
+        phase: "developing",
+        developerSelection: policy.developerLocked ? developerSelection : reviewerSelection,
+      });
     }),
   ),
 );

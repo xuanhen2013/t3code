@@ -16,7 +16,7 @@ import {
   LockKeyholeIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
@@ -197,7 +197,6 @@ function DeliverySelect({ recipe, compact }: { recipe: Recipe; compact?: boolean
   const gt = useGT();
   const m = useMessages();
   const label = m(targetLabel[config.deliveryTarget]);
-  if (compact && targets.length === 1) return <span className="max-w-28 truncate">{label}</span>;
   return (
     <Select
       value={config.deliveryTarget}
@@ -207,8 +206,7 @@ function DeliverySelect({ recipe, compact }: { recipe: Recipe; compact?: boolean
     >
       <SelectTrigger
         size={compact ? "compact" : "sm"}
-        variant={compact ? "ghost" : "default"}
-        className={compact ? "max-w-28" : undefined}
+        className={compact ? "w-auto max-w-28 min-w-0" : undefined}
         aria-label={gt`Delivery target`}
       >
         <SelectValue>{label}</SelectValue>
@@ -226,11 +224,11 @@ function DeliverySelect({ recipe, compact }: { recipe: Recipe; compact?: boolean
 
 export function RecipePopover({
   recipe,
-  compact,
+  children,
   disabled,
 }: {
   recipe: Recipe;
-  compact?: boolean;
+  children?: ReactNode;
   disabled?: boolean;
 }) {
   const gt = useGT();
@@ -240,8 +238,8 @@ export function RecipePopover({
         disabled={disabled}
         aria-label={gt`Adjust task settings`}
         render={
-          compact ? (
-            <Button type="button" size="icon-sm" variant="ghost" />
+          children ? (
+            <Button type="button" size="compact" variant="outline" className="min-w-0 shrink" />
           ) : (
             <button
               type="button"
@@ -250,11 +248,9 @@ export function RecipePopover({
           )
         }
       >
-        {compact ? (
-          <SlidersHorizontalIcon className="size-3.5" />
-        ) : (
-          <ChevronDownIcon className="size-3.5" />
-        )}
+        {children && <SlidersHorizontalIcon className="size-3.5" />}
+        {children}
+        <ChevronDownIcon className="size-3.5" />
       </PopoverTrigger>
       <PopoverPopup
         {...composerFloatingLayerProps}
@@ -284,11 +280,12 @@ export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun 
     (!run.config.reviewerPresetId && run.reviewerSelection?.model) || gt`Reviewer`,
   );
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
-      <RecipePopover recipe={recipe} compact />
-      <span className="min-w-0 truncate">{developer}</span>
-      <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate">{reviewer}</span>
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+      <RecipePopover recipe={recipe}>
+        <span className="min-w-0 truncate">{developer}</span>
+        <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">{reviewer}</span>
+      </RecipePopover>
       <div className="hidden shrink-0 items-center gap-2 @[540px]/desk:flex">
         <Button
           type="button"
@@ -303,7 +300,7 @@ export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun 
           {m(modeLabel[config.reviewMode])}
         </Button>
         <label
-          className="flex items-center gap-1"
+          className="flex h-7 items-center gap-1.5 rounded-md border border-input px-2 has-data-checked:border-task-loop/40 has-data-checked:bg-task-loop/10 has-data-checked:text-task-loop-foreground"
           aria-label={
             recipe.isGit ? gt`Separate branch` : gt`Separate branches require a Git repository.`
           }
@@ -318,7 +315,9 @@ export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun 
             onCheckedChange={(useWorktree) => change({ useWorktree })}
           />
         </label>
-        <DeliverySelect recipe={recipe} compact />
+        <div className="flex border-s border-input ps-2">
+          <DeliverySelect recipe={recipe} compact />
+        </div>
       </div>
     </div>
   );
