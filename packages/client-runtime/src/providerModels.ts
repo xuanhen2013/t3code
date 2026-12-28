@@ -3,6 +3,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import type {
   ModelPreferences,
+  ModelPreset,
   ServerSettings,
   ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
@@ -27,6 +28,30 @@ const FOLD_ROWS = 20;
 const FOLD_THRESHOLD = 25;
 
 const PROVIDER_ALIAS_SLUGS = new Set(["default", "auto"]);
+
+export function presetsShareModelOrProvider(
+  developer: ModelPreset,
+  reviewer: ModelPreset,
+  providers: readonly ServerProvider[],
+  instances: ServerSettings["providerInstances"],
+): boolean {
+  if (
+    developer.id === reviewer.id ||
+    developer.model.toLowerCase() === reviewer.model.toLowerCase()
+  )
+    return true;
+  const providerOf = (preset: ModelPreset) => {
+    const provider = providers.find((item) => item.instanceId === preset.providerInstanceId);
+    const model = provider?.models.find((item) => item.slug === preset.model);
+    return (
+      model?.subProvider ??
+      provider?.driver ??
+      instances[preset.providerInstanceId]?.driver ??
+      preset.providerInstanceId
+    );
+  };
+  return providerOf(developer) === providerOf(reviewer);
+}
 
 const hasReasoningControl = (model: ServerProviderModel): boolean =>
   (model.capabilities?.optionDescriptors ?? []).some(isReasoningControl);

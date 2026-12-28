@@ -165,6 +165,23 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
 }
 
+function withValidPresetReferences(
+  settings: ServerSettings,
+  presets = settings.modelPresets,
+): ServerSettings {
+  const defaults = settings.taskLoopDefaults;
+  const resolve = (id: string | null) =>
+    id !== null && presets.some((preset) => preset.id === id) ? id : null;
+  const developerPresetId = resolve(defaults.developerPresetId);
+  const reviewerPresetId = resolve(defaults.reviewerPresetId);
+  if (
+    developerPresetId === defaults.developerPresetId &&
+    reviewerPresetId === defaults.reviewerPresetId
+  )
+    return settings;
+  return { ...settings, taskLoopDefaults: { ...defaults, developerPresetId, reviewerPresetId } };
+}
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -470,7 +487,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       ? { providerHealthRefreshInterval: providerHealthRefreshInterval as Duration.Duration }
       : {}),
   });
-  const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  const currentSettingsRef = yield* Ref.make<ServerSettings>(
+    withValidPresetReferences(initialSettings),
+  );
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
@@ -485,6 +504,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         if (guard && !guard(current)) return resolveTextGenerationProvider(current);
         return yield* update(current).pipe(
           Effect.flatMap(normalizeServerSettings),
+          Effect.map(withValidPresetReferences),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
@@ -588,7 +608,7 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
       ),
     ),
   );
-  return managed.applyLocks(settings);
+  return withValidPresetReferences(managed.applyLocks(settings));
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -1265,7 +1285,7 @@ const make = Effect.gen(function* () {
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
+      managedProviders.applyLimits(withValidPresetReferences(managed.applyLocks(settings))),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);
@@ -1437,6 +1457,7 @@ const make = Effect.gen(function* () {
     // it to `idleCompaction`, so that switch goes to clients as a boolean. The
     // defaults gain the field too, which tells clients this server reads modes.
     settings = withIdleCompaction(settings, globalIdleCompaction(settings));
+    settings = withValidPresetReferences(settings, managed.applyLocks(settings).modelPresets);
 
     // A file that failed to decode must stay on disk for the user to repair.
     const settingsFileTrusted = Option.isNone(parseFailure);
@@ -1909,7 +1930,12 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        const next = yield* normalizeServerSettings(persisted.settings);
+        // Validate against the visible presets after vetting, without persisting policy locks.
+        const normalized = yield* normalizeServerSettings(persisted.settings);
+        const next = withValidPresetReferences(
+          normalized,
+          managed.applyLocks(normalized).modelPresets,
+        );
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;

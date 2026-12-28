@@ -95,7 +95,12 @@ import {
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
 } from "@t3tools/contracts/relayClient";
-import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import {
+  type RpcScopeAuthorization,
+  ThreadMemoryError,
+  WS_METHODS,
+  WsRpcGroup,
+} from "@t3tools/contracts/rpc";
 import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import {
   type CompactServerConfig,
@@ -137,7 +142,6 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
-import * as ThreadMemoryService from "./orchestration-v2/ThreadMemoryService.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
@@ -1287,6 +1291,9 @@ const AUTH_ACCESS_WS_RPC_TAGS = [WS_METHODS.subscribeAuthAccess] as const;
 export const AuthAccessWsRpcGroup = pickServerWsRpcGroup(AUTH_ACCESS_WS_RPC_TAGS);
 
 const ORCHESTRATION_READ_WS_RPC_TAGS = [
+  WS_METHODS.threadMemoryGet,
+  WS_METHODS.threadMemoryUpdate,
+  WS_METHODS.threadMemorySubscribe,
   ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   ORCHESTRATION_V2_WS_METHODS.subscribeShell,
@@ -2368,7 +2375,6 @@ export const layerServerConfigWsRpc = (options: {
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
           shellResumeCompletionMarker: true,
-          nativeCollaboration: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
@@ -2995,7 +3001,11 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
         return { snapshotSequence, threads: [...threads.threads, ...threads.archivedThreads] };
       },
     );
+    const retiredThreadMemory = () => Effect.fail(new ThreadMemoryError({ code: "unavailable" }));
     return OrchestrationReadWsRpcGroup.of({
+      [WS_METHODS.threadMemoryGet]: retiredThreadMemory,
+      [WS_METHODS.threadMemoryUpdate]: retiredThreadMemory,
+      [WS_METHODS.threadMemorySubscribe]: () => Stream.fromEffect(retiredThreadMemory()),
       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
         readOmittableShellRows(
           { location: "active", familyOf: input.threadId },
@@ -3437,7 +3447,6 @@ const layerWsRpc = (
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const peerLinks = yield* PeerLinks.PeerLinks;
         const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
-        const memory = yield* ThreadMemoryService.ThreadMemoryService;
         const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
         const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
         const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
@@ -4271,10 +4280,6 @@ const layerWsRpc = (
             peerLinks.names.pipe(Effect.map((links) => ({ links }))),
           [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
           [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
-          [WS_METHODS.threadMemoryGet]: ({ threadId }) => memory.get(threadId),
-          [WS_METHODS.threadMemoryUpdate]: ({ threadId, change }) =>
-            memory.update(threadId, change),
-          [WS_METHODS.threadMemorySubscribe]: ({ threadId }) => memory.subscribe(threadId),
           [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
           [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

@@ -105,8 +105,8 @@ import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
+import { modelPresetPromptHint } from "./ModelPresetPromptHint.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import * as ThreadMemoryService from "./ThreadMemoryService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -482,7 +482,6 @@ export const layer: Layer.Layer<
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | ProviderAuthService.ProviderAuthService
   | ProjectionStore.ProjectionStoreV2
-  | ThreadMemoryService.ThreadMemoryService
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
@@ -494,7 +493,6 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const eventSink = yield* EventSink.EventSinkV2;
-    const memory = yield* ThreadMemoryService.ThreadMemoryService;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2206,17 +2204,10 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
-      const collaboration =
+      const turnContext = [
         slashCommand || compactionMessageIds().has(run.userMessageId)
-          ? undefined
-          : yield* memory.prepareContext({
-              threadId: projection.thread.id,
-              thread: projection.thread,
-              session,
-              message: providerMessage,
-              fresh: run.freshContext === true,
-            });
-      const otherContext = [
+          ? ""
+          : yield* modelPresetPromptHint(providerMessage, serverSettings.getSettings),
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE
@@ -2232,10 +2223,6 @@ export const layer: Layer.Layer<
       ]
         .filter((part) => part !== "")
         .join("\n\n");
-      const turnContext = (target: OrchestrationV2ProviderThread) =>
-        [collaboration?.forProviderThread(target).text ?? "", otherContext]
-          .filter((part) => part !== "")
-          .join("\n\n");
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
@@ -2396,11 +2383,10 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
-            const context = turnContext(loadedProviderThread);
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: context === "" ? userText : `${context}\n\n${userText}`,
+              userText: turnContext === "" ? userText : `${turnContext}\n\n${userText}`,
               attachments: promptAttachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -3282,7 +3268,7 @@ export const layer: Layer.Layer<
         retryHandoff.handoffs.length > 0 ||
         pendingAttachments(retryHandoff).length > 0 ||
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
-        turnContext(loadedProviderThread) !== "" ||
+        turnContext !== "" ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
@@ -3594,7 +3580,7 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext(targetThread)]
+          const context = [delivery.context, sideChatContext, turnContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
@@ -3691,8 +3677,6 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
-              if (!compact && collaboration)
-                yield* collaboration.forProviderThread(targetThread).delivered;
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(

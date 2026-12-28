@@ -151,6 +151,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           environmentName: "Keep this name",
           defaultAutoPull: true,
           modelPresets: presets,
+          taskLoopDefaults: {
+            developerPresetId: legacy.id,
+            reviewerPresetId: "missing",
+            reviewMode: "manual",
+          },
         });
         yield* fs.writeFileString(config.settingsPath, raw);
         const loaded = yield* ServerSettingsModule.readServerSettingsFromDisk.pipe(
@@ -159,6 +164,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.equal(loaded.environmentName, "Keep this name");
         assert.isTrue(loaded.defaultAutoPull);
         assert.deepEqual(loaded.modelPresets, expected);
+        assert.deepEqual(loaded.taskLoopDefaults, {
+          developerPresetId: legacy.id,
+          reviewerPresetId: null,
+          reviewMode: "manual",
+        });
         assert.equal(yield* fs.readFileString(config.settingsPath), raw);
       }
     }).pipe(Effect.provide(layerServerSettings())),
@@ -195,7 +205,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           options: [],
         };
         assert.deepEqual((yield* service.getSettings).modelPresets, [managedPreset]);
-        yield* service.updateSettings({ modelPresets: [first, other] });
+        yield* service.updateSettings({
+          modelPresets: [first, other],
+          taskLoopDefaults: { developerPresetId: first.id, reviewerPresetId: other.id },
+        });
+        const paired = yield* service.updateSettings({
+          taskLoopDefaults: { reviewMode: "manual" },
+        });
+        assert.deepEqual(paired.taskLoopDefaults, {
+          developerPresetId: first.id,
+          reviewerPresetId: other.id,
+          reviewMode: "manual",
+        });
         yield* service.updateSettings({ modelPresets: [renamed] });
         yield* service.updateSettings({
           providerInstances: {
@@ -208,6 +229,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           yield* fs.readFileString(config.settingsPath),
         );
         assert.deepEqual(saved.modelPresets, [renamed]);
+        assert.deepEqual(saved.taskLoopDefaults, {
+          developerPresetId: first.id,
+          reviewerPresetId: null,
+          reviewMode: "manual",
+        });
 
         yield* service.updateSettings({ modelPresets: [] });
         const disk = JSON.parse(yield* fs.readFileString(config.settingsPath));
@@ -222,6 +248,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           ),
         );
         assert.deepEqual(reloaded.modelPresets, []);
+        assert.deepEqual(reloaded.taskLoopDefaults, {
+          developerPresetId: null,
+          reviewerPresetId: null,
+          reviewMode: "manual",
+        });
+        const stale = yield* service.updateSettings({
+          taskLoopDefaults: { reviewerPresetId: other.id },
+        });
+        assert.deepEqual(stale.taskLoopDefaults, reloaded.taskLoopDefaults);
       }).pipe(
         Effect.provide(
           layerServerSettings({

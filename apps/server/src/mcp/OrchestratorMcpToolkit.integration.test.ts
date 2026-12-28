@@ -47,8 +47,6 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ThreadMemoryService from "../orchestration-v2/ThreadMemoryService.ts";
-import * as ThreadMemoryStore from "../orchestration-v2/ThreadMemoryStore.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -232,13 +230,6 @@ describe("orchestrator MCP toolkit", () => {
       const layerAdapterRegistry = CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(
         transcript,
       ).pipe(Layer.provide(McpProviderSessions.layer));
-      const layerMemory = ThreadMemoryService.layer.pipe(
-        Layer.provide(ThreadMemoryStore.layer),
-        Layer.provide(layerThreads),
-        Layer.provide(layerSettings),
-        Layer.provide(layerConfig),
-        Layer.provide(NodeServices.layer),
-      );
       const layerTest = Layer.mergeAll(
         McpHttpServer.layerOrchestratorToolkit,
         McpHttpServer.layerThreadToolkit,
@@ -247,7 +238,6 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(layerAdapterRegistry),
         Layer.provide(layerProviderRegistry),
         Layer.provideMerge(layerSupport),
-        Layer.provideMerge(layerMemory),
       );
 
       yield* Effect.gen(function* () {
@@ -318,6 +308,11 @@ describe("orchestrator MCP toolkit", () => {
               Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
               Effect.provideService(McpSchema.McpServerClient, client),
             );
+
+        for (const name of ["t3_memory_read", "t3_memory_append"]) {
+          expect(server.tools.some(({ tool }) => tool.name === name)).toBe(false);
+          expect((yield* Effect.result(invoke(name, {})))._tag).toBe("Failure");
+        }
 
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
@@ -782,126 +777,6 @@ describe("orchestrator MCP toolkit", () => {
         yield* invoke("t3_thread_organize", { action: "archive" });
         const afterSelfArchive = yield* orchestrator.getThreadProjection(parentThreadId);
         expect(afterSelfArchive.thread.archivedAt).toBeNull();
-
-        const memory = yield* ThreadMemoryService.ThreadMemoryService;
-        const otherThreadId = ThreadId.make("thread:mcp-notes-other-family");
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:mcp-notes-other:create"),
-          threadId: otherThreadId,
-          projectId,
-          title: "Different family",
-          modelSelection: codexSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-        });
-        yield* memory.update(otherThreadId, {
-          kind: "append",
-          requestId: "other-private",
-          text: "OTHER_FAMILY_PRIVATE_NOTE",
-        });
-        const note = `${"x".repeat(4095)}🙂${"界".repeat(3000)}end`;
-        const appendInput = { text: note, clientRequestId: "mcp-notes-retry" };
-        const appended = yield* invoke("t3_memory_append", appendInput);
-        const retried = yield* invoke("t3_memory_append", appendInput);
-        expect(appended.isError).not.toBe(true);
-        expect(appended.structuredContent).toEqual({ revision: 1 });
-        expect(retried.structuredContent).toEqual({ revision: 1 });
-
-        const pageSchema = Schema.Struct({
-          revision: Schema.Number,
-          text: Schema.String,
-          nextCursor: Schema.optional(Schema.String),
-        });
-        const decodePage = Schema.decodeUnknownEffect(pageSchema);
-        const childScope = {
-          ...invocation,
-          thread: { ...invocation.thread!, threadId: localChild(delegated.childThreadId) },
-        };
-        const pieces: string[] = [];
-        let cursor: string | undefined;
-        for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
-          const response = yield* invoke(
-            "t3_memory_read",
-            cursor === undefined ? {} : { cursor },
-            childScope,
-          );
-          expect(response.isError).not.toBe(true);
-          const page = yield* decodePage(response.structuredContent);
-          expect(page.revision).toBe(1);
-          expect(Buffer.byteLength(page.text, "utf8")).toBeLessThanOrEqual(4100);
-          expect(page.text).not.toContain("\uFFFD");
-          pieces.push(page.text);
-          cursor = page.nextCursor;
-          if (cursor === undefined) break;
-        }
-        expect(cursor).toBeUndefined();
-        expect(pieces.length).toBeGreaterThan(1);
-        expect(pieces.join("")).toBe(note);
-
-        const otherScope = {
-          ...invocation,
-          thread: { ...invocation.thread!, threadId: otherThreadId },
-        };
-        const otherRead = yield* invoke("t3_memory_read", {}, otherScope);
-        expect((yield* decodePage(otherRead.structuredContent)).text).toBe(
-          "OTHER_FAMILY_PRIVATE_NOTE",
-        );
-        const forgedRead = yield* Effect.result(
-          invoke("t3_memory_read", { rootThreadId: otherThreadId }),
-        );
-        expect(forgedRead._tag).toBe("Failure");
-        const forgedAppend = yield* Effect.result(
-          invoke("t3_memory_append", {
-            text: "Must not reach the other family",
-            threadId: otherThreadId,
-          }),
-        );
-        expect(forgedAppend._tag).toBe("Failure");
-        expect((yield* memory.get(otherThreadId)).blocks.map((block) => block.text)).toEqual([
-          "OTHER_FAMILY_PRIVATE_NOTE",
-        ]);
-        const readOnlyScope = {
-          ...invocation,
-          client: { sessionId: "read-only", label: "Read-only", access: "read-only" as const },
-        };
-        const denied = yield* invoke(
-          "t3_memory_append",
-          { text: "Must not be written" },
-          readOnlyScope,
-        );
-        expect(denied.isError).toBe(true);
-
-        yield* orchestrator.dispatch({
-          type: "thread.interaction-mode.set",
-          commandId: CommandId.make("command:mcp-notes:plan"),
-          threadId: parentThreadId,
-          interactionMode: "plan",
-        });
-        const planRead = yield* invoke("t3_memory_read", {});
-        expect(planRead.isError).not.toBe(true);
-        expect((yield* decodePage(planRead.structuredContent)).revision).toBe(1);
-        const planAppend = yield* invoke("t3_memory_append", { text: "Plan must not write" });
-        expect(planAppend.isError).toBe(true);
-        const planError = planAppend.content[0];
-        expect(planError?.type).toBe("text");
-        if (planError?.type !== "text") throw new Error("expected MCP error text");
-        expect(JSON.parse(planError.text)).toMatchObject({
-          code: "capability_denied",
-          message: "Shared notes are read-only in plan mode.",
-        });
-        const parentNotes = yield* memory.get(parentThreadId);
-        expect(parentNotes.revision).toBe(1);
-        expect(parentNotes.blocks).toHaveLength(1);
-        expect(parentNotes.blocks[0]).toMatchObject({
-          author: codexModel,
-          sourceThreadId: parentThreadId,
-          text: note,
-        });
       }).pipe(Effect.provide(layerTest));
     }),
   );

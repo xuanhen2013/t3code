@@ -9,21 +9,24 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { type ServerConfig, type ServerProvider } from "@t3tools/contracts/server";
-import { type ModelPreset } from "@t3tools/contracts/settings";
+import { type ModelPreset, type ServerSettingsPatch } from "@t3tools/contracts/settings";
 import {
   BearerConnectionCredential,
   BearerConnectionProfile,
@@ -38,6 +41,7 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { matchModelPresetMentions } from "@t3tools/shared/modelPresets";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1601,28 +1605,29 @@ async function mountPresetSettings(
   stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(1400, 900);
   const environmentFixtures = stack.use(new DisposableStack());
-  let presets = options.presets ?? [];
+  let settings = { ...DEFAULT_SERVER_SETTINGS, modelPresets: options.presets ?? [] };
+  const partnerWrites: Array<NonNullable<ServerSettingsPatch["taskLoopDefaults"]>> = [];
   const publish = () =>
     environmentFixtures.use(
       installFakeEnvironment([], {
         providers: [presetSettingsProvider],
-        settings: { modelPresets: presets },
+        settings: {
+          modelPresets: settings.modelPresets,
+          taskLoopDefaults: settings.taskLoopDefaults,
+        },
       }),
     );
   publish();
   const writes: Array<readonly ModelPreset[]> = [];
   stack.use(
-    answerRpc(
-      WS_METHODS.serverUpdateSettings,
-      (input: { patch: { modelPresets?: readonly ModelPreset[] } }) =>
-        Effect.sync(() => {
-          if (input.patch.modelPresets) {
-            presets = input.patch.modelPresets;
-            writes.push(presets);
-            if (!options.lagSettingsStream) publish();
-          }
-          return { ...DEFAULT_SERVER_SETTINGS, modelPresets: presets };
-        }),
+    answerRpc(WS_METHODS.serverUpdateSettings, ({ patch }: { patch: ServerSettingsPatch }) =>
+      Effect.sync(() => {
+        settings = applyServerSettingsPatch(settings, patch);
+        if (patch.modelPresets) writes.push(settings.modelPresets);
+        if (patch.taskLoopDefaults) partnerWrites.push(patch.taskLoopDefaults);
+        if (!options.lagSettingsStream) publish();
+        return settings;
+      }),
     ),
   );
   if (options.readOnly) {
@@ -1660,11 +1665,69 @@ async function mountPresetSettings(
     );
   }
   const resources = stack.move();
-  return { screen, writes, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+  return { screen, writes, partnerWrites, [Symbol.asyncDispose]: () => resources.disposeAsync() };
 }
+
+it("ModelPresetsSettings saves independent partners, allows related models and resets deleted choices", async () => {
+  const other = { ...savedPreset, id: "beta", alias: "Beta", model: "gpt-5.5" };
+  const different = {
+    ...savedPreset,
+    id: "other",
+    alias: "Other",
+    model: "claude-opus-4-6",
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+  };
+  const sameModel = { ...different, id: "mirror", alias: "Mirror", model: savedPreset.model };
+  await using app = await mountPresetSettings({
+    presets: [savedPreset, other, different, sameModel],
+  });
+  const developer = page.getByRole("combobox", { name: "Developer" });
+  const reviewer = page.getByRole("combobox", { name: "Reviewer" });
+  const hint = page.getByText(
+    "For a second opinion, try a reviewer from a different model family.",
+  );
+  const automatic = page.getByRole("radio", { name: /Fix automatically/ });
+  const manual = page.getByRole("radio", { name: /Let me choose fixes/ });
+  await expect.element(automatic).toBeChecked();
+  await expect.element(developer).toHaveTextContent("Auto (current chat model)");
+  await developer.click();
+  await page.getByRole("option", { name: /@Astra/ }).click();
+  await expect.element(developer).toHaveTextContent("@Astra");
+  await expect.element(hint).not.toBeInTheDocument();
+  await reviewer.click();
+  await page.getByRole("option", { name: /@Beta/ }).click();
+  await expect.element(hint).toBeVisible();
+  await manual.click();
+  await expect.element(manual).toBeChecked();
+  expect(app.partnerWrites).toEqual([
+    { developerPresetId: savedPreset.id },
+    { reviewerPresetId: other.id },
+    { reviewMode: "manual" },
+  ]);
+  await reviewer.click();
+  await page.getByRole("option", { name: /@Other/ }).click();
+  await expect.element(hint).not.toBeInTheDocument();
+  await reviewer.click();
+  await page.getByRole("option", { name: /@Mirror/ }).click();
+  await expect.element(hint).toBeVisible();
+  await reviewer.click();
+  await page.getByRole("option", { name: /Auto \(prefer/ }).click();
+  await expect.element(hint).not.toBeInTheDocument();
+  expect(app.partnerWrites.at(-1)).toEqual({ reviewerPresetId: null });
+  await reviewer.click();
+  await page.getByRole("option", { name: /@Astra/ }).click();
+  await expect.element(hint).toBeVisible();
+  await page.getByRole("button", { name: "Delete preset" }).first().click();
+  await expect.element(developer).toHaveTextContent("Auto (current chat model)");
+  await expect.element(reviewer).toHaveTextContent("Auto (prefer a different model family)");
+  await expect.element(hint).not.toBeInTheDocument();
+  await expect.element(manual).toBeChecked();
+});
 
 it("creates, renames and deletes model presets without changing their stable IDs", async () => {
   await using app = await mountPresetSettings();
+  await expect.element(page.getByRole("combobox", { name: "Developer" })).toBeDisabled();
+  await expect.element(page.getByRole("combobox", { name: "Reviewer" })).toBeDisabled();
   await page.getByRole("button", { name: "Add preset" }).click();
   const alias = page.getByRole("textbox", { name: "Alias" });
   await alias.fill("Astra");
@@ -1766,6 +1829,8 @@ it("keeps unavailable presets intact and hides edits without settings permission
   }
   {
     await using app = await mountPresetSettings({ presets: [retired], readOnly: true });
+    await expect.element(page.getByRole("combobox", { name: "Developer" })).toBeDisabled();
+    await expect.element(page.getByRole("radio", { name: /Fix automatically/ })).toBeDisabled();
     await expect.element(page.getByText("@Astra")).toBeVisible();
     await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
     await expect.element(page.getByText("Read only", { exact: true })).toBeVisible();
@@ -2005,72 +2070,142 @@ it("offers to save a model preset without an empty preset group", async () => {
   await vi.waitFor(() => expect(ids()).toContain("environment:environment-macbook"));
 });
 
-it("opens shared notes without subagents and detaches the subscription when hidden or closed", async () => {
+it("ThreadSubagentsPanel keeps delegated, native, remote, historical and workflow rows in the same list", async () => {
   await import("~/index.css");
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await using _viewport = {
     [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
   };
   await page.viewport(1400, 900);
-  const thread = threadWithHistory("thread-shared-notes", 1);
-  using _environment = installFakeEnvironment([thread], { nativeCollaboration: true });
-  let attached = 0;
-  let detached = 0;
-  const threadsRead: ThreadId[] = [];
-  using _memory = answerRpc(WS_METHODS.threadMemorySubscribe, (input: { threadId: ThreadId }) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        threadsRead.push(input.threadId);
-        attached += 1;
-        yield* Effect.addFinalizer(() => Effect.sync(() => void (detached += 1)));
-        return Stream.concat(
-          Stream.make({
-            type: "snapshot" as const,
-            snapshot: { revision: 0, blocks: [], canUndo: false },
-          }),
-          Stream.never,
-        );
+  const parent = threadWithHistory("panel-parent", 2);
+  const child = threadWithHistory("panel-child", 1);
+  const now = parent.items[0]!.updatedAt;
+  const delegated: OrchestrationV2Subagent = {
+    id: NodeId.make("delegated"),
+    threadId: parent.id,
+    runId: parent.runs[1]!.id,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: child.id,
+    nativeTaskRef: null,
+    prompt: "Review the change",
+    title: "Review task",
+    model: "gpt-5.4",
+    status: "running",
+    result: null,
+    startedAt: now,
+    completedAt: null,
+    updatedAt: now,
+  };
+  const native: OrchestrationV2Subagent = {
+    ...delegated,
+    id: NodeId.make("native"),
+    childThreadId: null,
+    origin: "provider_native",
+    title: "Native check",
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    nativeTaskRef: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      nativeId: "task",
+      strength: "strong",
+    },
+  };
+  const subagents: OrchestrationV2Subagent[] = [
+    delegated,
+    native,
+    {
+      ...native,
+      id: NodeId.make("older"),
+      nativeTaskRef: null,
+      title: "Earlier check",
+      runId: parent.runs[0]!.id,
+      status: "completed",
+      completedAt: now,
+    },
+    {
+      ...delegated,
+      id: NodeId.make("remote"),
+      title: "Remote check",
+      childThreadId: null,
+      remoteChild: {
+        environmentId: EnvironmentId.make("elsewhere"),
+        threadId: ThreadId.make("remote"),
+        label: "Other machine",
+      },
+    },
+    {
+      ...native,
+      id: NodeId.make("workflow"),
+      nativeTaskRef: null,
+      title: "Release checks",
+      status: "completed",
+      completedAt: now,
+      workflow: {
+        name: "Release checks",
+        phases: [],
+        agents: [{ index: 0, label: "Verify build", state: "completed" }],
+      },
+    },
+  ];
+  using _environment = installFakeEnvironment(
+    [
+      { ...parent, subagents },
+      {
+        ...child,
+        title: "Local check",
+        delegatedTaskOf: parent.id,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("approval"),
+          kind: "command",
+          createdAt: now,
+        },
+      },
+    ],
+    { acceptCommands: true, providers: [CODEX_PROVIDER, CLAUDE_PROVIDER] },
+  );
+  using _projection = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+    Effect.succeed({ subagents }),
+  );
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await page.getByRole("button", { name: "Toggle right panel" }).click();
+  await page.getByRole("button", { name: "Add panel surface" }).click();
+  await page.getByRole("menuitem", { name: /^Agents\b/ }).click();
+  const list = page.getByTestId("thread-subagents-panel").getByRole("list", { name: "Subagents" });
+  for (const text of [
+    "Local check",
+    "Needs approval",
+    "Earlier check",
+    "Remote check",
+    "Native check",
+    "Release checks",
+  ]) {
+    await expect.element(list.getByText(text, { exact: true })).toBeVisible();
+  }
+  await list.getByRole("button", { name: "Expand Release checks" }).click();
+  await expect.element(list.getByText("Verify build")).toBeVisible();
+  await list.getByText("Native check", { exact: true }).hover();
+  await list.getByRole("button", { name: "Stop subagent Native check" }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "subagent.stop",
+        threadId: parent.id,
+        subagentId: native.id,
       }),
     ),
   );
-  useRightPanelStore.setState(useRightPanelStore.getInitialState());
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
-  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  await page.getByRole("button", { name: "Toggle right panel" }).click();
-  await page.getByRole("button", { name: "Add panel surface" }).click();
-  const menu = page.getByRole("menu");
-  await vi.waitFor(() => expect(menu.element().contains(document.activeElement)).toBe(true));
-  const agentsItem = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
-    item.textContent?.startsWith("Agents"),
-  );
-  expect(agentsItem).toBeDefined();
-  expect(agentsItem?.hasAttribute("data-disabled")).toBe(false);
-  await userEvent.keyboard("a");
-  await expect.element(menu).not.toBeInTheDocument();
+  await list.getByText("Local check", { exact: true }).hover();
+  await list.getByRole("button", { name: "Open in main view" }).click();
   await vi.waitFor(() =>
-    expect(document.querySelector('div[role="presentation"][data-base-ui-inert]')).toBeNull(),
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${child.id}`),
   );
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-testid="thread-subagents-panel"]')).not.toBeNull(),
-  );
-  expect(
-    appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.nativeCollaboration,
-  ).toBe(true);
-  await page.getByRole("button", { name: "Shared Notes" }).click();
-  await expect.element(page.getByRole("button", { name: "Start writing" })).toBeVisible();
-  expect(threadsRead).toEqual([thread.id]);
-  expect(attached).toBe(1);
-
-  await page.getByRole("button", { name: "Toggle right panel" }).click();
-  await vi.waitFor(() => expect(detached).toBe(1));
-  await page.getByRole("button", { name: "Toggle right panel" }).click();
-  await expect.element(page.getByRole("button", { name: "Shared Notes" })).toBeVisible();
-  await vi.waitFor(() => expect(attached).toBe(2));
-  expect(threadsRead).toEqual([thread.id, thread.id]);
-
-  await page.getByRole("button", { name: "Close Agents" }).click();
-  await vi.waitFor(() => expect(detached).toBe(2));
 });
 
 it("a confirmed sidebar rename shows the new title while the server is saving it", async () => {

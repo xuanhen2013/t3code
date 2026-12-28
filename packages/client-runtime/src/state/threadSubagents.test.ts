@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadShell,
+import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import {
-  deriveSubagentBoardGroups,
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
   hasAnyThreadSubagents,
@@ -59,188 +58,6 @@ const run = (
   }) as never;
 const activeRun = run("run-1", "running");
 const finishedRun = run("run-1", "completed");
-
-describe("deriveSubagentBoardGroups", () => {
-  const environmentId = EnvironmentId.make("environment-1");
-
-  it("groups overlapping agents only within the same parent and run", () => {
-    const agents = [
-      subagent({
-        id: "serial",
-        childThreadId: ThreadId.make("child-serial"),
-        status: "completed",
-        startedAt: at("2026-06-20T00:00:20.000Z"),
-        completedAt: at("2026-06-20T00:00:30.000Z"),
-      }),
-      subagent({
-        id: "parallel-b",
-        childThreadId: ThreadId.make("child-b"),
-        status: "completed",
-        startedAt: at("2026-06-20T00:00:05.000Z"),
-        completedAt: at("2026-06-20T00:00:08.000Z"),
-      }),
-      subagent({
-        id: "other-parent",
-        threadId: ThreadId.make("thread-2"),
-        childThreadId: ThreadId.make("child-other-parent"),
-        status: "completed",
-        startedAt: at("2026-06-20T00:00:05.000Z"),
-        completedAt: at("2026-06-20T00:00:08.000Z"),
-      }),
-      subagent({
-        id: "other-run",
-        runId: RunId.make("run-2"),
-        childThreadId: ThreadId.make("child-other-run"),
-        status: "completed",
-        startedAt: at("2026-06-20T00:00:05.000Z"),
-        completedAt: at("2026-06-20T00:00:08.000Z"),
-      }),
-      subagent({
-        id: "parallel-a",
-        childThreadId: ThreadId.make("child-a"),
-        status: "completed",
-        startedAt: at("2026-06-20T00:00:00.000Z"),
-        completedAt: at("2026-06-20T00:00:10.000Z"),
-      }),
-    ];
-
-    const groups = deriveSubagentBoardGroups({ environmentId, subagents: agents, view: "history" });
-    const groupOf = (id: string) =>
-      groups.find((group) => group.subagents.some((a) => a.id === id));
-    const parallel = groupOf("parallel-a");
-
-    expect(groups).toHaveLength(4);
-    expect(parallel).toMatchObject({
-      environmentId,
-      parentThreadId: ThreadId.make("thread-1"),
-      runId: RunId.make("run-1"),
-      parallel: true,
-    });
-    expect(parallel?.subagents.map((a) => a.id)).toEqual(["parallel-a", "parallel-b"]);
-    expect(groupOf("parallel-b")).toBe(parallel);
-    expect(groupOf("serial")).toMatchObject({ parallel: false });
-    expect(groupOf("other-parent")).toMatchObject({
-      parentThreadId: ThreadId.make("thread-2"),
-      parallel: false,
-    });
-    expect(groupOf("other-run")).toMatchObject({ runId: RunId.make("run-2"), parallel: false });
-    expect(groupOf("serial")).not.toBe(parallel);
-  });
-
-  it("joins transitive overlaps but separates agents whose intervals only touch", () => {
-    const agents = [
-      ["a", "00", "05"],
-      ["b", "04", "10"],
-      ["c", "09", "15"],
-      ["d", "15", "20"],
-    ].map(([id, start, end]) =>
-      subagent({
-        id: id!,
-        childThreadId: ThreadId.make(`child-${id}`),
-        status: "completed",
-        startedAt: at(`2026-06-20T00:00:${start}.000Z`),
-        completedAt: at(`2026-06-20T00:00:${end}.000Z`),
-      }),
-    );
-
-    const groups = deriveSubagentBoardGroups({ environmentId, subagents: agents.reverse() });
-    expect(groups.map((group) => group.subagents.map((agent) => agent.id))).toEqual([
-      ["a", "b", "c"],
-      ["d"],
-    ]);
-    expect(groups.map((group) => group.parallel)).toEqual([true, false]);
-  });
-
-  it("keeps only the latest record for a child in current view but preserves its history", () => {
-    const childThreadId = ThreadId.make("child-follow-up");
-    const first = subagent({
-      id: "first",
-      childThreadId,
-      status: "completed",
-      startedAt: at("2026-06-20T00:00:00.000Z"),
-      completedAt: at("2026-06-20T00:00:02.000Z"),
-      updatedAt: at("2026-06-20T00:00:02.000Z"),
-    });
-    const followUp = subagent({
-      id: "follow-up",
-      childThreadId,
-      runId: RunId.make("run-2"),
-      startedAt: at("2026-06-20T00:01:00.000Z"),
-      updatedAt: at("2026-06-20T00:01:01.000Z"),
-    });
-    const withoutChildA = subagent({ id: "native-a", childThreadId: null });
-    const withoutChildB = subagent({ id: "native-b", childThreadId: null });
-    const subagents = [followUp, withoutChildA, first, withoutChildB];
-
-    const current = deriveSubagentBoardGroups({ environmentId, subagents });
-    expect(current.flatMap((group) => group.subagents.map((a) => a.id)).sort()).toEqual([
-      "follow-up",
-      "native-a",
-      "native-b",
-    ]);
-    const history = deriveSubagentBoardGroups({ environmentId, subagents, view: "history" });
-    expect(history.flatMap((group) => group.subagents.map((a) => a.id)).sort()).toEqual([
-      "first",
-      "follow-up",
-      "native-a",
-      "native-b",
-    ]);
-  });
-  it("counts an unfinished agent as overlapping a later agent in the same run", () => {
-    const ongoing = subagent({
-      id: "ongoing",
-      childThreadId: ThreadId.make("ongoing-child"),
-      startedAt: at("2026-06-20T00:00:00.000Z"),
-      completedAt: null,
-    });
-    const later = subagent({
-      id: "later",
-      childThreadId: ThreadId.make("later-child"),
-      startedAt: at("2026-06-20T00:00:10.000Z"),
-    });
-    const groups = deriveSubagentBoardGroups({ environmentId, subagents: [later, ongoing] });
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.parallel).toBe(true);
-    expect(groups[0]?.subagents.map((entry) => entry.id)).toEqual(["ongoing", "later"]);
-  });
-
-  it("keeps remote agents with the same thread ID on different machines while collapsing follow-ups", () => {
-    const remoteThreadId = ThreadId.make("remote-child");
-    const remoteChild = (environment: string) => ({
-      environmentId: EnvironmentId.make(environment),
-      threadId: remoteThreadId,
-      label: environment,
-    });
-    const agents = [
-      subagent({
-        id: "machine-a-first",
-        childThreadId: null,
-        remoteChild: remoteChild("machine-a"),
-        status: "completed",
-        completedAt: at("2026-06-20T00:00:05.000Z"),
-      }),
-      subagent({
-        id: "machine-a-follow-up",
-        childThreadId: null,
-        remoteChild: remoteChild("machine-a"),
-        startedAt: at("2026-06-20T00:00:10.000Z"),
-      }),
-      subagent({
-        id: "machine-b",
-        childThreadId: null,
-        remoteChild: remoteChild("machine-b"),
-        startedAt: at("2026-06-20T00:00:11.000Z"),
-      }),
-    ];
-
-    const ids = (view: "current" | "history") =>
-      deriveSubagentBoardGroups({ environmentId, subagents: agents, view })
-        .flatMap((group) => group.subagents.map((agent) => agent.id))
-        .sort();
-    expect(ids("current")).toEqual(["machine-a-follow-up", "machine-b"]);
-    expect(ids("history")).toEqual(["machine-a-first", "machine-a-follow-up", "machine-b"]);
-  });
-});
 
 describe("deriveThreadTurnSubagents", () => {
   it.each(["running"] as const)("keeps finished workflows after a later %s turn", (status) => {

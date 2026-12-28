@@ -456,8 +456,8 @@ function RightPanelEmptyState(props: {
     ...(props.onAddSubagents
       ? [
           {
-            label: msg({ context: "right panel for subagents and shared notes" })`Agents`,
-            description: msg("View subagents and shared notes."),
+            label: msg({ context: "right panel for subagents" })`Agents`,
+            description: msg("Watch and open subagents running for this thread."),
             icon: Bot,
             shortcut: "A",
             available: props.subagentsAvailable,
@@ -679,7 +679,7 @@ function surfaceTitle(
     case "pull-requests":
       return resolve(msg("Linked items"));
     case "subagents":
-      return resolve(msg({ context: "right panel for subagents and shared notes" })`Agents`);
+      return resolve(msg({ context: "right panel for subagents" })`Agents`);
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -1429,7 +1429,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     ...(props.onAddSubagents
       ? [
           {
-            label: msg({ context: "right panel for subagents and shared notes" })`Agents`,
+            label: msg({ context: "right panel for subagents" })`Agents`,
             icon: Bot,
             shortcut: "A",
             available: props.subagentsAvailable === true,

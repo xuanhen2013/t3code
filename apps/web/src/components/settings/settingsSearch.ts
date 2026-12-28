@@ -1322,6 +1322,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "default-partners",
+    title: msg("Default development and review partners"),
+    to: "/settings/presets",
+    searchTerms: [msg("Developer"), msg("Reviewer"), msg("Review mode")],
+  },
+  {
     id: "model-presets",
     title: msg("Model presets"),
     to: "/settings/presets",

@@ -14,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
@@ -4685,6 +4686,35 @@ it.effect(
       assert.isTrue(expandCompactServerConfig(changedBootstrap.config).settings.defaultAutoPull);
       yield* server.write(0, { _tag: "Interrupt", requestId: changedId, interruptors: [] });
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources)), Effect.scoped),
+);
+
+it.effect("retired thread memory calls fail with unavailable for legacy clients", () =>
+  Effect.gen(function* () {
+    const methods = pickWsRpcs([
+      WS_METHODS.threadMemoryGet,
+      WS_METHODS.threadMemoryUpdate,
+      WS_METHODS.threadMemorySubscribe,
+    ]);
+    const client = yield* RpcTest.makeClient(methods).pipe(
+      Effect.provide(
+        Layer.merge(
+          Ws.layerOrchestrationReadWsRpc,
+          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        ),
+      ),
+    );
+    const input = { threadId: ThreadId.make("retired") };
+    for (const call of [
+      client[WS_METHODS.threadMemoryGet](input),
+      client[WS_METHODS.threadMemoryUpdate]({
+        ...input,
+        change: { kind: "append", requestId: "old-client", text: "Legacy input" },
+      }),
+      Stream.runDrain(client[WS_METHODS.threadMemorySubscribe](input)),
+    ]) {
+      assert.include(yield* Effect.flip(call), { _tag: "ThreadMemoryError", code: "unavailable" });
+    }
+  }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );
 
 const targetedProjectionRpcs = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.getThreadProjection]);

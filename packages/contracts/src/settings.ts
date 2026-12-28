@@ -1560,7 +1560,16 @@ const ModelPresets = Schema.Array(ModelPreset).check(
   ),
 );
 
+const PresetReference = Schema.NullOr(Schema.String);
+const ReviewMode = Schema.Literals(["auto", "manual"]);
+const TaskLoopDefaults = Schema.Struct({
+  developerPresetId: PresetReference.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  reviewerPresetId: PresetReference.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  reviewMode: ReviewMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto" as const))),
+});
+
 export const ServerSettings = Schema.Struct({
+  taskLoopDefaults: TaskLoopDefaults.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   modelPresets: ModelPresets.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -2355,6 +2364,13 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  taskLoopDefaults: Schema.optionalKey(
+    Schema.Struct({
+      developerPresetId: Schema.optionalKey(PresetReference),
+      reviewerPresetId: Schema.optionalKey(PresetReference),
+      reviewMode: Schema.optionalKey(ReviewMode),
+    }),
+  ),
   modelPresets: Schema.optionalKey(ModelPresets),
   rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
   revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),

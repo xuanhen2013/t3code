@@ -21,10 +21,11 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
 import * as EventSink from "./EventSink.ts";
+import { modelPresetPromptHint } from "./ModelPresetPromptHint.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
-import * as ThreadMemoryService from "./ThreadMemoryService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -112,13 +113,13 @@ export const layer: Layer.Layer<
   | EventSink.EventSinkV2
   | McpAppModelContext.McpAppModelContext
   | ProjectionStore.ProjectionStoreV2
-  | ThreadMemoryService.ThreadMemoryService
+  | ServerSettings.ServerSettingsService
   | ProviderSessionManager.ProviderSessionManagerV2
 > = Layer.effect(
   ProviderTurnControlServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
-    const memory = yield* ThreadMemoryService.ThreadMemoryService;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
@@ -435,12 +436,10 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const collaboration = yield* memory.prepareContext({
-            threadId: input.threadId,
-            session: loaded.session.value,
-            providerThread: loaded.providerThread,
-            message: storedMessage,
-          });
+          const presetHint = yield* modelPresetPromptHint(
+            storedMessage,
+            serverSettings.getSettings,
+          );
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
@@ -460,7 +459,7 @@ export const layer: Layer.Layer<
               message: {
                 messageId: message.id,
                 text: withInlineContext(
-                  collaboration.text,
+                  presetHint,
                   withMessageSenderNote(
                     message,
                     projectComposerContextForProvider({
@@ -484,7 +483,6 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
-              Effect.tap(() => collaboration.delivered),
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

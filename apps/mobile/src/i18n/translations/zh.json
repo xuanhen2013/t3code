@@ -7320,7 +7320,5 @@
   "bb1270b2126e33f3": ["在 ", ["count"], " 个环境上"],
   "7411bdeb7cecff5d": ["退出 ", ["environment"], " 上的其他所有客户端？"],
   "a3ba97233cdeb61c": ["退出 ", ["count"], " 个环境上的其他所有客户端？"],
-  "5effc6199cade99e": ["来自其他机器的关联将失效：", ["machines"], "。"],
-  "1a4b31f59d3a268f": [["status", "select", { "completed": "已读取共享笔记", "declined": "已拒绝读取共享笔记", "failed": "读取共享笔记失败", "inProgress": "正在读取共享笔记", "other": "正在读取共享笔记", "stopped": "已停止读取共享笔记" }]],
-  "7ff5e5179f7354c0": [["status", "select", { "completed": "已追加共享笔记", "declined": "已拒绝追加共享笔记", "failed": "追加共享笔记失败", "inProgress": "正在追加共享笔记", "other": "正在追加共享笔记", "stopped": "已停止追加共享笔记" }]]
+  "5effc6199cade99e": ["来自其他机器的关联将失效：", ["machines"], "。"]
 }

@@ -157,12 +157,6 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     });
   };
   return {
-    subagentDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:subagent-detail",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
-      staleTimeMs: 0,
-      idleTtlMs: 0,
-    }),
     threadTitles: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-titles",
       // Timeline rows ask one by one and unmount as they scroll away; coming back must not ask again.

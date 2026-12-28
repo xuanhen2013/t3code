@@ -49,11 +49,9 @@ import {
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import * as ThreadMemoryService from "../../../orchestration-v2/ThreadMemoryService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -99,46 +97,9 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
-const memoryDependencies = [
-  McpInvocationContext.McpInvocationContext,
-  ThreadManagementService.ThreadManagementService,
-  ThreadMemoryService.ThreadMemoryService,
-];
-const MemoryReadTool = Tool.make("t3_memory_read", {
-  description: "Read this thread family's shared notes. Page with nextCursor.",
-  parameters: Schema.Struct({ cursor: Schema.optional(Schema.String) }),
-  success: Schema.Struct({
-    revision: Schema.Number,
-    text: Schema.String,
-    nextCursor: Schema.optional(Schema.String),
-  }),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: memoryDependencies,
-})
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
-const MemoryAppendTool = Tool.make("t3_memory_append", {
-  description:
-    "Append shared notes for this thread and its agents. Reuse clientRequestId only to retry. No secrets.",
-  parameters: Schema.Struct({
-    text: Schema.String,
-    clientRequestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
-  }),
-  success: Schema.Struct({ revision: Schema.Number }),
-  failure: OrchestratorMcpFailure,
-  failureMode: "return",
-  dependencies: [...memoryDependencies, SecureRandom.SecureRandom],
-})
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child with task and shared notes. No parent history. No secrets. For a separate checkout or PR per child use isolation:'worktree'. Keep taskId for task_status and task_cancel.",
+    "Start one child with task. No parent history. No secrets. For a separate checkout or PR per child use isolation:'worktree'. Keep taskId for task_status and task_cancel.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -443,8 +404,6 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
-  MemoryReadTool,
-  MemoryAppendTool,
   DelegateTaskTool,
   TaskStatusTool,
   TaskCancelTool,

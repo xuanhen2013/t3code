@@ -7,6 +7,7 @@ import {
 import {
   RpcScopeAuthorization,
   WsOrchestrationV2SubscribeShellRpc,
+  WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
@@ -69,7 +70,12 @@ const ShellStreamItem = withCompactShellStreamItemWire(
 );
 
 /** `WsRpcGroup` as the client decodes it: shell stream thread updates reuse unchanged decodes. */
-export const WsRpcClientGroup = WsRpcGroup.omit(ORCHESTRATION_V2_WS_METHODS.subscribeShell)
+export const WsRpcClientGroup = WsRpcGroup.omit(
+  ORCHESTRATION_V2_WS_METHODS.subscribeShell,
+  WS_METHODS.threadMemoryGet,
+  WS_METHODS.threadMemoryUpdate,
+  WS_METHODS.threadMemorySubscribe,
+)
   .add(
     WsOrchestrationV2SubscribeShellRpc.setSuccess(
       RpcSchema.Stream(ShellStreamItem, WsOrchestrationV2SubscribeShellRpc.successSchema.error),

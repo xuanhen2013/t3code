@@ -78,9 +78,6 @@ function makeExecutorLayer(input: {
   ).pipe(Layer.provide(baseRuntime));
   const overrides = Layer.mergeAll(
     decoratedThreads,
-    ServerSettings.layerTest(
-      input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
-    ),
     Layer.effect(
       ProviderTurnControlService.ProviderTurnControlServiceV2,
       Effect.map(ProviderTurnControlService.ProviderTurnControlServiceV2, (control) => ({
@@ -112,6 +109,12 @@ function makeExecutorLayer(input: {
       CheckpointRollbackService.CheckpointRollbackServiceV2.of({
         execute: input.rollback ?? (() => Effect.void),
       }),
+    ),
+  ).pipe(
+    Layer.provideMerge(
+      ServerSettings.layerTest(
+        input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
+      ),
     ),
   );
   return Layer.fresh(EffectWorker.layerExecutor).pipe(

@@ -5,14 +5,6 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
-import {
-  ThreadMemoryError,
-  ThreadMemoryEvent,
-  ThreadMemoryInput,
-  ThreadMemorySnapshot,
-  ThreadMemoryUpdateInput,
-  ThreadMemoryUpdateResult,
-} from "./threadMemory.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   AgentMcpServers,
@@ -1139,21 +1131,25 @@ const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabas
   error: Schema.Union([DatabaseReclaimError, EnvironmentAuthorizationError]),
 });
 
-const memoryErrors = Schema.Union([ThreadMemoryError, EnvironmentAuthorizationError]);
-const WsThreadMemoryGetRpc = Rpc.make(WS_METHODS.threadMemoryGet, {
-  payload: ThreadMemoryInput,
-  success: ThreadMemorySnapshot,
-  error: memoryErrors,
-});
+// Older clients still issue these calls. Keep their error wire format without decoding note bodies.
+export class ThreadMemoryError extends Schema.TaggedError<ThreadMemoryError>()(
+  "ThreadMemoryError",
+  {
+    code: Schema.Literal("unavailable"),
+  },
+) {}
+const retiredThreadMemory = {
+  payload: Schema.Struct({ threadId: ThreadId }),
+  success: Schema.Never,
+  error: Schema.Union([ThreadMemoryError, EnvironmentAuthorizationError]),
+};
+const WsThreadMemoryGetRpc = Rpc.make(WS_METHODS.threadMemoryGet, retiredThreadMemory);
 const WsThreadMemoryUpdateRpc = Rpc.make(WS_METHODS.threadMemoryUpdate, {
-  payload: ThreadMemoryUpdateInput,
-  success: ThreadMemoryUpdateResult,
-  error: memoryErrors,
+  ...retiredThreadMemory,
+  payload: Schema.Struct({ threadId: ThreadId, change: Schema.Unknown }),
 });
 const WsThreadMemorySubscribeRpc = Rpc.make(WS_METHODS.threadMemorySubscribe, {
-  payload: ThreadMemoryInput,
-  success: ThreadMemoryEvent,
-  error: memoryErrors,
+  ...retiredThreadMemory,
   stream: true,
 });
 

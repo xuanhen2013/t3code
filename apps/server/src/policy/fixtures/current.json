@@ -63,6 +63,10 @@
     "idleCompaction": { "value": "off", "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
+    "taskLoopDefaults": {
+      "value": { "developerPresetId": null, "reviewerPresetId": null, "reviewMode": "auto" },
+      "locked": true
+    },
     "modelPresets": { "value": [], "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },

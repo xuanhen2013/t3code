@@ -620,8 +620,15 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
         const instances = providers.instances ?? {};
 
         assert.deepEqual(settings.modelPresets, { value: [], locked: true });
+        const defaults = DEFAULT_SERVER_SETTINGS.taskLoopDefaults;
+        assert.deepEqual(settings.taskLoopDefaults, { value: defaults, locked: true });
         const saved = {
           ...DEFAULT_SERVER_SETTINGS,
+          taskLoopDefaults: {
+            developerPresetId: "preset-saved",
+            reviewerPresetId: "preset-saved",
+            reviewMode: "manual" as const,
+          },
           modelPresets: [
             {
               id: "preset-saved",
@@ -634,6 +641,21 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
         };
         const effective = policy.settings.applyLocks(saved);
         assert.deepEqual(effective.modelPresets, []);
+        assert.deepEqual(effective.taskLoopDefaults, defaults);
+        for (const taskLoopDefaults of [
+          { developerPresetId: "preset-saved" },
+          { reviewerPresetId: "preset-saved" },
+          { reviewMode: "manual" },
+        ]) {
+          assert.deepEqual(policy.settings.vetWrite(effective, effective, { taskLoopDefaults }), {
+            _tag: "Locked",
+            path: "taskLoopDefaults",
+          });
+        }
+        assert.equal(
+          policy.settings.vetWrite(effective, effective, { taskLoopDefaults: defaults })._tag,
+          "Allowed",
+        );
         assert.deepEqual(
           policy.settings.vetWrite(effective, effective, { modelPresets: saved.modelPresets }),
           {

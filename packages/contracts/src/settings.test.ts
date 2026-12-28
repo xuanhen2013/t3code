@@ -67,6 +67,26 @@ describe("model preset settings", () => {
     expect(decodeServerSettingsPatch({ modelPresets: [] }).modelPresets).toEqual([]);
   });
 
+  it("defaults missing partners on older settings and preserves explicit choices", () => {
+    expect(decodeServerSettings({ modelPresets: [preset] }).taskLoopDefaults).toEqual({
+      developerPresetId: null,
+      reviewerPresetId: null,
+      reviewMode: "auto",
+    });
+    const taskLoopDefaults = {
+      developerPresetId: preset.id,
+      reviewerPresetId: null,
+      reviewMode: "manual",
+    };
+    const saved = decodeServerSettings({ modelPresets: [preset], taskLoopDefaults });
+    expect(decodeServerSettings(encodeServerSettings(saved)).taskLoopDefaults).toEqual(
+      taskLoopDefaults,
+    );
+    expect(() =>
+      decodeServerSettingsPatch({ taskLoopDefaults: { reviewMode: "unlimited" } }),
+    ).toThrow();
+  });
+
   it("rejects duplicate identities or Unicode-normalized aliases and invalid preset fields", () => {
     const duplicateAlias = { ...preset, id: "another", alias: "ＡＳＴＲＡ" };
     const duplicateId = { ...preset, alias: "Other" };

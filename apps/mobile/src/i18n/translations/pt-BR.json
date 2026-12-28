@@ -8225,26 +8225,5 @@
   "bb1270b2126e33f3": ["Em ", ["count"], " ambientes"],
   "7411bdeb7cecff5d": ["Desconectar todos os outros clientes em ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Desconectar todos os outros clientes em ", ["count"], " ambientes?"],
-  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."],
-  "1a4b31f59d3a268f": [
-    [
-      "status",
-      "select",
-      { "completed": "Notas compartilhadas lidas", "declined": "Leitura das notas compartilhadas recusada", "failed": "Não foi possível ler as notas compartilhadas", "inProgress": "Lendo notas compartilhadas", "other": "Lendo notas compartilhadas", "stopped": "Leitura das notas compartilhadas interrompida" }
-    ]
-  ],
-  "7ff5e5179f7354c0": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Conteúdo adicionado às notas compartilhadas",
-        "declined": "Adição às notas compartilhadas recusada",
-        "failed": "Não foi possível adicionar conteúdo às notas compartilhadas",
-        "inProgress": "Adicionando conteúdo às notas compartilhadas",
-        "other": "Adicionando conteúdo às notas compartilhadas",
-        "stopped": "Adição às notas compartilhadas interrompida"
-      }
-    ]
-  ]
+  "5effc6199cade99e": ["Os vínculos de outras máquinas param de funcionar: ", ["machines"], "."]
 }

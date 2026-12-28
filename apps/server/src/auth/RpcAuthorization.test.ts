@@ -118,7 +118,7 @@ describe("RPC authorization scopes", () => {
     }
   });
 
-  it("allows readers to inspect and subscribe to shared notes but requires operate scope to edit them", () => {
+  it("keeps the original scope checks for retired thread memory methods", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.threadMemoryGet)).toBe(AuthOrchestrationReadScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.threadMemorySubscribe)).toBe(
       AuthOrchestrationReadScope,
