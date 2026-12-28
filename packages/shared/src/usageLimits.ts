@@ -32,10 +32,11 @@ let creditFormatter: Intl.NumberFormat | undefined;
 
 export function formatCreditBalance(balance: string): string {
   const text = balance.trim();
-  if (!text || text.toLowerCase() === "nan") return "–";
+  if (!text || /^(?:nan|[+-]?infinity)$/i.test(text)) return "–";
   const value = Number(text);
-  if (!Number.isFinite(value) || value < 0) return text;
-  if (value > 0 && value < 0.01) return "<0.01";
+  if (!Number.isFinite(value)) return text;
+  if (value === 0) return "0";
+  if (Math.abs(value) < 0.01) return value < 0 ? "-<0.01" : "<0.01";
   creditFormatter ??= new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
   return creditFormatter.format(value);
 }

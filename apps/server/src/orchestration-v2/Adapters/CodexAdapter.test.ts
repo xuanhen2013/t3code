@@ -800,7 +800,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
-  it.effect("publishes changed and cleared credits without a window change", () =>
+  it.effect("retains credits through sparse and serde-null notifications", () =>
     Effect.gen(function* () {
       const updates: Array<
         Parameters<NonNullable<CodexAdapter.CodexAdapterOptions["onUsageLimits"]>>[0]
@@ -823,17 +823,72 @@ describe("CodexAdapter session lifecycle & initialize", () => {
         rateLimits: { limitId: "codex_bengalfox", credits: { hasCredits: true, unlimited: true } },
       });
       yield* controller.emitNotification("account/rateLimits/updated", {
-        rateLimits: { credits: null },
+        rateLimits: {
+          limitId: "codex",
+          limitName: null,
+          normalModelSlug: null,
+          primary: null,
+          secondary: null,
+          credits: null,
+          individualLimit: null,
+          spendControlReached: null,
+          planType: null,
+          rateLimitReachedType: null,
+        },
       });
-      assert.lengthOf(updates, 3);
+      yield* controller.emitNotification("account/rateLimits/updated", { rateLimits: {} });
+      yield* controller.emitNotification("account/rateLimits/updated", {
+        rateLimits: { credits: { hasCredits: true, unlimited: false, balance: "9.50" } },
+      });
+      assert.lengthOf(updates, 2);
       assert.deepStrictEqual(updates[1]?.windows, []);
       assert.deepStrictEqual(updates[1]?.credits, {
         hasCredits: true,
         unlimited: false,
         balance: "9.50",
       });
-      assert.deepStrictEqual(updates[2]?.windows, []);
-      assert.isNull(updates[2]?.credits);
+      assert.isFalse(updates.some((update) => update.credits === null));
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("publishes an authoritative credit clear and a later repeated balance", () =>
+    Effect.gen(function* () {
+      const updates: Array<
+        Parameters<NonNullable<CodexAdapter.CodexAdapterOptions["onUsageLimits"]>>[0]
+      > = [];
+      const balance = { hasCredits: true, unlimited: false, balance: "10" };
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "credit-read-clear",
+        onUsageLimits: (update) => Effect.sync(() => void updates.push(update)),
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            controller.completeTurn({
+              threadId,
+              turnId,
+              status: "failed",
+              error: { message: "Usage limit reached", codexErrorInfo: "usageLimitExceeded" },
+            }),
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "account/rateLimits/read"
+              ? Effect.succeed({
+                  rateLimits: {
+                    limitId: "codex",
+                    primary: { usedPercent: 100, resetsAt: 2_000_000_000 },
+                    credits: null,
+                  },
+                })
+              : fallback(),
+        },
+      });
+      yield* controller.emitNotification("account/rateLimits/updated", {
+        rateLimits: { limitId: "codex", credits: balance },
+      });
+      yield* thread.turn("Continue.");
+      assert.isNull(updates.at(-1)?.credits);
+      yield* controller.emitNotification("account/rateLimits/updated", {
+        rateLimits: { limitId: "codex", credits: balance },
+      });
+      assert.deepStrictEqual(updates.at(-1)?.credits, balance);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -4867,9 +4922,11 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
                       rateLimits: {
                         limitId: "premium",
                         primary: { usedPercent: 100 },
-                        credits: readCredits,
+                        credits: { hasCredits: true, unlimited: true, balance: "999" },
                       },
-                      rateLimitsByLimitId: { codex: exhaustedAllowance },
+                      rateLimitsByLimitId: {
+                        codex: { ...exhaustedAllowance, credits: readCredits },
+                      },
                     }),
                   ),
                 );
@@ -4878,9 +4935,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
                 rateLimits: {
                   limitId: "premium",
                   primary: { usedPercent: 100 },
-                  credits: readCredits,
+                  credits: { hasCredits: true, unlimited: true, balance: "999" },
                 },
-                rateLimitsByLimitId: { codex: exhaustedAllowance },
+                rateLimitsByLimitId: { codex: { ...exhaustedAllowance, credits: readCredits } },
               });
             },
           },
@@ -4904,6 +4961,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         if (mode === "first-request-reset") {
           assert.equal(terminal.failure.resetAt, allowanceResetAt);
           assert.deepStrictEqual(usageUpdates.at(-1)?.credits, readCredits);
+          assert.isFalse(usageUpdates.some((update) => update.credits?.balance === "999"));
         }
         if (mode === "newer-reset-during-read") {
           assert.equal(terminal.failure.resetAt, "2033-05-20T11:06:40.000Z");

@@ -19,7 +19,10 @@ import {
   matchComposerThreadItems,
 } from "@t3tools/client-runtime/composerThreadItems";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
-import type { ForkLatest } from "@t3tools/client-runtime/state/composer-dispatch";
+import {
+  type ForkLatest,
+  withUsageLimitsAlias,
+} from "@t3tools/client-runtime/state/composer-dispatch";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
@@ -231,7 +234,14 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Start a fresh session")),
     });
   }
-  for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
+  const { commands, alias } = withUsageLimitsAlias(
+    input.selectedProviderStatus?.slashCommands ?? [],
+    input.offersUsageLimits,
+  );
+  if (alias && alias.command.includes(query)) {
+    items.push({ id: "cmd:usage", type: "slash-command", ...alias });
+  }
+  for (const command of commands) {
     if (!foldSearchText(command.name).includes(query)) continue;
     if (command.name.toLowerCase() === "fork") continue;
     if (command.name === "clear" && input.offersFreshSession) continue;
@@ -963,8 +973,9 @@ export function useComposerCommandMenu({
       return;
     }
     if (
-      item.type === "provider-slash-command" &&
-      item.command.name === USAGE_LIMITS_COMMAND.name &&
+      ((item.type === "slash-command" && item.command === "usage") ||
+        (item.type === "provider-slash-command" &&
+          item.command.name === USAGE_LIMITS_COMMAND.name)) &&
       onUsageLimits
     ) {
       clearTrigger();

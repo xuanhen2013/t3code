@@ -168,6 +168,7 @@ describe("resolveUsageLimitsAfterProbe", () => {
       };
       const resolved = resolveUsageLimitsAfterProbe({ published: live, probed: olderProbe });
       expect(resolved?.credits).toEqual(expected);
+      expect(Object.hasOwn(resolved!, "credits")).toBe(expected !== undefined);
       expect(resolved?.windows).toEqual(olderProbe.windows);
     },
   );
@@ -194,12 +195,49 @@ describe("resolveUsageLimitsAfterProbe", () => {
       checkedAt: live.checkedAt,
       windows: live.windows,
     });
+    expect(
+      Object.hasOwn(resolveUsageLimitsAfterProbe({ published: live, probed })!, "credits"),
+    ).toBe(false);
 
     const sameTime = { ...probed, checkedAt: live.checkedAt };
     const newer = { ...probed, checkedAt: "2026-09-03T12:00:06.000Z" };
     expect(resolveUsageLimitsAfterProbe({ published: live, probed: sameTime })).toEqual(sameTime);
     expect(resolveUsageLimitsAfterProbe({ published: live, probed: newer })).toEqual(newer);
   });
+
+  it.each(["2026-09-03T12:00:00Z", "2026-09-03T14:00:00+02:00"])(
+    "compares actual instants when a stream and a probe use different ISO offsets (base %s)",
+    (baseTime) => {
+      const base = {
+        checkedAt: baseTime,
+        windows: [session, weekly],
+        credits: { hasCredits: true, unlimited: false, balance: "10" },
+      };
+      const live = applyUsageLimitsUpdate({
+        previous: base,
+        checkedAt: "2026-09-03T07:00:05-05:00",
+        update: {
+          windows: [{ ...session, usedPercent: 95 }],
+          credits: { hasCredits: true, unlimited: false, balance: "9" },
+        },
+      });
+      const probed = {
+        ...base,
+        checkedAt: "2026-09-03T12:00:03Z",
+        windows: [
+          { ...session, usedPercent: 10 },
+          { ...weekly, usedPercent: 62 },
+        ],
+        credits: { hasCredits: true, unlimited: false, balance: "11" },
+      };
+      const resolved = resolveUsageLimitsAfterProbe({ published: live, probed });
+      expect(resolved?.windows).toEqual([
+        { ...session, usedPercent: 95 },
+        { ...weekly, usedPercent: 62 },
+      ]);
+      expect(resolved?.credits?.balance).toBe("9");
+    },
+  );
 
   it("keeps the last good windows through a failed probe but not an unsupported one", () => {
     const failed = { checkedAt, windows: [], unavailable: { reason: "probeFailed" as const } };

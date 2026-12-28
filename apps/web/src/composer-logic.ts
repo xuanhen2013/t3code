@@ -32,6 +32,7 @@ export type ComposerSlashCommand =
   | "secret"
   | "side"
   | "btw"
+  | "usage"
   | "clear"
   | "fork"
   | "wrapped";

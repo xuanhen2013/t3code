@@ -94,7 +94,7 @@ export function usageReports(provider: ServerProvider): UsageReport[] {
     planUsageWindows(provider.driver, limits.windows),
     (w) => updateTimes.get(w),
   )) {
-    if (checkedAt && (!probe || checkedAt > probe.checkedAt))
+    if (checkedAt && (!probe || Date.parse(checkedAt) > Date.parse(probe.checkedAt)))
       reports.push({ ...provider, partial: true, usageLimits: { checkedAt, windows } });
   }
   return reports;
@@ -209,37 +209,33 @@ export function resolveUsageLimitsAfterProbe(input: {
   )
     return probed;
   if (probed?.unavailable?.reason === "probeFailed") return published;
-  if (
-    probed &&
-    !probed.unavailable &&
-    !probed.needsUsageAccess &&
-    Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)
-  ) {
+  if (!probed || probed.unavailable || probed.needsUsageAccess) return probed;
+  const probedAt = Date.parse(probed.checkedAt);
+  if (Date.parse(published.checkedAt) > probedAt) {
+    const { credits: probedCredits, ...probedBase } = probed;
+    let { windows, credits } = published;
     // A tick during a probe supersedes only the fields it updated, including a credit clear.
     if (
       previous !== undefined &&
-      (!previous || previous.unavailable || previous.checkedAt < probed.checkedAt)
+      (!previous || previous.unavailable || Date.parse(previous.checkedAt) < probedAt)
     ) {
       const merged = new Map(probed.windows.map((window) => [window.id, window]));
       for (const window of published.windows) {
-        if ((updateTimes.get(window) ?? "") > probed.checkedAt) merged.set(window.id, window);
+        const updatedAt = updateTimes.get(window);
+        if (updatedAt !== undefined && Date.parse(updatedAt) > probedAt)
+          merged.set(window.id, window);
       }
-      const windows = sortWindows(merged.values());
+      windows = sortWindows(merged.values());
       const creditsAt = streamed?.creditsAt;
-      const keepCredits = creditsAt !== undefined && creditsAt > probed.checkedAt;
+      const keepCredits = creditsAt !== undefined && Date.parse(creditsAt) > probedAt;
+      if (!keepCredits) credits = probedCredits;
       probes.set(windows, { original: probed, creditsAt: keepCredits ? creditsAt : undefined });
-      return {
-        ...probed,
-        checkedAt: published.checkedAt,
-        windows,
-        ...(keepCredits ? { credits: published.credits } : {}),
-      };
     }
     return {
-      ...probed,
+      ...probedBase,
       checkedAt: published.checkedAt,
-      windows: published.windows,
-      credits: published.credits,
+      windows,
+      ...(credits !== undefined ? { credits } : {}),
     };
   }
   return probed;

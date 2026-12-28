@@ -1,6 +1,27 @@
 import { expect, it } from "vite-plus/test";
 
-import { compactionBlocksSteering, composerRunsDraftLocally } from "./composerDispatch.ts";
+import {
+  compactionBlocksSteering,
+  composerRunsDraftLocally,
+  withUsageLimitsAlias,
+} from "./composerDispatch.ts";
+
+it("offers the usage alias from advertised limits or an explicit availability flag", () => {
+  const provider = { name: "usage", description: "Provider command" };
+  const canonical = { name: "usage-limits", description: "Show limits" };
+  const inferred = withUsageLimitsAlias([provider, canonical]);
+  expect(inferred.alias).toMatchObject({ command: "usage", description: "Show limits" });
+  expect(inferred.commands).toEqual([canonical]);
+  expect(withUsageLimitsAlias([provider], true)).toMatchObject({
+    commands: [],
+    alias: { command: "usage" },
+  });
+  expect(withUsageLimitsAlias([provider, canonical], false)).toEqual({
+    commands: [provider, canonical],
+    alias: null,
+  });
+  expect(withUsageLimitsAlias([provider]).alias).toBeNull();
+});
 
 it("blocks steering for explicit compaction, and for automatic compaction unless the provider takes steers then", () => {
   const during = (
@@ -65,11 +86,20 @@ it("treats only the commands the composer runs itself as local", () => {
     freshSession: true,
     fork: true,
   };
-  for (const text of ["/btw why?", "/usage-limits", "/feedback slow", "/clear", "/fork"]) {
+  for (const text of [
+    "/btw why?",
+    "/usage",
+    "/usage-limits",
+    "/feedback slow",
+    "/clear",
+    "/fork",
+  ]) {
     expect(composerRunsDraftLocally({ ...all, text })).toBe(true);
     expect(composerRunsDraftLocally({ ...none, text })).toBe(false);
   }
   expect(composerRunsDraftLocally({ ...all, text: "fix the bug" })).toBe(false);
+  expect(composerRunsDraftLocally({ ...all, text: "/usage-api" })).toBe(false);
+  expect(composerRunsDraftLocally({ ...all, text: "/usage extra" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/clear" })).toBe(false);
   expect(composerRunsDraftLocally({ ...all, holdsOnlyText: false, text: "/side why?" })).toBe(true);
 });

@@ -5,6 +5,7 @@ import {
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
+import { withUsageLimitsAlias } from "@t3tools/client-runtime/state/composer-dispatch";
 import {
   type ComposerEnvironmentCandidate,
   matchComposerEnvironmentItems,
@@ -309,7 +310,7 @@ function slashItems(input: {
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
   const local = (
-    command: "side" | "btw" | "clear" | "fork" | "usage" | "secret" | "wrapped",
+    command: "side" | "btw" | "clear" | "fork" | "secret" | "wrapped",
     description: string,
   ) => {
     if (command.includes(query)) {
@@ -337,20 +338,24 @@ function slashItems(input: {
     local("clear", resolve(msg("Start a fresh session")));
   }
   if (input.atPromptStart && input.provider) {
-    const commands = getProviderSlashCommandsForSlashMenu(
+    const { commands, alias } = withUsageLimitsAlias(
       resolveProviderSlashCommandsForCwd(input.provider, input.cwd),
+      input.local.offersUsageLimits,
+    );
+    if (alias && USAGE_LIMITS_COMMAND.name.includes(query)) {
+      items.push({ id: "cmd:usage", type: "command", ...alias });
+    }
+    const providerCommands = getProviderSlashCommandsForSlashMenu(
+      commands,
       visibleSkills,
       input.provider.driver,
     );
-    for (const command of commands) {
+    for (const command of providerCommands) {
       if (!foldSearchText(command.name).includes(query)) continue;
       if (command.name.toLowerCase() === "fork") continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
-      if (command.name === USAGE_LIMITS_COMMAND.name) {
-        if (input.local.offersUsageLimits) local("usage", command.description ?? "");
-        continue;
-      }
+      if (command.name === USAGE_LIMITS_COMMAND.name) continue;
       if (command.name === "compact" && !input.local.hasCompactableConversation) continue;
       if (!input.hasThread && input.provider.driver === "codex" && command.name === "feedback") {
         continue;

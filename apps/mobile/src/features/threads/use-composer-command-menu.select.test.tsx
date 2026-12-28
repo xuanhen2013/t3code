@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Atom from "effect/reactivity/Atom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -66,6 +67,57 @@ import {
   setComposerContextImporting,
 } from "../../state/use-composer-drafts";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+
+it("selects local /usage ahead of similarly named skills", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.mocked(serverEnvironment.providersValueAtom).mockReturnValue(Atom.make(null));
+  const onUsageLimits = vi.fn();
+  const onChangeDraftMessage = vi.fn();
+  let menu: ReturnType<typeof useComposerCommandMenu> | undefined;
+  function Probe() {
+    menu = useComposerCommandMenu({
+      draftMessage: "/usage",
+      ownerKey: "draft",
+      environmentId: EnvironmentId.make("env"),
+      projectCwd: null,
+      hasThread: true,
+      hasCompactableConversation: false,
+      offersUsageLimits: true,
+      selectedProviderStatus: {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-09-03T12:00:00.000Z",
+        models: [],
+        slashCommands: [{ name: "usage" }, { name: "usage-limits" }],
+        skills: [
+          { name: "usage", path: "/skills/usage/SKILL.md", enabled: true },
+          { name: "usage-api", path: "/skills/usage-api/SKILL.md", enabled: true },
+        ],
+      },
+      onChangeDraftMessage,
+      onUsageLimits,
+      onOpenModelPicker: vi.fn(),
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  const items = menu?.items ?? [];
+  expect(items[0]).toMatchObject({ type: "slash-command", command: "usage" });
+  expect(items.map((item) => item.id)).toContain("skill:usage-api");
+  expect(items.map((item) => item.id)).not.toContain("pcmd:usage");
+  const first = items[0];
+  if (!first) throw new Error("Expected /usage");
+  await act(async () => menu?.onSelect(first));
+  expect(onUsageLimits).toHaveBeenCalledOnce();
+  expect(onChangeDraftMessage).toHaveBeenCalledWith("");
+  act(() => root.unmount());
+});
 
 it.each([":", "$", ":range", ":timeout"])(
   "%s selects a skill without replacing a later selection",

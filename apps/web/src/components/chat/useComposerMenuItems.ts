@@ -1,4 +1,5 @@
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { withUsageLimitsAlias } from "@t3tools/client-runtime/state/composer-dispatch";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   legacyThreadPullRequestKey,
@@ -86,6 +87,7 @@ export function useComposerMenuItems({
   threadPullRequests,
   sideChatAvailable,
   sideChatDisabledReason,
+  offersUsageLimits,
   freshSessionAvailable,
   forkAvailable,
   secretAvailable,
@@ -109,6 +111,7 @@ export function useComposerMenuItems({
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
+  readonly offersUsageLimits: boolean;
   readonly freshSessionAvailable: boolean;
   readonly forkAvailable: boolean;
   readonly secretAvailable: boolean;
@@ -313,6 +316,10 @@ export function useComposerMenuItems({
       return matches.length ? [...matches, ...files, ...others] : [...others, ...files];
     }
     if (composerTrigger.kind === "slash-command") {
+      const { commands, alias } = withUsageLimitsAlias(
+        selectedProviderSlashCommands,
+        offersUsageLimits,
+      );
       const builtInSlashCommandItems = [
         {
           id: "slash:model",
@@ -357,6 +364,7 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
+        ...(alias ? [{ id: "slash:usage", type: "slash-command", ...alias } as const] : []),
         ...(forkAvailable
           ? ([
               {
@@ -385,7 +393,7 @@ export function useComposerMenuItems({
         showSkillsInSlashMenu,
       );
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
-        selectedProviderSlashCommands,
+        commands,
         selectedProviderSkills,
         selectedProvider,
         showSkillsInSlashMenu,

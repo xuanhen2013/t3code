@@ -35,6 +35,10 @@ export interface CodexRateLimitSnapshot {
   } | null;
 }
 
+export interface CodexRateLimitOptions {
+  readonly authoritative?: boolean;
+}
+
 export interface CodexResetCreditsSummary {
   readonly availableCount: number;
   readonly credits?: ReadonlyArray<{
@@ -120,6 +124,11 @@ function codexCredits(
   };
 }
 
+// Codex serializes missing credits as null on token ticks. Only a full read can clear them.
+function reportedCredits(snapshot: CodexRateLimitSnapshot, options?: CodexRateLimitOptions) {
+  return options?.authoritative === true ? snapshot.credits : (snapshot.credits ?? undefined);
+}
+
 function codexResetCreditsToContract(
   summary: CodexResetCreditsSummary | null | undefined,
 ): ServerProviderResetCredits | undefined {
@@ -140,7 +149,11 @@ export function mainCodexRateLimits(
   snapshot: CodexRateLimitSnapshot,
   byId: Readonly<Record<string, CodexRateLimitSnapshot>> | null | undefined,
 ): CodexRateLimitSnapshot {
-  const main = byId?.codex ?? snapshot;
+  const main = byId?.codex;
+  if (snapshot.limitId && snapshot.limitId !== "codex") {
+    return main ?? { limitId: snapshot.limitId };
+  }
+  if (!main) return snapshot;
   return main.credits == null && snapshot.credits ? { ...main, credits: snapshot.credits } : main;
 }
 
@@ -168,6 +181,7 @@ export function codexRateLimitsToLimits(input: {
 export function codexRateLimitsToUpdate(
   snapshot: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
+  options?: CodexRateLimitOptions,
 ): ProviderUsageLimitsUpdate | undefined {
   if (snapshot.limitId && snapshot.limitId !== "codex") return undefined;
   const previousWindows = previous ? codexRateLimitsToWindows(previous) : [];
@@ -184,7 +198,7 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
-  const credits = codexCredits(snapshot.credits);
+  const credits = codexCredits(reportedCredits(snapshot, options));
   if (credits !== undefined && !Equal.equals(credits, codexCredits(previous?.credits))) {
     return { windows, credits };
   }
@@ -208,10 +222,11 @@ export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerE
 export function mergeCodexRateLimits(
   previous: CodexRateLimitSnapshot | undefined,
   update: CodexRateLimitSnapshot,
+  options?: CodexRateLimitOptions,
 ): CodexRateLimitSnapshot | undefined {
   // Model-specific snapshots must not overwrite the main allowance.
   if (update.limitId && update.limitId !== "codex") return previous;
-  if (!previous) return update;
+  const credits = reportedCredits(update, options);
   return {
     ...previous,
     ...(update.limitId !== undefined ? { limitId: update.limitId } : {}),
@@ -221,7 +236,7 @@ export function mergeCodexRateLimits(
       : {}),
     ...(update.primary !== undefined ? { primary: update.primary } : {}),
     ...(update.secondary !== undefined ? { secondary: update.secondary } : {}),
-    ...(update.credits !== undefined ? { credits: update.credits } : {}),
+    ...(credits !== undefined ? { credits } : {}),
     ...(update.individualLimit !== undefined ? { individualLimit: update.individualLimit } : {}),
   };
 }

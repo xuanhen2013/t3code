@@ -35,9 +35,18 @@ describe("credit balances", () => {
     ["53096.0039175000", "53,096"],
     [" 123.4500 ", "123.45"],
     ["0", "0"],
+    ["-0", "0"],
     ["0.004", "<0.01"],
+    ["-0.004", "-<0.01"],
+    ["-12.3400000000", "-12.34"],
     ["unknown", "unknown"],
     ["NaN", "–"],
+    ["Infinity", "–"],
+    ["+Infinity", "–"],
+    ["-Infinity", "–"],
+    ["infinity", "–"],
+    ["+infinity", "–"],
+    ["-infinity", "–"],
   ])("formats %s as %s", (balance, expected) => {
     expect(formatCreditBalance(balance)).toBe(expected);
   });

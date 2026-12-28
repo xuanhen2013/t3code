@@ -157,10 +157,34 @@ describe("codexRateLimitsToLimits", () => {
       }).credits,
     ).toEqual({ hasCredits: true, unlimited: false });
   });
+
+  it("does not use model-specific credits as the main Codex balance", () => {
+    const snapshot = {
+      limitId: "codex_bengalfox",
+      credits: { hasCredits: true, unlimited: true, balance: "999" },
+    };
+    expect(codexRateLimitsToLimits({ checkedAt, snapshot }).credits).toBeUndefined();
+    expect(
+      codexRateLimitsToLimits({
+        checkedAt,
+        snapshot,
+        rateLimitsByLimitId: { codex: { primary: { usedPercent: 20 } } },
+      }).credits,
+    ).toBeUndefined();
+    expect(
+      codexRateLimitsToLimits({
+        checkedAt,
+        snapshot,
+        rateLimitsByLimitId: {
+          codex: { credits: { hasCredits: true, unlimited: false, balance: "10" } },
+        },
+      }).credits,
+    ).toEqual({ hasCredits: true, unlimited: false, balance: "10" });
+  });
 });
 
 describe("codexRateLimitsToUpdate", () => {
-  it("emits credits-only changes and explicit clears, but not repeated or model-specific credits", () => {
+  it("emits credits-only changes and authoritative clears, but not repeated or model-specific credits", () => {
     const primary = { usedPercent: 19, windowDurationMins: 300 };
     const previous = { primary, credits: { hasCredits: true, unlimited: false, balance: "10" } };
     const changed = { primary, credits: { hasCredits: true, unlimited: false, balance: " 9.50 " } };
@@ -168,9 +192,34 @@ describe("codexRateLimitsToUpdate", () => {
       windows: [],
       credits: { hasCredits: true, unlimited: false, balance: "9.50" },
     });
-    expect(codexRateLimitsToUpdate({ credits: null }, previous)).toEqual({
+    expect(codexRateLimitsToUpdate({ credits: null }, previous)).toBeUndefined();
+    expect(codexRateLimitsToUpdate({}, previous)).toBeUndefined();
+    expect(codexRateLimitsToUpdate({ credits: null }, previous, { authoritative: true })).toEqual({
       windows: [],
       credits: null,
+    });
+    expect(
+      codexRateLimitsToUpdate({ credits: null }, { credits: null }, { authoritative: true }),
+    ).toBeUndefined();
+    expect(
+      codexRateLimitsToUpdate(
+        { primary: { ...primary, usedPercent: 20 }, credits: null },
+        previous,
+      ),
+    ).toEqual({
+      windows: [
+        {
+          id: "primary",
+          kind: "session",
+          label: "Session",
+          usedPercent: 20,
+          windowDurationMins: 300,
+        },
+      ],
+    });
+    expect(codexRateLimitsToUpdate(previous, { ...previous, credits: null })).toEqual({
+      windows: [],
+      credits: previous.credits,
     });
     expect(codexRateLimitsToUpdate(previous, previous)).toBeUndefined();
     expect(
@@ -248,7 +297,8 @@ describe("codexRateLimitsToUpdate", () => {
 });
 
 describe("mergeCodexRateLimits", () => {
-  it("retains omitted credits, replaces objects, and clears an explicit null", () => {
+  it("retains sparse notification credits and permits an authoritative clear", () => {
+    expect(mergeCodexRateLimits(undefined, { credits: null })).toEqual({});
     const previous = {
       primary: { usedPercent: 25 },
       credits: { hasCredits: true, unlimited: false, balance: "10" },
@@ -257,7 +307,25 @@ describe("mergeCodexRateLimits", () => {
     expect(mergeCodexRateLimits(previous, { credits: undefined })).toEqual(previous);
     const changed = mergeCodexRateLimits(previous, { credits: replacement });
     expect(changed?.credits).toEqual(replacement);
-    expect(mergeCodexRateLimits(changed, { credits: null })?.credits).toBeNull();
+    const serdeNotification = {
+      limitId: "codex",
+      primary: null,
+      secondary: null,
+      credits: null,
+      individualLimit: null,
+      planType: null,
+      rateLimitReachedType: null,
+    };
+    const retained = mergeCodexRateLimits(changed, serdeNotification);
+    expect(retained?.credits).toEqual(replacement);
+    expect(codexRateLimitsToUpdate(serdeNotification, changed)).toBeUndefined();
+    expect(codexRateLimitsToUpdate({ credits: replacement }, retained)).toBeUndefined();
+    const cleared = mergeCodexRateLimits(retained, { credits: null }, { authoritative: true });
+    expect(cleared?.credits).toBeNull();
+    expect(codexRateLimitsToUpdate({ credits: replacement }, cleared)).toEqual({
+      windows: [],
+      credits: replacement,
+    });
   });
 
   it("updates monthly credit usage, retains it when omitted, and clears an explicit null", () => {

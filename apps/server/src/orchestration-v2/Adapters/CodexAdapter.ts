@@ -48,6 +48,7 @@ import {
   codexTimeZone,
   codexUsageLimitResetAt,
   activeCodexUsageLimit,
+  type CodexRateLimitOptions,
   type CodexRateLimitSnapshot,
 } from "../../provider/codexUsageLimits.ts";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
@@ -6454,10 +6455,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const publishUsageLimits = Effect.fnUntraced(function* (
           snapshot: CodexRateLimitSnapshot,
           previous: CodexRateLimitSnapshot | undefined,
+          options?: CodexRateLimitOptions,
         ) {
           // A running app-server can still report the previous login's allowance.
           if (!adapterOptions.onUsageLimits || !isUsageLoginCurrent()) return;
-          const update = codexRateLimitsToUpdate(snapshot, previous);
+          const update = codexRateLimitsToUpdate(snapshot, previous, options);
           if (update) {
             const checkedAt = DateTime.formatIso(yield* DateTime.now);
             yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
@@ -6498,11 +6500,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             .request("account/rateLimits/read", null)
             .pipe(Effect.timeout("10 seconds"));
           const read = mainCodexRateLimits(response.rateLimits, response.rateLimitsByLimitId);
+          const options = { authoritative: true };
           // A notification that landed during the read is newer than it.
           const previous = yield* Ref.getAndUpdate(rateLimitSnapshot, (current) =>
-            current === sent ? mergeCodexRateLimits(current, read) : current,
+            current === sent ? mergeCodexRateLimits(current, read, options) : current,
           );
-          if (previous === sent) yield* publishUsageLimits(read, previous);
+          if (previous === sent) yield* publishUsageLimits(read, previous, options);
         }).pipe(
           // The terminal waits on this read, so no failure may skip it; interruption ends both.
           Effect.catchCauseIf(

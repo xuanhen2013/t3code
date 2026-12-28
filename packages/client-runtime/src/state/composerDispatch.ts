@@ -1,9 +1,10 @@
+import type { ServerProviderSlashCommand } from "@t3tools/contracts/server";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
-import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
+import { isUsageLimitsCommand, USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import { msg } from "gt-i18n";
 
 import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
@@ -15,6 +16,23 @@ export type ForkLatest = (consumeCommand: () => boolean) => Promise<void>;
 
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
+
+/** Keep /usage local. Only /usage-limits is advertised to compatible clients by the server. */
+export function withUsageLimitsAlias(
+  commands: ReadonlyArray<ServerProviderSlashCommand>,
+  offersUsageLimits?: boolean,
+) {
+  const advertised = commands.find((command) => command.name === USAGE_LIMITS_COMMAND.name);
+  if (!(offersUsageLimits ?? advertised !== undefined)) return { commands, alias: null };
+  return {
+    commands: commands.filter((command) => command.name.toLowerCase() !== "usage"),
+    alias: {
+      command: "usage",
+      label: "/usage",
+      description: advertised?.description ?? USAGE_LIMITS_COMMAND.description,
+    } as const,
+  };
+}
 
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;

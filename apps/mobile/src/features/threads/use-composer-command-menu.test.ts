@@ -86,6 +86,31 @@ describe("mobile slash commands", () => {
     expect(build(false)).toEqual(["pcmd:clear"]);
     expect(build(true, false)).toEqual([]);
   });
+
+  it("offers /usage locally only when limits are available, without hiding /usage-limits", () => {
+    const status = {
+      driver: ProviderDriverKind.make("codex"),
+      slashCommands: [
+        { name: "usage", description: "Provider usage" },
+        { name: "usage-limits", description: "Show limits" },
+      ],
+    };
+    const build = (offersUsageLimits: boolean) =>
+      buildComposerSlashCommandItems({
+        query: "usage",
+        atMessageStart: true,
+        hasThread: true,
+        offersUsageLimits,
+        selectedProviderStatus: status,
+      });
+    const available = build(true);
+    expect(available[0]).toMatchObject({ type: "slash-command", command: "usage" });
+    expect(available.some((item) => item.id === "pcmd:usage")).toBe(false);
+    expect(available.some((item) => item.id === "pcmd:usage-limits")).toBe(true);
+    const unavailable = build(false);
+    expect(unavailable.some((item) => item.id === "pcmd:usage")).toBe(true);
+    expect(unavailable.some((item) => item.id === "cmd:usage")).toBe(false);
+  });
 });
 
 describe("mobile model mentions", () => {

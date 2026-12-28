@@ -925,6 +925,69 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   );
 });
 
+it.each([
+  { available: true, sameNamedSkill: true },
+  { available: true, sameNamedSkill: false },
+  { available: false, sameNamedSkill: false },
+])(
+  "offers /usage ahead of skills only when limits are available ($available, skill $sameNamedSkill)",
+  async ({ available, sameNamedSkill }) => {
+    const thread = threadWithHistory(`usage-menu-${available}-${sameNamedSkill}`, 1);
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      providers: [
+        {
+          ...CODEX_PROVIDER,
+          slashCommands: [
+            { name: "usage", description: "Provider usage command" },
+            { name: "usage-limits", description: "Show limits" },
+          ],
+          skills: [
+            ...(sameNamedSkill
+              ? [{ name: "usage", path: "/skills/usage/SKILL.md", enabled: true }]
+              : []),
+            { name: "usage-api", path: "/skills/usage-api/SKILL.md", enabled: true },
+          ],
+          ...(available
+            ? {
+                usageLimits: {
+                  checkedAt: "2026-09-03T12:00:00.000Z",
+                  windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 20 }],
+                  credits: { hasCredits: true, unlimited: false, balance: "53096" },
+                },
+              }
+            : {}),
+        },
+      ],
+    });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+    await expect.element(editor).toBeVisible();
+    await userEvent.click(editor);
+    await insertText("/usage");
+    const menu = page.getByRole("listbox", { name: "Commands" });
+    await expect.element(menu).toBeVisible();
+    await vi.waitFor(() => {
+      const ids = Array.from(menu.element().querySelectorAll("[data-composer-item-id]"), (item) =>
+        item.getAttribute("data-composer-item-id"),
+      );
+      expect(ids[0]).toBe(available ? "slash:usage" : "provider-slash-command:codex:usage");
+      expect(ids).toContain("skill:codex:usage-api");
+      if (available) {
+        if (sameNamedSkill) expect(ids).toContain("skill:codex:usage");
+        expect(ids).not.toContain("provider-slash-command:codex:usage");
+        expect(ids).toContain("provider-slash-command:codex:usage-limits");
+      }
+    });
+    if (available) {
+      const commandsBefore = [...dispatchedCommands()];
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByText("Credit balance · 53,096")).toBeVisible();
+      expect(dispatchedCommands()).toEqual(commandsBefore);
+    }
+  },
+);
+
 it("/fork from the command menu leaves a draft with an image alone, as sending /fork does", async () => {
   await page.viewport(1400, 900);
   const thread = threadWithHistory("fork-attachments", 1);
