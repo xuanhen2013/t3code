@@ -83,6 +83,8 @@ import {
   type LegendListRef,
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
+import { taskLoopHistory } from "../taskLoop/taskLoop.logic";
+import { Button } from "../ui/button";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
@@ -314,6 +316,7 @@ interface MessagesTimelineProps {
 
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
+  taskLoopThrough?: MessageId | null;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
@@ -454,7 +457,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingUser = null,
   awaitingRequestId = null,
   listRef,
-  timelineEntries,
+  timelineEntries: allEntries,
+  taskLoopThrough = null,
   findOpen = false,
   findExpanded = false,
   findQuery = "",
@@ -523,6 +527,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const contentInsetEndAdjustment =
     previewEndInset == null ? composerInsetEnd : Math.max(composerInsetEnd, previewEndInset);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
+  const history = taskLoopHistory(allEntries, taskLoopThrough);
+  const [expandedThrough, setExpandedThrough] = useState<MessageId | null>(null);
+  const showHistory = expandedThrough === taskLoopThrough || findOpen || citationRequest !== null;
+  const timelineEntries = history && !showHistory ? history.remaining : allEntries;
   // LegendList keys its WeakMap size cache by keyExtractor; a per-mount instance lets
   // unmounted timelines and their detached DOM be collected.
   const [keyExtractor] = useState(createTimelineKeyExtractor);
@@ -881,6 +889,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const empty =
+    history === null &&
     rows.length === 0 &&
     unmatchedPendingApprovals.length === 0 &&
     !isWorking &&
@@ -1634,6 +1643,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
+      {history && (
+        <div className="chat-content-lane flex justify-center py-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs-multiline"
+            data-testid="task-loop-history"
+            aria-expanded={showHistory}
+            onClick={() => setExpandedThrough(showHistory ? null : taskLoopThrough)}
+          >
+            {gt`Earlier exploration (${{ count: history.count }} messages) · Context isolated`}
+            <span className="font-semibold">{showHistory ? gt`Collapse` : gt`Show history`}</span>
+          </Button>
+        </div>
+      )}
     </>
   );
 

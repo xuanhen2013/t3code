@@ -28,6 +28,7 @@ export interface WorkspaceBaseline {
 }
 
 interface SaveOptions {
+  readonly challengeDraft?: string;
   readonly workspace?: string;
   readonly baseline?: WorkspaceBaseline;
   readonly rememberRecipe?: boolean;
@@ -45,6 +46,7 @@ export class TaskLoopStore extends Context.Service<
     readonly getByThread: (input: { readonly threadId: ThreadId }) => Result<TaskLoopRun | null>;
     readonly recipe: (projectId: ProjectId) => Result<TaskLoopProjectRecipe | null>;
     readonly baseCard: (id: string) => Result<TaskCardContent | null>;
+    readonly challengeDraft: (id: string) => Result<string | undefined>;
     readonly workspace: (id: string) => Result<string | null>;
     readonly recoveryCandidates: Result<readonly TaskLoopRun[]>;
     readonly isProtected: (id: ThreadId) => boolean;
@@ -274,6 +276,12 @@ const make = Effect.gen(function* () {
             createdAt: run.updatedAt,
           };
           connection.prepare("INSERT INTO steps VALUES (?,?,?)").run(id, revision, encode(step));
+          if (options.challengeDraft)
+            connection
+              .prepare("INSERT INTO snapshots VALUES (?,?,'draft',?)")
+              .run(id, revision, options.challengeDraft);
+          if (terminal || run.card)
+            connection.prepare("DELETE FROM snapshots WHERE run_id=? AND kind='draft'").run(id);
           if (options.baseline)
             connection
               .prepare("INSERT INTO snapshots VALUES (?,?,'baseline',?)")
@@ -329,6 +337,14 @@ const make = Effect.gen(function* () {
       }),
     ),
     isProtected: (id) => protectedThreads.has(id),
+    challengeDraft: Effect.fn("TaskLoopStore.challengeDraft")((id: string) =>
+      read(() => {
+        const text = db
+          ?.prepare("SELECT payload FROM snapshots WHERE run_id=? AND kind='draft'")
+          .get(id)?.payload;
+        return typeof text === "string" ? text : undefined;
+      }),
+    ),
     workspace: Effect.fn("TaskLoopStore.workspace")((id: string) =>
       read(() => {
         const root = db?.prepare("SELECT workspace FROM runs WHERE id=?").get(id)?.workspace;

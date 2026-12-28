@@ -1,0 +1,325 @@
+import { useAtomValue } from "@effect/atom-react";
+import { presetsShareModelOrProvider } from "@t3tools/client-runtime/provider-models";
+import {
+  taskLoopRecipe,
+  taskLoopTargets,
+} from "@t3tools/client-runtime/state/taskLoopPresentation";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { TaskLoopConfigPatch, TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import { useGT, useMessages } from "gt-react";
+import {
+  ArrowRightIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  LockKeyholeIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
+import { useManagedPolicy } from "~/state/managedPolicy";
+import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
+import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
+import { composerFloatingLayerProps } from "../chat/composerEventScope";
+import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
+import { modeLabel, targetLabel } from "./taskLoopCopy";
+
+export function useTaskLoopRecipe(input: {
+  environmentId: EnvironmentId;
+  projectId: ProjectId | null;
+  repository: RepositoryIdentity | null | undefined;
+  isGit: boolean;
+  useWorktree: boolean;
+}) {
+  const { environmentId, projectId, repository, isGit } = input;
+  const settings = useEnvironmentSettings(environmentId);
+  const policy = useManagedPolicy(environmentId);
+  const targets = taskLoopTargets(repository, isGit);
+  const locked = new Set(
+    (["developerPresetId", "reviewerPresetId", "reviewMode"] as const).filter((field) =>
+      isManagedSettingPath(policy, `taskLoopDefaults.${field}`),
+    ),
+  );
+  const remembered = useAtomValue(
+    serverEnvironment.taskLoopProjectRecipesAtom(environmentId),
+    (recipes) => recipes.find((recipe) => recipe.projectId === projectId),
+  );
+  const [edit, setEdit] = useState<{
+    projectId: ProjectId | null;
+    environmentId: EnvironmentId;
+    recipeVersion: string | undefined;
+    overrides: TaskLoopConfigPatch;
+  } | null>(null);
+  const overrides =
+    edit?.projectId === projectId &&
+    edit.environmentId === environmentId &&
+    edit.recipeVersion === remembered?.updatedAt
+      ? edit.overrides
+      : {};
+  const config = taskLoopRecipe({
+    settings,
+    remembered: remembered?.config,
+    overrides,
+    locked,
+    targets,
+    isGit,
+    useWorktree: input.useWorktree,
+  });
+  return {
+    environmentId,
+    config,
+    locked,
+    targets,
+    isGit,
+    presets: settings.modelPresets,
+    change: (patch: TaskLoopConfigPatch) =>
+      setEdit({
+        projectId,
+        environmentId,
+        recipeVersion: remembered?.updatedAt,
+        overrides: { ...overrides, ...patch },
+      }),
+  };
+}
+
+export type Recipe = ReturnType<typeof useTaskLoopRecipe>;
+
+export function presetName(
+  recipe: Recipe,
+  field: "developerPresetId" | "reviewerPresetId",
+  fallback: string,
+) {
+  const preset = recipe.presets.find((p) => p.id === recipe.config[field]);
+  return preset ? `@${preset.alias}` : fallback;
+}
+
+function RecipeFields({ recipe }: { recipe: Recipe }) {
+  const { config, change, locked, presets, isGit, environmentId } = recipe;
+  const gt = useGT();
+  const m = useMessages();
+  const providers =
+    useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const instances = useEnvironmentSettings(environmentId, (settings) => settings.providerInstances);
+  const developer = presets.find((p) => p.id === config.developerPresetId);
+  const reviewer = presets.find((p) => p.id === config.reviewerPresetId);
+  const same =
+    developer && reviewer && presetsShareModelOrProvider(developer, reviewer, providers, instances);
+  return (
+    <div className="grid min-w-0 gap-3 text-xs">
+      {(
+        [
+          ["developerPresetId", gt`Developer`, gt`Auto (current chat model)`],
+          ["reviewerPresetId", gt`Reviewer`, gt`Auto (prefer a different model family)`],
+        ] as const
+      ).map(([key, label, automatic]) => (
+        <div key={key} className="grid min-w-0 gap-1">
+          <span className="flex items-center gap-1">
+            {label}
+            {locked.has(key) && <LockKeyholeIcon className="size-3" />}
+          </span>
+          <Select
+            value={config[key] ?? ""}
+            disabled={locked.has(key)}
+            onValueChange={(id) => {
+              if (id !== null) change({ [key]: id || null });
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={label}>
+              <SelectValue>{presetName(recipe, key, automatic)}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup {...composerFloatingLayerProps}>
+              <SelectItem value="">{automatic}</SelectItem>
+              {presets.map((p) => (
+                <SelectItem key={p.id} value={p.id} label={p.alias}>
+                  <bdi>@{p.alias}</bdi> <span className="text-muted-foreground">{p.model}</span>
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      ))}
+      {same && (
+        <p
+          role="status"
+          className="text-muted-foreground"
+        >{gt`For a second opinion, try a reviewer from a different model family.`}</p>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className="flex items-center gap-1">
+          {gt`Review mode`}
+          {locked.has("reviewMode") && <LockKeyholeIcon className="size-3" />}
+        </span>
+        <Select
+          value={config.reviewMode}
+          disabled={locked.has("reviewMode")}
+          onValueChange={(reviewMode) => {
+            if (reviewMode) change({ reviewMode });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Review mode`}>
+            <SelectValue>{m(modeLabel[config.reviewMode])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup {...composerFloatingLayerProps}>
+            <SelectItem value="auto">{gt`Fix automatically (up to 2 rounds)`}</SelectItem>
+            <SelectItem value="manual">{m(modeLabel.manual)}</SelectItem>
+          </SelectPopup>
+        </Select>
+      </div>
+      {locked.size > 0 && (
+        <span className="text-muted-foreground">{gt`Locked by your organization`}</span>
+      )}
+      <label className="flex items-center justify-between gap-1">
+        <span>{gt`Separate branch`}</span>
+        <Switch
+          size="sm"
+          disabled={!isGit}
+          checked={config.useWorktree}
+          onCheckedChange={(useWorktree) => change({ useWorktree })}
+        />
+      </label>
+      {!isGit && (
+        <span className="text-muted-foreground">{gt`Separate branches require a Git repository.`}</span>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span>{gt`Delivery target`}</span>
+        <DeliverySelect recipe={recipe} />
+      </div>
+    </div>
+  );
+}
+
+function DeliverySelect({ recipe, compact }: { recipe: Recipe; compact?: boolean }) {
+  const { config, change, targets } = recipe;
+  const gt = useGT();
+  const m = useMessages();
+  const label = m(targetLabel[config.deliveryTarget]);
+  if (compact && targets.length === 1) return <span className="max-w-28 truncate">{label}</span>;
+  return (
+    <Select
+      value={config.deliveryTarget}
+      onValueChange={(deliveryTarget) => {
+        if (deliveryTarget) change({ deliveryTarget });
+      }}
+    >
+      <SelectTrigger
+        size={compact ? "compact" : "sm"}
+        variant={compact ? "ghost" : "default"}
+        className={compact ? "max-w-28" : undefined}
+        aria-label={gt`Delivery target`}
+      >
+        <SelectValue>{label}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup {...composerFloatingLayerProps}>
+        {targets.map((target) => (
+          <SelectItem key={target} value={target}>
+            {m(targetLabel[target])}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
+export function RecipePopover({
+  recipe,
+  compact,
+  disabled,
+}: {
+  recipe: Recipe;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
+  const gt = useGT();
+  return (
+    <Popover>
+      <PopoverTrigger
+        disabled={disabled}
+        aria-label={gt`Adjust task settings`}
+        render={
+          compact ? (
+            <Button type="button" size="icon-sm" variant="ghost" />
+          ) : (
+            <button
+              type="button"
+              className="flex h-7 w-7 items-center justify-center border-s border-white/30 hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-inset disabled:opacity-60"
+            />
+          )
+        }
+      >
+        {compact ? (
+          <SlidersHorizontalIcon className="size-3.5" />
+        ) : (
+          <ChevronDownIcon className="size-3.5" />
+        )}
+      </PopoverTrigger>
+      <PopoverPopup
+        {...composerFloatingLayerProps}
+        side="top"
+        align="end"
+        width="md"
+        padding="compact"
+      >
+        <RecipeFields recipe={recipe} />
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { config, change } = recipe;
+  const developer = presetName(
+    recipe,
+    "developerPresetId",
+    (!run.config.developerPresetId && run.developerSelection?.model) || gt`Developer`,
+  );
+  const reviewer = presetName(
+    recipe,
+    "reviewerPresetId",
+    (!run.config.reviewerPresetId && run.reviewerSelection?.model) || gt`Reviewer`,
+  );
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
+      <RecipePopover recipe={recipe} compact />
+      <span className="min-w-0 truncate">{developer}</span>
+      <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 truncate">{reviewer}</span>
+      <div className="hidden shrink-0 items-center gap-2 @[540px]/desk:flex">
+        <Button
+          type="button"
+          size="compact"
+          variant="secondary"
+          disabled={recipe.locked.has("reviewMode")}
+          title={
+            recipe.locked.has("reviewMode") ? gt`Locked by your organization` : gt`Review mode`
+          }
+          onClick={() => change({ reviewMode: config.reviewMode === "auto" ? "manual" : "auto" })}
+        >
+          {m(modeLabel[config.reviewMode])}
+        </Button>
+        <label
+          className="flex items-center gap-1"
+          aria-label={
+            recipe.isGit ? gt`Separate branch` : gt`Separate branches require a Git repository.`
+          }
+        >
+          <GitBranchIcon className="size-3.5" />
+          <span className="hidden @[680px]/desk:inline">{gt`Separate branch`}</span>
+          <Switch
+            size="sm"
+            aria-label={gt`Separate branch`}
+            checked={config.useWorktree}
+            disabled={!recipe.isGit}
+            onCheckedChange={(useWorktree) => change({ useWorktree })}
+          />
+        </label>
+        <DeliverySelect recipe={recipe} compact />
+      </div>
+    </div>
+  );
+}

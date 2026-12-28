@@ -314,7 +314,11 @@ const make = Effect.gen(function* () {
   const conversation = Effect.fn("TaskLoopAgents.conversation")(function* (
     context: Source,
     throughMessageId: MessageId | null,
+    draftText?: string,
+    resuming = false,
   ) {
+    const draft = draftText ? "user (current draft): " + draftText : "";
+    if (resuming && draft && !throughMessageId) return { throughMessageId, text: draft };
     const { messages } = yield* threads
       .getProjectThreadRecords(
         { projectId: context.thread.projectId, threadId: context.thread.id },
@@ -329,9 +333,11 @@ const make = Effect.gen(function* () {
     const end = throughMessageId
       ? messages.findIndex((m) => m.id === throughMessageId)
       : messages.length - 1;
-    if (end < 0) return yield* new TaskLoopError({ code: "message_unavailable" });
-    const lines: string[] = [];
-    let remaining = 32 * 1024;
+    if (end < 0 && throughMessageId)
+      return yield* new TaskLoopError({ code: "message_unavailable" });
+    // Reserve the newest, unsent draft before truncating older conversation.
+    const lines: string[] = draft ? [draft] : [];
+    let remaining = 32 * 1024 - Buffer.byteLength(draft) - (draft ? 1 : 0);
     for (let i = end; i >= 0 && remaining > 0; i--) {
       const m = messages[i]!;
       if (m.role === "system" || m.notification || m.workflowScript || m.idleCompaction) continue;
@@ -340,7 +346,7 @@ const make = Effect.gen(function* () {
       lines.unshift(line);
     }
     if (!lines.length) return yield* new TaskLoopError({ code: "message_unavailable" });
-    return { throughMessageId: messages[end]!.id, text: lines.join("\n") };
+    return { throughMessageId: messages[end]?.id ?? null, text: lines.join("\n") };
   });
 
   const runChallenge = Effect.fn("TaskLoopAgents.runChallenge")(function* (

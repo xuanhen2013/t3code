@@ -245,6 +245,7 @@ const startFields = {
 export const TaskLoopChallengeInput = Schema.Struct({
   ...startFields,
   throughMessageId: Schema.optionalKey(MessageId),
+  draftText: Schema.optionalKey(cardFields.goal),
 });
 export const TaskLoopMutationInput = Schema.Struct({ runId: Id, expectedRevision: PositiveInt });
 export const TaskLoopUpdateCardInput = Schema.Struct({

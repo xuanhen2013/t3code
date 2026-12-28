@@ -85,6 +85,10 @@ interface RightPanelSurfaceContentProps {
   readonly threadRef: ScopedThreadRef;
   /** Null for a new thread that has no server thread yet. */
   readonly serverThreadRef: ScopedThreadRef | null;
+  readonly diffWorkspace: {
+    readonly projectId: ProjectId;
+    readonly worktreePath: string | null;
+  } | null;
   readonly environmentId: EnvironmentId;
   readonly visible: boolean;
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
@@ -279,9 +283,10 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return (
         <Suspense fallback={null}>
           <DiffPanel
-            key={scopedThreadKey(threadRef)}
+            key={scopedThreadKey(props.serverThreadRef ?? threadRef)}
             mode="embedded"
             threadRef={props.serverThreadRef}
+            fallbackWorkspace={props.diffWorkspace}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}

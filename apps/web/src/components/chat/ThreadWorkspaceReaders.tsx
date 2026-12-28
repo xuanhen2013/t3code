@@ -1,7 +1,10 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useThreadStatus } from "../../state/entities";
 import type { ComponentProps, ReactNode } from "react";
 
 import {
   type ThreadWorkspace,
+  useWorkspaceVisit,
   useThreadFilesMutationId,
   useThreadWorkspaceRevision,
   useWorkspaceMutationId,
@@ -32,11 +35,25 @@ export function ThreadRightPanelSurfaceContent(
   > & { readonly workspace: ThreadWorkspace; readonly filesHead: string | null },
 ) {
   const { workspace, filesHead, ...rest } = props;
+  const execution =
+    props.visible &&
+    props.surface?.kind === "diff" &&
+    props.serverThreadRef?.threadId !== props.threadRef.threadId
+      ? props.serverThreadRef
+      : null;
+  const status = useThreadStatus(execution);
+  const visit = useWorkspaceVisit({
+    detailRef: execution,
+    threadKey: execution ? scopedThreadKey(execution) : null,
+    unloaded: !!execution && status !== "live" && status !== "deleted",
+  });
   return (
     <RightPanelSurfaceContent
       {...rest}
       workspaceMutationId={useThreadFilesMutationId(workspace.detailRef, filesHead)}
-      workspaceRevision={useThreadWorkspaceRevision(workspace)}
+      workspaceRevision={useThreadWorkspaceRevision(
+        execution ? { detailRef: execution, visit } : workspace,
+      )}
     />
   );
 }

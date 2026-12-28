@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
+import { boundedText } from "./TaskLoopEvidence.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 import { digest, sealCard, transition } from "./TaskLoopState.ts";
 
@@ -137,7 +138,7 @@ const make = Effect.gen(function* () {
       updatedAt: now,
       phase: "challenging",
       statusReason: { code: "challenge_started" },
-      badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 1 },
+      badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 2 },
     };
     return { run, context };
   });
@@ -177,15 +178,33 @@ const make = Effect.gen(function* () {
   const challenge = Effect.fn("TaskLoopService.challenge")(function* (
     run: TaskLoopRun,
     context: Source,
+    draftText?: string,
   ) {
     if (run.revision > 0) {
       yield* checkDefaults(context, run.config);
       if (run.config.useWorktree && !(yield* agents.canUseWorktree(context.root)))
         return yield* new TaskLoopError({ code: "workspace_unavailable" });
     }
+    // Keep only a scrubbed draft for pause/resume, out of the run feed and chat transcript.
+    const draft = draftText ? boundedText(draftText, 32 * 1024) : undefined;
+    const conversation = yield* agents.conversation(
+      context,
+      run.throughMessageId,
+      draft ?? (run.revision > 0 ? yield* store.challengeDraft(run.id) : undefined),
+      run.revision > 0,
+    );
+    const options = draft ? { challengeDraft: draft } : {};
     const resolved = yield* Effect.result(agents.resolve(context, run.config, true));
-    if (Result.isFailure(resolved)) return yield* suspend(run, resolved.failure);
-    const conversation = yield* agents.conversation(context, run.throughMessageId);
+    if (Result.isFailure(resolved))
+      return yield* store.save(
+        yield* transition(
+          { ...run, throughMessageId: conversation.throughMessageId },
+          "paused",
+          resolved.failure.code,
+        ),
+        run.revision,
+        options,
+      );
     return yield* Effect.gen(function* () {
       const started = yield* store.save(
         yield* transition(
@@ -198,7 +217,7 @@ const make = Effect.gen(function* () {
           "challenge_started",
         ),
         run.revision,
-        { workspace: context.cwd },
+        { workspace: context.cwd, ...options },
       );
       const job = Effect.gen(function* () {
         const result = yield* agents.runChallenge(context, started, conversation.text).pipe(
@@ -488,7 +507,7 @@ const make = Effect.gen(function* () {
     subscribe: store.subscribe,
     challenge: Effect.fn("TaskLoopService.startChallenge")(function* (input: Challenge) {
       const { run, context } = yield* begin(input);
-      return yield* challenge(run, context);
+      return yield* challenge(run, context, input.draftText);
     }),
     updateCard,
     launch,

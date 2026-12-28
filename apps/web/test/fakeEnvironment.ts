@@ -27,6 +27,8 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2ThreadLaunchResult,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
@@ -252,6 +254,9 @@ export interface FakeThread {
   readonly deleted?: true;
   readonly id: ThreadId;
   readonly title: string;
+  /** Give two threads different checkouts when a panel should follow one of them. */
+  readonly worktreePath?: string | null;
+  readonly branch?: string | null;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
@@ -307,8 +312,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
-    branch: "main",
-    worktreePath: null,
+    branch: thread.branch === undefined ? "main" : thread.branch,
+    worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
@@ -625,12 +630,15 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    /** Advertise the optional task-loop subscription on this server. */
+    readonly taskLoopV1?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
+    readonly managedPolicy?: ServerConfig["managedPolicy"];
     readonly scratchWorkspaceRoot?: string;
     /** Groups the project with its copy on another machine. */
     readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
@@ -645,7 +653,17 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    ...(options?.managedPolicy ? { managedPolicy: options.managedPolicy } : {}),
   };
+  if (options?.taskLoopV1) {
+    baseServerConfig = {
+      ...baseServerConfig,
+      environment: {
+        ...baseServerConfig.environment,
+        capabilities: { ...baseServerConfig.environment.capabilities, taskLoopV1: true },
+      },
+    };
+  }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
@@ -718,6 +736,35 @@ export async function rejectPendingCommand(message: string): Promise<void> {
 /** Commands the app dispatched to the environment, oldest first. */
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
+}
+
+/** Creates the server side of a draft promotion without starting an agent turn. */
+export function acceptEmptyThreadLaunch(
+  input: OrchestrationV2ThreadLaunchInput,
+): OrchestrationV2ThreadLaunchResult {
+  if (!input.threadId || input.initialMessage) {
+    throw new Error("Expected an empty launch with the draft's reserved thread ID");
+  }
+  const thread: FakeThread = {
+    id: input.threadId,
+    title: input.title,
+    modelSelection: input.modelSelection,
+    runs: [],
+    items: [],
+  };
+  threads = [...threads, thread];
+  sequence += 1;
+  if (shellSubscriber !== null) {
+    Effect.runSync(
+      Queue.offer(shellSubscriber, {
+        kind: "thread.updated",
+        sequence,
+        location: "active",
+        thread: shellOf(thread),
+      }),
+    );
+  }
+  return { threadId: thread.id, projection: projectionOf(thread), resumed: false, sequence };
 }
 
 /** Answers one RPC method with `handler` until disposed. */

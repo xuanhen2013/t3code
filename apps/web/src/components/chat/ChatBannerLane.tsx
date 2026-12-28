@@ -2,7 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ProviderFailureClass } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import type { Dispatch, SetStateAction } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import {
   dismissProviderStatusBannerForSession,
   ProviderStatusBanner,
@@ -14,6 +14,7 @@ import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadE
  * values, so a ChatView render that changes neither banner leaves both cached.
  */
 export function ChatBannerLane(props: {
+  runway?: ReactNode;
   environmentId: EnvironmentId;
   providerStatus: ServerProvider | null;
   providerStatusDismissalKey: string | null;
@@ -39,7 +40,14 @@ export function ChatBannerLane(props: {
     setThreadErrorBannerDismissTick,
   } = props;
   return (
-    <div className="chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col">
+    <div
+      className={
+        props.runway
+          ? "chat-composer-lane pointer-events-none relative z-30 flex min-w-0 shrink-0 flex-col"
+          : "chat-banner-lane pointer-events-none absolute top-0 z-30 flex flex-col"
+      }
+    >
+      {props.runway}
       <ProviderStatusBanner
         environmentId={props.environmentId}
         status={providerStatus}

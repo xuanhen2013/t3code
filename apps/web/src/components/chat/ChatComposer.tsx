@@ -414,6 +414,8 @@ import {
   useSubmitAfterPreparingImages,
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
+import { useTaskLoopComposer, type TaskLoopEntry } from "../taskLoop/TaskLoopComposer";
+import { isChallengeShortcut } from "../taskLoop/taskLoop.logic";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
@@ -517,6 +519,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  taskLoop?: TaskLoopEntry | null;
   /** Runs on each edit of the message, but not of an answer to a question. */
   onPromptEdit: () => void;
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -5086,10 +5089,44 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : shortcutLabelForCommand(keybindings, "thread.stop", {
         context: { composerEmpty: true, turnRunning: true },
       });
+  const taskLoopActions = useTaskLoopComposer({
+    entry:
+      !pendingPrimaryAction &&
+      !isEditingQueuedMessage &&
+      !speechInput.freezesEditor &&
+      keys.length === 0
+        ? (props.taskLoop ?? null)
+        : null,
+    thread: activeThread,
+    threadRef: routeThreadRef,
+    draftId,
+    prompt,
+    modelSelection: selectedModelSelection,
+    runtimeMode: compatibleRuntimeMode,
+    disabled:
+      isSendBusy ||
+      isPreparingWorktree ||
+      primaryActionEnvironmentUnavailable ||
+      runtimeModeCeilingDenial !== undefined ||
+      composerSendHeld,
+  });
+  // Downloads and voice setup keep the expanded footer available even on a resting composer.
+  const hideComposerFooter =
+    isComposerCollapsedMobile &&
+    speechInput.state.phase === "idle" &&
+    speechDownload === null &&
+    !speechInput.setup.open;
   const composerForm = (
     <form
       ref={composerFormRef}
       onSubmit={submitComposerStable}
+      onKeyDownCapture={(event) => {
+        if (taskLoopActions && isChallengeShortcut(event.nativeEvent, keybindings)) {
+          event.preventDefault();
+          event.stopPropagation();
+          taskLoopActions.challenge();
+        }
+      }}
       onKeyDown={(event) => {
         if (
           event.key === "Escape" &&
@@ -5222,6 +5259,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           >
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
+                {hideComposerFooter && taskLoopActions?.left}
                 <button
                   type="button"
                   data-chat-composer-transition-prompt="true"
@@ -5251,6 +5289,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
+                {hideComposerFooter && taskLoopActions?.right}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5535,15 +5574,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               message={providerInputSubmissionError?.message ?? composerSubmissionError}
             />
 
-            {isComposerCollapsedMobile &&
-            speechInput.state.phase === "idle" &&
-            // A model download reports in this footer, and its failure opens the setup dialog from it.
-            speechDownload === null &&
-            !speechInput.setup.open ? null : (
+            {hideComposerFooter ? null : (
               <div
                 data-chat-composer-footer="true"
                 className={cn(
                   "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  taskLoopActions && "@container/actions",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     keys.length === 0 &&
@@ -5552,6 +5588,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {taskLoopActions?.left}
                 {keys.length > 0 ? (
                   <Button
                     type="button"
@@ -5614,6 +5651,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
                     {speechControls}
+                    {taskLoopActions?.right}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

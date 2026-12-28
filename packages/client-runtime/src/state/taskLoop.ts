@@ -1,4 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { TaskLoopEvent, TaskLoopRun, TaskLoopSnapshot } from "@t3tools/contracts/taskLoop";
@@ -112,6 +113,10 @@ export function createTaskLoopAtoms<R, E>(
     taskLoopExecutionThreadIdsAtom: Atom.family((environmentId: EnvironmentId) =>
       Atom.make((get): ReadonlySet<ThreadId> => get(index(environmentId)).executionIds),
     ),
+    createTaskLoopSource: createEnvironmentRpcCommand(runtime, {
+      label: "task-loop:create-source",
+      tag: ORCHESTRATION_V2_WS_METHODS.launchThread,
+    }),
     challengeTaskLoop: createEnvironmentRpcCommand(runtime, {
       label: "task-loop:challenge",
       tag: WS_METHODS.taskLoopChallenge,

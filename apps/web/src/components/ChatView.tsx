@@ -134,6 +134,10 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
+import { taskLoopHistoryCutoff } from "@t3tools/client-runtime/state/taskLoopPresentation";
+import { TaskLoopCard } from "./taskLoop/TaskLoopCard";
+import { useTaskLoopRecipe } from "./taskLoop/TaskLoopRecipe";
+import { TaskLoopRunwayBar } from "./taskLoop/TaskLoopRunwayBar";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -2152,6 +2156,29 @@ export default function ChatView(props: ChatViewProps) {
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
   const knownIsGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
   const isGitRepo = knownIsGitRepo ?? true;
+  const taskLoopAvailable = useAtomValue(serverEnvironment.taskLoopAvailableAtom(environmentId));
+  const associatedLoop = useAtomValue(serverEnvironment.taskLoopByThreadAtom(routeThreadRef));
+  const supportsTaskLoop =
+    taskLoopAvailable &&
+    canOperateThread &&
+    !embedded &&
+    !isProviderSubagent &&
+    !!activeProject &&
+    !activeProject.archivedAt &&
+    !!activeThread &&
+    !activeThread.linkOrigin &&
+    !activeThread.archivedAt &&
+    !activeThread.deletedAt;
+  const taskLoop =
+    supportsTaskLoop &&
+    associatedLoop?.sourceThreadId === threadId &&
+    associatedLoop.phase !== "cancelled"
+      ? associatedLoop
+      : null;
+  const executionRef =
+    taskLoop?.executionThreadId && taskLoop.phase !== "failed"
+      ? scopeThreadRef(environmentId, taskLoop.executionThreadId)
+      : null;
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
   const diffAvailable =
     isGitRepo ||
@@ -2452,7 +2479,7 @@ export default function ChatView(props: ChatViewProps) {
         ? ("running" as const)
         : null;
   const proactiveSubagents =
-    isServerThread && !embedded
+    isServerThread && !embedded && !taskLoop
       ? deriveProactiveSubagentsKey({
           subagents: projectedSubagents,
           childSubagentShells,
@@ -2487,7 +2514,8 @@ export default function ChatView(props: ChatViewProps) {
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
-    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    enabled:
+      settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded && !taskLoop,
     poppedOut,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
@@ -2936,6 +2964,36 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectCwd,
     onDiffPanelOpen,
   });
+  const loopRecipe = useTaskLoopRecipe({
+    environmentId,
+    projectId: activeProject?.id ?? null,
+    repository: activeProject?.repositoryIdentity,
+    isGit: knownIsGitRepo ?? Boolean(activeProject?.repositoryIdentity || activeThreadWorktreePath),
+    useWorktree: Boolean(activeThreadWorktreePath) || sendEnvMode === "worktree",
+  });
+  const openedLoop = useRef<string | null>(null);
+  const executionRunId = executionRef ? taskLoop?.id : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open Changes once when the execution arrives. Respect manual closes and avoid covering the chat with a narrow sheet.
+  useEffect(() => {
+    if (
+      !executionRunId ||
+      openedLoop.current === executionRunId ||
+      !isServerThread ||
+      !diffAvailable ||
+      shouldUsePlanSidebarSheet ||
+      backgroundThread
+    )
+      return;
+    openedLoop.current = executionRunId;
+    addDiffSurfaceStable();
+  }, [
+    executionRunId,
+    isServerThread,
+    diffAvailable,
+    shouldUsePlanSidebarSheet,
+    backgroundThread,
+    addDiffSurfaceStable,
+  ]);
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
   const {
     acknowledgeActiveThreadWoke,
@@ -4067,7 +4125,12 @@ export default function ChatView(props: ChatViewProps) {
       surfaces={renderedRightPanelSurfaces}
       activeSurfaceId={activeRightPanelSurface?.id ?? null}
       threadRef={activeThreadRef}
-      serverThreadRef={routeKind === "server" ? routeThreadRef : null}
+      serverThreadRef={routeKind === "server" ? (executionRef ?? routeThreadRef) : null}
+      diffWorkspace={
+        executionRef && taskLoop && taskLoop.worktreePath !== undefined
+          ? { projectId: taskLoop.projectId, worktreePath: taskLoop.worktreePath }
+          : null
+      }
       environmentId={activeThread.environmentId}
       visible={rightPanelOpen}
       composerDraftTarget={composerDraftTarget}
@@ -4275,6 +4338,16 @@ export default function ChatView(props: ChatViewProps) {
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
+              runway={
+                taskLoop ? (
+                  <TaskLoopRunwayBar
+                    key={taskLoop.id}
+                    run={taskLoop}
+                    recipe={loopRecipe}
+                    onOpen={onOpenRelatedThreadStable}
+                  />
+                ) : null
+              }
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}
               providerStatusDismissalKey={providerStatusDismissalKey}
@@ -4303,6 +4376,7 @@ export default function ChatView(props: ChatViewProps) {
             >
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
+                  taskLoopThrough={taskLoopHistoryCutoff(taskLoop)}
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4487,6 +4561,11 @@ export default function ChatView(props: ChatViewProps) {
                       onOpenThread={onOpenRelatedThreadStable}
                     />
                     <div className="relative">
+                      {taskLoop &&
+                        (taskLoop.phase === "challenging" ||
+                          taskLoop.phase === "awaiting_card") && (
+                          <TaskLoopCard key={taskLoop.id} run={taskLoop} recipe={loopRecipe} />
+                        )}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -4521,6 +4600,22 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                taskLoop={
+                                  supportsTaskLoop
+                                    ? {
+                                        recipe: loopRecipe,
+                                        hasHistory:
+                                          activeMessageCount > 0 || timelineMessages.length > 0,
+                                        turns: timelineMessages.filter(
+                                          (message) => message.role === "user",
+                                        ).length,
+                                        active:
+                                          taskLoop !== null &&
+                                          taskLoop.phase !== "completed" &&
+                                          taskLoop.phase !== "failed",
+                                      }
+                                    : null
+                                }
                                 onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}

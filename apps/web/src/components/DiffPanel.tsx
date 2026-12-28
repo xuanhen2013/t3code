@@ -334,6 +334,8 @@ interface DiffPanelProps {
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
    */
   threadRef: ScopedThreadRef | null;
+  /** A task can outlive its execution thread's row in the paged shell. */
+  fallbackWorkspace?: ReturnType<typeof useThreadWorkspace>;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
   visible: boolean;
@@ -342,6 +344,7 @@ interface DiffPanelProps {
 export default function DiffPanel({
   mode = "inline",
   threadRef,
+  fallbackWorkspace = null,
   composerDraftTarget,
   workspaceMutationId,
   visible,
@@ -375,7 +378,7 @@ export default function DiffPanel({
   const [openCommitMenu, setOpenCommitMenu] = useState<ReviewBranchCommitsResult | null>(null);
 
   const activeThreadId = threadRef?.threadId ?? null;
-  const serverThreadWorkspace = useThreadWorkspace(threadRef);
+  const serverThreadWorkspace = useThreadWorkspace(threadRef) ?? fallbackWorkspace;
   // A new thread has no server thread yet; its draft names the checkout to diff.
   const draftThread = useComposerDraftStore((store) =>
     threadRef === null && typeof composerDraftTarget === "string"

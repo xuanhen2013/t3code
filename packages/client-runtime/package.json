@@ -183,6 +183,7 @@
     "./state/usage-selection": "./src/state/usageSelection.ts",
     "./state/usage-progress": "./src/state/usageProgress.ts",
     "./state/taskLoop": "./src/state/taskLoop.ts",
+    "./state/taskLoopPresentation": "./src/state/taskLoopPresentation.ts",
     "./state/server": "./src/state/server.ts",
     "./state/outdatedServerUpdate": "./src/state/outdatedServerUpdate.ts",
     "./state/session": "./src/state/session.ts",
