@@ -117,19 +117,31 @@ const subscribers = new Set<Queue.Queue<TaskLoopEvent>>();
 export function installTaskLoops(
   initialRuns: ReadonlyArray<TaskLoopRun> = [],
   created: (threadId: ThreadId) => boolean = () => false,
+  challengeResult: (
+    input: typeof TaskLoopChallengeInput.Type,
+    index: number,
+  ) => Partial<TaskLoopRun> = () => ({}),
+  holdRefreshedChallengeFeed = false,
 ) {
   let runs = [...initialRuns];
+  let heldChallengeEvents: TaskLoopRun[] = [];
+  const requests = new Set<string>();
   for (const queue of subscribers) {
     Effect.runSync(Queue.offer(queue, { type: "snapshot", runs, projectRecipes: [] }));
   }
   const calls = {
-    challenge: [] as Array<{ input: typeof TaskLoopChallengeInput.Type; created: boolean }>,
+    challenge: [] as Array<{
+      input: typeof TaskLoopChallengeInput.Type;
+      created: boolean;
+      runId: string | null;
+    }>,
     update: [] as Array<typeof TaskLoopUpdateCardInput.Type>,
     launch: [] as Array<{ input: typeof TaskLoopLaunchInput.Type; created: boolean }>,
     mode: [] as Array<typeof TaskLoopSetReviewModeInput.Type>,
     pause: [] as Array<typeof TaskLoopMutationInput.Type>,
     resume: [] as Array<typeof TaskLoopMutationInput.Type>,
     cancel: [] as Array<typeof TaskLoopMutationInput.Type>,
+    order: [] as Array<"challenge" | "update" | "launch" | "cancel">,
   };
   const publish = (run: TaskLoopRun) => {
     runs = [run, ...runs.filter((entry) => entry.id !== run.id)];
@@ -146,6 +158,23 @@ export function installTaskLoops(
     if (run.revision !== input.expectedRevision)
       return Effect.fail(new TaskLoopError({ code: "revision_conflict" }));
     return Effect.succeed(run);
+  };
+  const begin = (input: {
+    sourceThreadId: ThreadId;
+    requestId: string;
+  }): Effect.Effect<string, TaskLoopError> => {
+    const key = JSON.stringify([input.sourceThreadId, input.requestId]);
+    if (requests.has(key)) return Effect.fail(new TaskLoopError({ code: "revision_conflict" }));
+    if (
+      runs.some(
+        (run) =>
+          run.sourceThreadId === input.sourceThreadId &&
+          !["completed", "failed", "cancelled"].includes(run.phase),
+      )
+    )
+      return Effect.fail(new TaskLoopError({ code: "revision_conflict" }));
+    requests.add(key);
+    return Effect.succeed(`browser-${requests.size}-${input.requestId}`);
   };
 
   const stack = new DisposableStack();
@@ -164,14 +193,51 @@ export function installTaskLoops(
   );
   stack.use(
     answerRpc(WS_METHODS.taskLoopChallenge, (input: typeof TaskLoopChallengeInput.Type) =>
-      Effect.sync(() => {
-        calls.challenge.push({ input, created: created(input.sourceThreadId) });
-        const run = taskLoopRun(input.sourceThreadId, {
-          throughMessageId: input.throughMessageId ?? null,
-          config: { ...taskLoopRun(input.sourceThreadId).config, ...input.config },
-        });
-        publish(run);
-        return run;
+      Effect.suspend(() => {
+        const index = calls.challenge.length;
+        const call = {
+          input,
+          created: created(input.sourceThreadId),
+          runId: null as string | null,
+        };
+        calls.challenge.push(call);
+        calls.order.push("challenge");
+        return begin(input).pipe(
+          Effect.map((id) => {
+            call.runId = id;
+            const started = taskLoopRun(input.sourceThreadId, {
+              id,
+              revision: 1,
+              phase: "challenging",
+              statusReason: { code: "challenge_started" },
+              badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 2 },
+              card: null,
+              questions: [],
+              throughMessageId: input.throughMessageId ?? null,
+              config: { ...taskLoopRun(input.sourceThreadId).config, ...input.config },
+            });
+            const ready = taskLoopRun(input.sourceThreadId, {
+              ...started,
+              revision: 2,
+              phase: "awaiting_card",
+              statusReason: { code: "card_ready" },
+              badge: { color: "amber", needsAttention: true, round: 1, maxRounds: 2 },
+              card: taskCard,
+              questions: taskLoopRun(input.sourceThreadId).questions,
+              ...challengeResult(input, index),
+            });
+            // Like the service, the RPC returns the started revision; the feed delivers the card.
+            // A held refresh models the response arriving before either new-run feed event.
+            if (holdRefreshedChallengeFeed && index > 0) {
+              runs = [started, ...runs.filter((entry) => entry.id !== started.id)];
+              heldChallengeEvents = [started, ready];
+            } else {
+              publish(started);
+              publish(ready);
+            }
+            return started;
+          }),
+        );
       }),
     ),
   );
@@ -179,6 +245,7 @@ export function installTaskLoops(
     answerRpc(WS_METHODS.taskLoopUpdateCard, (input: typeof TaskLoopUpdateCardInput.Type) =>
       Effect.suspend(() => {
         calls.update.push(input);
+        calls.order.push("update");
         return current(input).pipe(
           Effect.map((run) => {
             const updated: TaskLoopRun = {
@@ -211,15 +278,19 @@ export function installTaskLoops(
           input,
           created: "sourceThreadId" in input && created(input.sourceThreadId),
         });
+        calls.order.push("launch");
         const runEffect: Effect.Effect<TaskLoopRun, TaskLoopError> =
           "runId" in input
             ? current(input)
-            : Effect.succeed(
-                taskLoopRun(input.sourceThreadId, {
-                  card: { ...taskCard, goal: input.requirement },
-                  questions: [],
-                  config: { ...taskLoopRun(input.sourceThreadId).config, ...input.config },
-                }),
+            : begin(input).pipe(
+                Effect.map((id) =>
+                  taskLoopRun(input.sourceThreadId, {
+                    id,
+                    card: { ...taskCard, goal: input.requirement },
+                    questions: [],
+                    config: { ...taskLoopRun(input.sourceThreadId).config, ...input.config },
+                  }),
+                ),
               );
         return runEffect.pipe(
           Effect.map((run) => {
@@ -265,6 +336,7 @@ export function installTaskLoops(
       answerRpc(method, (input: typeof TaskLoopMutationInput.Type) =>
         Effect.suspend(() => {
           recorded.push(input);
+          if (phase === "cancelled") calls.order.push("cancel");
           return current(input).pipe(
             Effect.map((run) => {
               const next: TaskLoopRun = {
@@ -291,5 +363,14 @@ export function installTaskLoops(
   mutation(WS_METHODS.taskLoopResume, calls.resume, "developing");
   mutation(WS_METHODS.taskLoopCancel, calls.cancel, "cancelled");
 
-  return { calls, publish, [Symbol.dispose]: () => stack.dispose() };
+  return {
+    calls,
+    publish,
+    runs: () => runs,
+    releaseChallengeFeed: () => {
+      for (const run of heldChallengeEvents) publish(run);
+      heldChallengeEvents = [];
+    },
+    [Symbol.dispose]: () => stack.dispose(),
+  };
 }

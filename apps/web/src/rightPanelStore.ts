@@ -22,6 +22,7 @@ import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
   "diff",
+  "task-plan",
   "files",
   "file",
   "preview",
@@ -36,8 +37,8 @@ const RIGHT_PANEL_KINDS = [
   "workflow-run",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
-const isRightPanelKind = (kind: unknown): kind is RightPanelKind =>
-  (RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind);
+const isPersistedRightPanelKind = (kind: unknown): kind is Exclude<RightPanelKind, "task-plan"> =>
+  kind !== "task-plan" && (RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind);
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code" | "artifacts";
 
@@ -63,6 +64,7 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  | { id: "task-plan"; kind: "task-plan" }
   | {
       id: "files";
       kind: "files";
@@ -356,6 +358,8 @@ const singletonSurface = (
   >,
 ): RightPanelSurface => {
   switch (kind) {
+    case "task-plan":
+      return { id: "task-plan", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -765,6 +769,14 @@ const withoutSurfaces = (
   };
 };
 
+// Plans belong to the live run. A restored tab could have no plan, or refer to a later task.
+const planTab = new Set(["task-plan"]);
+
+function persistedThreadPanel(state: ThreadRightPanelState) {
+  const panel = withoutSurfaces(state, planTab);
+  return { ...panel, surfaces: panel.surfaces.map(withoutReveal) };
+}
+
 const withoutTerminal = (
   current: ThreadRightPanelState,
   surfaceId: string,
@@ -851,7 +863,9 @@ export function migratePersistedRightPanelState(
               if (
                 version === RIGHT_PANEL_STORAGE_VERSION &&
                 Array.isArray(validThreadState?.surfaces) &&
-                validThreadState.surfaces.every((surface) => isRightPanelKind(surface?.kind)) &&
+                validThreadState.surfaces.every((surface) =>
+                  isPersistedRightPanelKind(surface?.kind),
+                ) &&
                 (validThreadState.activeSurfaceId === null
                   ? !validThreadState.isOpen
                   : validThreadState.surfaces.some(
@@ -870,7 +884,7 @@ export function migratePersistedRightPanelState(
                       return decoded === null ? [] : [decoded];
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
-                    if (!isRightPanelKind(kind)) return [];
+                    if (!isPersistedRightPanelKind(kind)) return [];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -1872,12 +1886,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>
             isPullRequestsPanelKey(threadKey)
               ? []
-              : [
-                  [
-                    threadKey,
-                    { ...threadState, surfaces: threadState.surfaces.map(withoutReveal) },
-                  ],
-                ],
+              : [[threadKey, persistedThreadPanel(threadState)]],
           ),
         ),
         threadPanelVisibilityByThreadKey: Object.fromEntries(
@@ -1931,6 +1940,7 @@ useRightPanelStore.subscribe((next, previous) => {
     for (const surface of closedInOrder.map(withoutReveal)) {
       if (
         surface.kind === "terminal" ||
+        surface.kind === "task-plan" ||
         (surface.kind === "preview" && surface.resourceId !== null)
       )
         continue;

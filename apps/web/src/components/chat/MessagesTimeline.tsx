@@ -38,6 +38,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -83,6 +84,7 @@ import {
   type LegendListRef,
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
+import { TaskLoopPlanCard } from "../taskLoop/TaskLoopPlanCard";
 import { taskLoopHistory } from "../taskLoop/taskLoop.logic";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
@@ -317,6 +319,7 @@ interface MessagesTimelineProps {
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
   taskLoopThrough?: MessageId | null;
+  taskPlan?: Pick<TaskLoopRun, "id" | "phase" | "throughMessageId" | "createdAt"> | null;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
@@ -459,6 +462,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   listRef,
   timelineEntries: allEntries,
   taskLoopThrough = null,
+  taskPlan = null,
   findOpen = false,
   findExpanded = false,
   findQuery = "",
@@ -799,6 +803,26 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
+  // Keep follow-ups below the plan, including when the source messages have been folded away.
+  const planAfter =
+    taskPlan?.throughMessageId && taskPlan.phase !== "challenging"
+      ? rows.findLast(
+          (row) =>
+            (row.kind === "message" || row.kind === "assistant-meta") &&
+            row.message.id === taskPlan.throughMessageId,
+        )?.id
+      : undefined;
+  const planAtStart =
+    taskPlan &&
+    taskPlan.phase !== "challenging" &&
+    !planAfter &&
+    ((history && !showHistory) ||
+      rows.some((row) => row.kind === "message" && row.message.createdAt > taskPlan.createdAt));
+  const planCard = taskPlan ? (
+    <div className="chat-content-lane min-w-0 py-2">
+      <TaskLoopPlanCard key={taskPlan.id} />
+    </div>
+  ) : null;
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -890,6 +914,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const empty =
     history === null &&
+    !taskPlan &&
     rows.length === 0 &&
     unmatchedPendingApprovals.length === 0 &&
     !isWorking &&
@@ -1666,6 +1691,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           </button>
         </div>
       )}
+      {planAtStart && planCard}
     </>
   );
 
@@ -1864,9 +1890,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
           </AudioPreviewUnmountContext>
         </div>
       </div>
+      {item.id === planAfter && planCard}
     </TimelineRowCtx>
   );
   const listExtraData = {
+    planAfter,
+    planCard,
     identity: listIdentityKey,
     rowCount: rows.length,
     sharedState,
@@ -1880,6 +1909,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       status={footerStatus}
     >
       {gapControls(null)}
+      {!planAfter && !planAtStart && planCard}
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>

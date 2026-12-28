@@ -192,13 +192,22 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
   );
 }
 
-function DeliverySelect({ recipe, compact }: { recipe: Recipe; compact?: boolean }) {
+function DeliverySelect({
+  recipe,
+  compact,
+  disabled,
+}: {
+  recipe: Recipe;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
   const { config, change, targets } = recipe;
   const gt = useGT();
   const m = useMessages();
   const label = m(targetLabel[config.deliveryTarget]);
   return (
     <Select
+      disabled={disabled}
       value={config.deliveryTarget}
       onValueChange={(deliveryTarget) => {
         if (deliveryTarget) change({ deliveryTarget });
@@ -248,7 +257,9 @@ export function RecipePopover({
           )
         }
       >
-        {children && <SlidersHorizontalIcon className="size-3.5" />}
+        {children && (
+          <SlidersHorizontalIcon className="size-3.5 @[520px]/desk:hidden @[600px]/desk:block" />
+        )}
         {children}
         <ChevronDownIcon className="size-3.5" />
       </PopoverTrigger>
@@ -265,7 +276,15 @@ export function RecipePopover({
   );
 }
 
-export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun }) {
+export function RecipeStrip({
+  recipe,
+  run,
+  disabled,
+}: {
+  recipe: Recipe;
+  run: TaskLoopRun;
+  disabled: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
   const { config, change } = recipe;
@@ -280,24 +299,26 @@ export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun 
     (!run.config.reviewerPresetId && run.reviewerSelection?.model) || gt`Reviewer`,
   );
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
-      <RecipePopover recipe={recipe}>
+    <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
+      <RecipePopover recipe={recipe} disabled={disabled}>
         <span className="min-w-0 truncate">{developer}</span>
         <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate">{reviewer}</span>
       </RecipePopover>
-      <div className="hidden shrink-0 items-center gap-2 @[540px]/desk:flex">
+      <div className="hidden shrink-0 items-center gap-1 @[520px]/desk:flex @[600px]/desk:gap-1.5">
         <Button
           type="button"
           size="compact"
           variant="secondary"
-          disabled={recipe.locked.has("reviewMode")}
+          disabled={disabled || recipe.locked.has("reviewMode")}
           title={
             recipe.locked.has("reviewMode") ? gt`Locked by your organization` : gt`Review mode`
           }
           onClick={() => change({ reviewMode: config.reviewMode === "auto" ? "manual" : "auto" })}
         >
-          {m(modeLabel[config.reviewMode])}
+          <span className="max-w-24 truncate @[680px]/desk:max-w-36">
+            {m(modeLabel[config.reviewMode])}
+          </span>
         </Button>
         <label
           className="flex h-7 items-center gap-1.5 rounded-md border border-input px-2 has-data-checked:border-task-loop/40 has-data-checked:bg-task-loop/10 has-data-checked:text-task-loop-foreground"
@@ -311,12 +332,12 @@ export function RecipeStrip({ recipe, run }: { recipe: Recipe; run: TaskLoopRun 
             size="sm"
             aria-label={gt`Separate branch`}
             checked={config.useWorktree}
-            disabled={!recipe.isGit}
+            disabled={disabled || !recipe.isGit}
             onCheckedChange={(useWorktree) => change({ useWorktree })}
           />
         </label>
-        <div className="flex border-s border-input ps-2">
-          <DeliverySelect recipe={recipe} compact />
+        <div className="flex border-input @[600px]/desk:border-s @[600px]/desk:ps-1.5">
+          <DeliverySelect recipe={recipe} compact disabled={disabled} />
         </div>
       </div>
     </div>

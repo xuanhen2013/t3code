@@ -18,8 +18,9 @@ import {
   taskLoopHistoryCutoff,
   taskLoopPriority,
   taskLoopRecipe,
-  taskLoopStage,
   taskLoopTargets,
+  taskPlanMarkdown,
+  taskPlanQuote,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import {
   compileResolvedKeybindingsConfig,
@@ -476,6 +477,45 @@ describe("task card answers", () => {
   });
 });
 
+describe("task plan Markdown", () => {
+  it("retains card sections and creates usable links for code references", () => {
+    const labels = {
+      scope: "范围",
+      nonGoals: "不做",
+      codeAnchors: "代码锚点",
+      acceptance: "验收标准",
+    };
+    const input = {
+      ...card,
+      title: "任务筛选",
+      goal: "## 目标\n\n保留 **原有顺序**。",
+      codeAnchors: [{ path: "src/ui [draft].tsx", line: 42, note: "侧栏入口" }],
+    };
+    const result = taskPlanMarkdown(input, labels);
+    expect(result.markdown).toContain("# 任务筛选\n\n## 目标\n\n保留 **原有顺序**。");
+    expect(result.markdown).toContain("## 范围\n\n- Original scope");
+    expect(result.markdown).toContain("## 不做\n\n- Original non-goal");
+    expect(result.markdown).toContain(
+      "[src/ui \\[draft\\].tsx:42](src/ui%20%5Bdraft%5D.tsx#L42) 侧栏入口",
+    );
+    expect(result.markdown).toContain("## 验收标准\n\n- Original acceptance");
+    expect(result.long).toBe(false);
+    expect(taskPlanMarkdown({ ...input, goal: "长".repeat(901) }, labels).long).toBe(true);
+    const compact = { ...input, scope: [], nonGoals: [], codeAnchors: [], acceptance: ["通过"] };
+    const goal = (count: number) => Array.from({ length: count }, () => "检查筛选").join("\n\n");
+    // The acceptance heading and item are two non-empty lines; blank lines do not count.
+    expect(taskPlanMarkdown({ ...compact, goal: goal(12) }, labels).long).toBe(false);
+    expect(taskPlanMarkdown({ ...compact, goal: goal(13) }, labels).long).toBe(true);
+  });
+
+  it("quotes every selected line before the user's question", () => {
+    expect(taskPlanQuote("  第一行\n第二行  ", "  为什么？  ")).toBe(
+      "> 第一行\n> 第二行\n\n为什么？",
+    );
+    expect(taskPlanQuote("保持顺序", "")).toBe("> 保持顺序\n\n");
+  });
+});
+
 describe("task loop status presentation", () => {
   it("orders attention colors and gives checking its violet priority", () => {
     const badge = run().badge;
@@ -488,13 +528,11 @@ describe("task loop status presentation", () => {
     expect(taskLoopPriority(checking)).toBe(2);
   });
 
-  it("keeps M1 completion at the development stage", () => {
+  it("keeps completed runs green while collapsing their source history", () => {
     const completed = run({
       phase: "completed",
       badge: { ...run().badge, color: "green" },
     });
-    expect(taskLoopStage.completed).toBe(1);
-    expect(taskLoopStage.developing).toBe(1);
     expect(taskLoopColor(completed)).toBe("green");
     expect(taskLoopPriority(completed)).toBe(3);
     expect(taskLoopHistoryCutoff(completed)).toBe(through);

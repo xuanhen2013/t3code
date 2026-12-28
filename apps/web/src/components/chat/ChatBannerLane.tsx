@@ -48,7 +48,7 @@ export function ChatBannerLane(props: {
       }
     >
       {props.runway && (
-        <div className="mx-auto w-full max-w-(--chat-content-max-width) border-b border-border bg-background pt-1 pb-2 sm:pb-3">
+        <div className="mx-auto w-full max-w-(--chat-content-max-width) bg-background py-1">
           {props.runway}
         </div>
       )}

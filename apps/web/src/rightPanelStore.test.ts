@@ -68,6 +68,11 @@ describe("rightPanelStore", () => {
           },
           "env-1:thread-B": { isOpen: true, activeSurfaceId: "spec", surfaces: [spec] },
           "env-1:thread-C": { isOpen: true, activeSurfaceId: "spec", surfaces: [terminal] },
+          "env-1:thread-D": {
+            isOpen: true,
+            activeSurfaceId: "task-plan",
+            surfaces: [terminal, { id: "task-plan", kind: "task-plan" }],
+          },
         },
         threadPanelVisibilityByThreadKey: {},
         terminalObservationsByThreadKey: {
@@ -90,6 +95,11 @@ describe("rightPanelStore", () => {
         surfaces: [],
       });
       expect(hydrated.byThreadKey["env-1:thread-C"]?.activeSurfaceId).toBe(terminal.id);
+      expect(hydrated.byThreadKey["env-1:thread-D"]).toEqual({
+        isOpen: true,
+        activeSurfaceId: terminal.id,
+        surfaces: [terminal],
+      });
       expect(hydrated.terminalObservationsByThreadKey).toEqual({ "env-1:thread-A": observation });
       hydrated.reconcileTerminalSurfaces(refA, [], "manager-1");
       const saved = await storage!.getItem(name!);

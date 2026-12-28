@@ -7,7 +7,6 @@ import type {
   TaskLoopConfig,
   TaskLoopConfigPatch,
   TaskLoopDeliveryTarget,
-  TaskLoopPhase,
   TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
 
@@ -58,27 +57,54 @@ export function taskLoopRecipe(input: {
   };
 }
 
-export const taskLoopStage: Record<TaskLoopPhase, number> = {
-  challenging: 0,
-  awaiting_card: 0,
-  developing: 1,
-  checking: 2,
-  reviewing: 3,
-  awaiting_decision: 3,
-  delivering: 4,
-  completed: 1,
-  paused: 1,
-  failed: 1,
-  cancelled: 0,
-};
-
 export function taskLoopHistoryCutoff(run: TaskLoopRun | null) {
   return run &&
     run.phase !== "failed" &&
-    taskLoopStage[run.phase] > 0 &&
+    run.phase !== "cancelled" &&
+    run.phase !== "challenging" &&
+    run.phase !== "awaiting_card" &&
     (run.phase !== "paused" || run.executionThreadId)
     ? run.throughMessageId
     : null;
+}
+
+export function taskPlanMarkdown(
+  card: TaskCardContent,
+  labels: Record<"scope" | "nonGoals" | "codeAnchors" | "acceptance", string>,
+) {
+  const sections = [card.goal];
+  const append = (label: string, items: readonly string[]) => {
+    if (items.length)
+      sections.push(`## ${label}\n\n${items.map((item) => `- ${item}`).join("\n")}`);
+  };
+  append(labels.scope, card.scope);
+  append(labels.nonGoals, card.nonGoals);
+  append(
+    labels.codeAnchors,
+    card.codeAnchors.map(({ path, line, note }) => {
+      const label = path.replace(/([\\[\]])/g, "\\$1").replace(/[\r\n]/g, " ");
+      const destination = path
+        .replace(/\p{Surrogate}/gu, "\uFFFD")
+        .replaceAll("\\", "/")
+        .split("/")
+        .map((segment) => encodeURIComponent(segment).replaceAll("(", "%28").replaceAll(")", "%29"))
+        .join("/");
+      return `[${label}${line ? `:${line}` : ""}](${destination}${line ? `#L${line}` : ""}) ${note}`;
+    }),
+  );
+  append(labels.acceptance, card.acceptance);
+  const body = sections.join("\n\n");
+  const markdown = `# ${card.title.replace(/[\r\n]+/g, " ")}\n\n${body}`;
+  return {
+    body,
+    markdown,
+    long: body.length > 900 || body.split(/\r\n?|\n/).filter((line) => line.trim()).length > 14,
+  };
+}
+
+export function taskPlanQuote(text: string, question: string) {
+  const quote = text.trim().replace(/\r\n?/g, "\n").replace(/^/gm, "> ");
+  return `${quote}\n\n${question.trim()}`;
 }
 
 export function taskLoopColor(run: TaskLoopRun) {

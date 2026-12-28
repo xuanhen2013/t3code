@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense, useState } from "react";
+import { TaskLoopPlanPanel } from "../taskLoop/TaskLoopPlanPanel";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -279,6 +280,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           surface={surface}
         />
       );
+    case "task-plan":
+      return <TaskLoopPlanPanel onClose={() => onCloseSurface(surface)} />;
     case "diff":
       return (
         <Suspense fallback={null}>

@@ -135,7 +135,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { taskLoopHistoryCutoff } from "@t3tools/client-runtime/state/taskLoopPresentation";
-import { TaskLoopCard } from "./taskLoop/TaskLoopCard";
+import { TaskLoopPlanProvider } from "./taskLoop/TaskLoopPlanState";
 import { useTaskLoopRecipe } from "./taskLoop/TaskLoopRecipe";
 import { TaskLoopRunwayBar } from "./taskLoop/TaskLoopRunwayBar";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -2169,16 +2169,12 @@ export default function ChatView(props: ChatViewProps) {
     !activeThread.linkOrigin &&
     !activeThread.archivedAt &&
     !activeThread.deletedAt;
-  const taskLoop =
-    supportsTaskLoop &&
-    associatedLoop?.sourceThreadId === threadId &&
-    associatedLoop.phase !== "cancelled"
-      ? associatedLoop
-      : null;
-  const executionRef =
-    taskLoop?.executionThreadId && taskLoop.phase !== "failed"
-      ? scopeThreadRef(environmentId, taskLoop.executionThreadId)
-      : null;
+  const sourceLoop =
+    supportsTaskLoop && associatedLoop?.sourceThreadId === threadId ? associatedLoop : null;
+  const taskLoop = sourceLoop?.phase === "cancelled" ? null : sourceLoop;
+  const executionRef = taskLoop?.executionThreadId
+    ? scopeThreadRef(environmentId, taskLoop.executionThreadId)
+    : null;
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
   const diffAvailable =
     isGitRepo ||
@@ -2971,27 +2967,56 @@ export default function ChatView(props: ChatViewProps) {
     isGit: knownIsGitRepo ?? Boolean(activeProject?.repositoryIdentity || activeThreadWorktreePath),
     useWorktree: Boolean(activeThreadWorktreePath) || sendEnvMode === "worktree",
   });
+  const [dismissedLoop, setDismissedLoop] = useState<string | null>(null);
+  const dismissLoop = useStableCallback(() => setDismissedLoop(taskLoop?.id ?? null));
+  const quotePlan = useStableCallback((text: string) => {
+    const composer = composerRef.current;
+    const context = composer?.getSendContext();
+    if (
+      !composer ||
+      queuedRunEdit.isEditing ||
+      context?.answeringPendingUserInput ||
+      !composer.insertTextAtEnd(context?.prompt ? `\n\n${text}` : text)
+    ) {
+      toastManager.add({
+        type: "error",
+        title: gt`Unable to add to chat`,
+        description: gt`The composer is busy; try again once it is ready.`,
+      });
+      return false;
+    }
+    if (rightPanelMaximized) useRightPanelStore.getState().setMaximized(routeThreadRef, false);
+    if (prefersPlanSidebarSheet && activeRightPanelSurface?.kind === "task-plan")
+      closePreviewPanelStable();
+    scheduleComposerFocusStable();
+    return true;
+  });
   const openedLoop = useRef<string | null>(null);
-  const executionRunId = executionRef ? taskLoop?.id : null;
+  const executionRunId = executionRef && taskLoop?.phase !== "failed" ? taskLoop?.id : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open Changes once when the execution arrives. Respect manual closes and avoid covering the chat with a narrow sheet.
   useEffect(() => {
     if (
       !executionRunId ||
       openedLoop.current === executionRunId ||
       !isServerThread ||
-      !diffAvailable ||
-      shouldUsePlanSidebarSheet ||
+      (!prefersPlanSidebarSheet && !diffAvailable) ||
       backgroundThread
     )
       return;
     openedLoop.current = executionRunId;
+    if (prefersPlanSidebarSheet) {
+      if (activeRightPanelSurface?.kind === "task-plan") closePreviewPanelStable();
+      return;
+    }
     addDiffSurfaceStable();
   }, [
     executionRunId,
     isServerThread,
     diffAvailable,
-    shouldUsePlanSidebarSheet,
+    prefersPlanSidebarSheet,
     backgroundThread,
+    activeRightPanelSurface?.kind,
+    closePreviewPanelStable,
     addDiffSurfaceStable,
   ]);
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
@@ -4339,11 +4364,13 @@ export default function ChatView(props: ChatViewProps) {
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
               runway={
-                taskLoop ? (
+                taskLoop &&
+                taskLoop.phase !== "challenging" &&
+                taskLoop.phase !== "awaiting_card" &&
+                taskLoop.id !== dismissedLoop ? (
                   <TaskLoopRunwayBar
-                    key={taskLoop.id}
-                    run={taskLoop}
-                    recipe={loopRecipe}
+                    onDiff={diffAvailable ? addDiffSurfaceStable : undefined}
+                    onDismiss={dismissLoop}
                     onOpen={onOpenRelatedThreadStable}
                   />
                 ) : null
@@ -4377,6 +4404,7 @@ export default function ChatView(props: ChatViewProps) {
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
                   taskLoopThrough={taskLoopHistoryCutoff(taskLoop)}
+                  taskPlan={taskLoop?.card || taskLoop?.phase === "challenging" ? taskLoop : null}
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4561,11 +4589,6 @@ export default function ChatView(props: ChatViewProps) {
                       onOpenThread={onOpenRelatedThreadStable}
                     />
                     <div className="relative">
-                      {taskLoop &&
-                        (taskLoop.phase === "challenging" ||
-                          taskLoop.phase === "awaiting_card") && (
-                          <TaskLoopCard key={taskLoop.id} run={taskLoop} recipe={loopRecipe} />
-                        )}
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
@@ -5136,7 +5159,16 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      <TaskLoopPlanProvider
+        run={sourceLoop}
+        recipe={loopRecipe}
+        threadRef={routeThreadRef}
+        cwd={activeWorkspaceRoot}
+        onQuote={quotePlan}
+        hasPlanTab={rightPanelState.surfaces.some((surface) => surface.kind === "task-plan")}
+      >
+        {content}
+      </TaskLoopPlanProvider>
     </FileMetadataThreadProvider>
   );
 }

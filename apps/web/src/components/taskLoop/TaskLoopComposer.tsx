@@ -4,7 +4,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { useGT, useMessages } from "gt-react";
 import { RocketIcon, ScanSearchIcon } from "lucide-react";
-import { useState } from "react";
+import { use, useState } from "react";
 import {
   type DraftId,
   finalizePromotedDraftThreadByRef,
@@ -22,6 +22,7 @@ import { ComposerControl } from "../chat/ComposerControl";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { RecipePopover, presetName, type Recipe } from "./TaskLoopRecipe";
+import { TaskLoopRefreshingContext } from "./TaskLoopPlanState";
 import { taskLoopStartAction } from "./taskLoop.logic";
 import { modeLabel, targetLabel, taskLoopFailure } from "./taskLoopCopy";
 
@@ -57,6 +58,7 @@ export function useTaskLoopComposer(input: {
   const { recipe, hasHistory, turns } = entry;
   const text = prompt.trim();
   const blocked =
+    use(TaskLoopRefreshingContext) ||
     entry.active ||
     input.disabled ||
     (pending?.environmentId === environmentId && pending.threadId === threadId);
@@ -119,8 +121,8 @@ export function useTaskLoopComposer(input: {
     const live = useComposerDraftStore.getState();
     if (text && live.getComposerDraft(threadRef)?.prompt === prompt) live.setPrompt(threadRef, "");
   };
-  const label = hasHistory && !input.collapsed ? gt`Challenge & draft card` : gt`Challenge first`;
-  const launchLabel = gt`Launch loop`;
+  const label = hasHistory && !input.collapsed ? gt`Review and draft a plan` : gt`Review first`;
+  const launchLabel = gt`Launch directly`;
   const developer = presetName(recipe, "developerPresetId", modelSelection.model);
   const reviewer = presetName(recipe, "reviewerPresetId", gt`Reviewer`);
   const summary = [
