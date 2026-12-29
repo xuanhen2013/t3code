@@ -342,15 +342,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       name: "locked empty presets and task loop defaults",
       presets: [],
       lockedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
-      expectedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
+      expectedDefaults: { ...DEFAULT_SERVER_SETTINGS.taskLoopDefaults, reviewerPresetIds: [] },
     },
     {
       name: "an unavailable locked reviewer panel",
       presets: [managedPreset],
       lockedDefaults: {
-        ...managedDefaults,
-        reviewerPresetId: null,
+        developerPresetId: managedPreset.id,
         reviewerPresetIds: ["offline", managedPreset.id],
+        reviewMode: "auto" as const,
       },
       expectedDefaults: {
         ...managedDefaults,
@@ -3102,7 +3102,8 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.concat(Stream.never),
                     );
                   }
-                  // The link's parent can deliver unrelated real events during this controlled race.
+                  // The link's parent can deliver unrelated real events during this controlled race;
+                  // a late event for the symlink's creation would publish the old value too.
                   if (directory === settingsDirectory) {
                     options?.onReady?.();
                     return Stream.never;

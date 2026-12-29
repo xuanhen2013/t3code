@@ -264,7 +264,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
                       lockedProvider={null}
                       instanceEntries={entries}
                       modelOptionsByInstance={options}
-                      triggerAriaLabel={gt`Model`}
+                      settingLabel={gt`Model`}
                       triggerClassName={cn(
                         SETTINGS_PICKER_TRIGGER_CLASSNAME,
                         unavailable && "text-warning",

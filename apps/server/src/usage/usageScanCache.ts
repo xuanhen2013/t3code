@@ -157,6 +157,7 @@ interface SerializedFile {
 interface SerializedCache {
   readonly grokTurnFallback?: boolean;
   readonly piCacheWrite1h?: boolean;
+  readonly codexRepeatedSnapshot?: boolean;
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
@@ -288,6 +289,7 @@ export function makeScanCacheWriter(): (
       version: USAGE_SCAN_CACHE_VERSION,
       grokTurnFallback: true,
       piCacheWrite1h: true,
+      codexRepeatedSnapshot: true,
       models: tables.models,
       sessions: tables.sessions,
     });
@@ -581,7 +583,10 @@ export function decodeScanCache(
       (entry.p === "claude" && version < 21) ||
       (entry.p === "grok" && (version < 21 || root.grokTurnFallback !== true)) ||
       (entry.p === "pi" && (version < 20 || root.piCacheWrite1h !== true)) ||
-      (format.state !== undefined && (version < 6 || (entry.p === "codex" && version < 19)));
+      (format.state !== undefined &&
+        (version < 6 ||
+          // A repeated Codex snapshot could drop requests without counting a skipped record.
+          (entry.p === "codex" && (version < 19 || root.codexRepeatedSnapshot !== true))));
     // A corrupt state disqualifies the entry: resuming with it would attach
     // appended usage to the wrong model or replay fork-copied history.
     if (!legacy && !isValidState.get(entry.p)?.(entry.cs)) continue;

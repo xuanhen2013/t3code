@@ -57,6 +57,8 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     readonly initialModel?: string;
     readonly rejectThinkingUpdate?: boolean;
     readonly userSessionCollision?: boolean;
+    readonly catalogLevel?: string | undefined;
+    readonly catalogKnown?: boolean | undefined;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -310,6 +312,31 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     profileDirectory,
     makeRuntime,
     withProcess,
+    models: Effect.succeed([
+      {
+        slug: modelSelection.model,
+        name: "Gemini test",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors:
+            options.catalogKnown === false
+              ? []
+              : [
+                  {
+                    id: "thinking_level",
+                    label: "Thinking level",
+                    type: "select",
+                    role: "reasoning",
+                    currentValue: options.catalogLevel ?? "high",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                ],
+        },
+      },
+    ]),
   }).pipe(
     Effect.provideService(
       FileSystem.FileSystem,
@@ -672,6 +699,27 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
   it.effect.each([
     { name: "native default", selected: undefined, expected: "high", updates: [] },
     {
+      name: "catalog default",
+      selected: undefined,
+      expected: "low",
+      updates: ["low"],
+      catalogLevel: "low",
+    },
+    {
+      name: "saved selection before the catalog probe",
+      selected: "low",
+      expected: "low",
+      updates: ["low"],
+      catalogKnown: false,
+    },
+    {
+      name: "saved selection over the catalog default",
+      selected: "high",
+      expected: "high",
+      updates: [],
+      catalogLevel: "low",
+    },
+    {
       name: "after switching models",
       selected: "low",
       expected: "low",
@@ -688,11 +736,21 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
     },
   ])(
     "generates a title with the thinking level $name",
-    ({ selected, expected, updates, initialModel, rejectThinkingUpdate }) =>
+    ({
+      selected,
+      expected,
+      updates,
+      initialModel,
+      rejectThinkingUpdate,
+      catalogLevel,
+      catalogKnown,
+    }) =>
       Effect.gen(function* () {
         const fixture = yield* makeFixture({
           initialModel: initialModel ?? modelSelection.model,
           rejectThinkingUpdate: rejectThinkingUpdate === true,
+          catalogLevel,
+          catalogKnown,
         });
         const result = yield* fixture.textGeneration.generateThreadTitle({
           ...fixture.titleInput,

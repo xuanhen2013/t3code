@@ -154,6 +154,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+    readonly rememberedMetadata?: ServerProvider;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -174,6 +175,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
+      ...(options.rememberedMetadata ? { rememberedMetadata: options.rememberedMetadata } : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
@@ -673,6 +675,79 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(
           updatedAfterFresh.models.find((model) => model.slug === "carbon")?.aliases,
         ).toContain(ANTIGRAVITY_DEFAULT_MODEL);
+
+        // After a restart, a new chat starting at another level keeps the saved defaults.
+        const remembering = yield* makeHarness({ rememberedMetadata: probed });
+        yield* remembering.initialize;
+        yield* remembering.provider.onSessionStarted(
+          {
+            ...started,
+            sessionSetupResult: {
+              sessionId: "session-new-chat",
+              configOptions: [catalogModels, thinking("xhigh")],
+            },
+          },
+          "/workspace",
+          { resumed: false },
+        );
+        expect(
+          (yield* remembering.provider.snapshot.getSnapshot).models.map((model) => [
+            model.slug,
+            model.capabilities?.optionDescriptors?.[0]?.currentValue,
+          ]),
+        ).toEqual([
+          ["neon", "medium"],
+          ["carbon", "medium"],
+        ]);
+
+        // A probed model with no thinking selector remains distinct from an unprobed model
+        // after a new provider starts a session on a different model.
+        const expandedCatalog = {
+          ...catalogModels,
+          options: [
+            ...catalogModels.options,
+            { value: "plain", name: "Plain" },
+            { value: "unseen", name: "Unseen" },
+          ],
+        } satisfies EffectAcpSchema.SessionConfigOption;
+        yield* harness.provider.onConfigOptionsUpdated(
+          [{ ...expandedCatalog, currentValue: "plain" }],
+          { fromCatalogProbe: true },
+        );
+        const rememberedCatalog = yield* harness.provider.snapshot.getSnapshot;
+        expect(
+          rememberedCatalog.models.find((model) => model.slug === "plain")?.capabilities,
+        ).toMatchObject({ optionDescriptors: [], optionDescriptorsComplete: true });
+        expect(
+          rememberedCatalog.models.find((model) => model.slug === "unseen")?.capabilities
+            ?.optionDescriptorsComplete,
+        ).toBeUndefined();
+
+        const cold = yield* makeHarness({ rememberedMetadata: rememberedCatalog });
+        yield* cold.initialize;
+        yield* cold.provider.onSessionStarted(
+          {
+            ...started,
+            sessionSetupResult: {
+              sessionId: "session-cold-catalog",
+              configOptions: [expandedCatalog, thinking("high")],
+            },
+          },
+          "/workspace",
+          { resumed: false },
+        );
+        const coldModels = (yield* cold.provider.snapshot.getSnapshot).models;
+        expect(coldModels.find((model) => model.slug === "plain")?.capabilities).toMatchObject({
+          optionDescriptors: [],
+          optionDescriptorsComplete: true,
+        });
+        expect(coldModels.find((model) => model.slug === "unseen")?.capabilities).toMatchObject({
+          optionDescriptors: [],
+        });
+        expect(
+          coldModels.find((model) => model.slug === "unseen")?.capabilities
+            ?.optionDescriptorsComplete,
+        ).toBeUndefined();
       }),
   );
 
