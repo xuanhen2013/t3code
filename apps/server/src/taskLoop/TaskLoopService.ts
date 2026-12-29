@@ -34,6 +34,7 @@ import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import { boundedText, safeText } from "./TaskLoopEvidence.ts";
 import { checkTestProtection, type ProtectionManifest } from "./TaskLoopSnapshot.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
+import { pinnedReviewers, sameFinding } from "./TaskLoopReview.ts";
 import { digest, sealCard, transition } from "./TaskLoopState.ts";
 
 type Mutation = typeof TaskLoopMutationInput.Type;
@@ -819,12 +820,7 @@ const make = Effect.gen(function* () {
           previous.resolvedInRound ||
           previous.disposition !== "fix" ||
           previous.severity === "low" ||
-          fresh.some(
-            (item) =>
-              item.kind === previous.kind &&
-              item.path === previous.path &&
-              (item.title === previous.title || item.line === previous.line),
-          )
+          fresh.some((item) => sameFinding(item, previous))
         )
           continue;
         fresh.push({
@@ -845,12 +841,7 @@ const make = Effect.gen(function* () {
       if (
         f.resolvedInRound ||
         !["open", "fix", "choose_a", "choose_b"].includes(f.disposition) ||
-        fresh.some(
-          (item) =>
-            item.kind === f.kind &&
-            item.path === f.path &&
-            (item.title === f.title || item.line === f.line),
-        )
+        fresh.some((item) => sameFinding(item, f))
       )
         return f;
       return {
@@ -890,6 +881,7 @@ const make = Effect.gen(function* () {
       const started = yield* saveStage(
         {
           ...run,
+          ...(run.findings?.length ? { reviewerSelections: pinnedReviewers(run) } : {}),
           reviewPanel: run.reviewPanel?.filter((entry) => entry.stage === "challenge") ?? [],
         },
         "checking",

@@ -1,5 +1,9 @@
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { TaskLoopChallengeOutput, TaskLoopReviewFinding } from "@t3tools/contracts/taskLoop";
+import type {
+  TaskLoopChallengeOutput,
+  TaskLoopReviewFinding,
+  TaskLoopRun,
+} from "@t3tools/contracts/taskLoop";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 const normalized = (text: string) =>
@@ -84,6 +88,33 @@ function related(a: TaskLoopReviewFinding, b: TaskLoopReviewFinding) {
     );
   }
   return a.kind === b.kind || normalized(a.title) === normalized(b.title);
+}
+
+export function sameFinding(a: TaskLoopReviewFinding, b: TaskLoopReviewFinding) {
+  return (
+    related(a, b) ||
+    (a.path === b.path &&
+      a.kind === b.kind &&
+      normalized(a.title) === normalized(b.title) &&
+      (a.kind !== "decision" || (a.optionA === b.optionA && a.optionB === b.optionB)))
+  );
+}
+
+// Old rows may only retain the surviving reviewers. Failed receipts can name a replacement
+// preset that was rejected, so never let them grant access to outstanding findings.
+export function pinnedReviewers(run?: TaskLoopRun) {
+  const pinned = [...(run?.reviewerSelections ?? [])];
+  if (!pinned.length && run?.reviewerSelection) pinned.push(run.reviewerSelection);
+  const add = (selection: ModelSelection) => {
+    if (!pinned.some((item) => modelSelectionsEqual(item, selection))) pinned.push(selection);
+  };
+  for (const receipt of run?.reviewPanel ?? []) {
+    if (receipt.status === "succeeded") add(receipt.selection);
+  }
+  for (const finding of run?.findings ?? []) {
+    for (const selection of finding.reviewers ?? [finding.reviewerSelection]) add(selection);
+  }
+  return pinned;
 }
 
 export function mergeFindings(outputs: readonly TaskLoopReviewFinding[][]) {

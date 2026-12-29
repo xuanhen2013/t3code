@@ -488,11 +488,16 @@ export function makeManagedSettings(
   );
   const taskDefaults = decoded.value.taskLoopDefaults;
   const whole = locks.findIndex((entry) => entry.path === "taskLoopDefaults");
-  if (whole >= 0 && (taskDefaults.reviewerPresetId || taskDefaults.reviewerPresetIds)) {
-    locks[whole] = {
-      ...locks[whole]!,
-      value: { ...taskDefaults, ...reviewerPresets(taskDefaults) },
-    };
+  if (whole >= 0) {
+    const lock = locks[whole]!;
+    const panel = reviewerPresets(taskDefaults);
+    if (
+      getPath(lock.value, ["reviewerPresetId"]) !== undefined &&
+      taskDefaults.reviewerPresetIds !== undefined &&
+      panel.reviewerPresetId !== taskDefaults.reviewerPresetId
+    )
+      return { _tag: "Invalid", reason: "Conflicting task loop reviewer locks" };
+    locks[whole] = { ...lock, value: { ...taskDefaults, ...panel } };
   }
   if (reviewerLock) {
     const panel = reviewerPresets({

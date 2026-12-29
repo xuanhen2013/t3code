@@ -603,6 +603,40 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
       }),
   );
 
+  it.effect("normalizes legacy whole task defaults and rejects conflicting panel aliases", () =>
+    Effect.gen(function* () {
+      const policyFor = (value: Record<string, unknown>) =>
+        loadFrom(
+          JSON.stringify({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: { taskLoopDefaults: { value, locked: true } },
+          }),
+        );
+      const defaults = DEFAULT_SERVER_SETTINGS.taskLoopDefaults;
+      const legacy = yield* policyFor({ ...defaults });
+      const effective = legacy.settings.applyLocks(DEFAULT_SERVER_SETTINGS);
+      assert.deepEqual(effective.taskLoopDefaults, { ...defaults, reviewerPresetIds: [] });
+      assert.equal(
+        legacy.settings.vetWrite(effective, effective, {
+          taskLoopDefaults: effective.taskLoopDefaults,
+        })._tag,
+        "Allowed",
+      );
+      const multi = yield* policyFor({ reviewerPresetIds: ["a", "b"] });
+      assert.equal(
+        multi.settings.applyLocks(DEFAULT_SERVER_SETTINGS).taskLoopDefaults.reviewerPresetId,
+        "a",
+      );
+      for (const reviewerPresetIds of [[], ["b", "a"]]) {
+        const error = yield* Effect.flip(
+          policyFor({ ...defaults, reviewerPresetId: "a", reviewerPresetIds }),
+        );
+        assert.equal(error.reason, "Conflicting task loop reviewer locks");
+      }
+    }),
+  );
+
   // Shipped release fixtures (v*.json, frozen per docs/operations/03_release.md) must stay
   // loadable via migrations in ManagedPolicy instead of deleting or editing keys.
   it.effect("loads and enforces every committed policy compatibility fixture", () =>

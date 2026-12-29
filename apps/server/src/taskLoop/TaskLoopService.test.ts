@@ -61,7 +61,7 @@ import * as TaskLoopReactor from "./TaskLoopReactor.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
 import { giteeRemote } from "./TaskLoopEvidence.ts";
 import { digest } from "./TaskLoopState.ts";
-import { mergeChallenges, mergeFindings } from "./TaskLoopReview.ts";
+import { mergeChallenges, mergeFindings, sameFinding } from "./TaskLoopReview.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 
 const projectId = ProjectId.make("project:task-loop-test");
@@ -2841,6 +2841,8 @@ it("clusters only nearby findings on the same file side, preserves decisions and
     disposition: "open",
   } as const;
   const decision = { ...base, kind: "decision", optionA: "A", optionB: "B" } as const;
+  expect(sameFinding(base, { ...base, line: 40, endLine: 42, title: "Wrong ANSWER!" })).toBe(true);
+  expect(sameFinding(decision, { ...decision, optionB: "C" })).toBe(false);
   const merged = mergeFindings([
     [base, { ...base, id: "old", side: "old", severity: "high" }, { ...decision, id: "choice" }],
     [
@@ -3327,6 +3329,111 @@ it.live.each([
         }),
     );
   }),
+);
+
+it.live.each([1, 2])(
+  "recovers a reviewer unavailable in round %i even without a finding of its own",
+  (outage) => {
+    const reviewerAvailable = { current: true };
+    let round = 1;
+    return withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        reviewerAvailable,
+        challengeGeneration: ({ modelSelection }) =>
+          Effect.succeed(
+            modelSelection.model === secondSelection.model && round <= outage
+              ? JSON.stringify({ findings: [defect] })
+              : cleanReview.response,
+          ),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          let run = yield* service.launch({
+            ...directInput("panel-recovery"),
+            config: { reviewerPresetIds: ["reviewer", "second"] },
+          });
+          for (; round <= outage; round++) {
+            reviewerAvailable.current = round !== outage;
+            yield* write("feature.ts", "export const value = " + round + ";\n");
+            run = yield* finishRound(run);
+            expect(run.reviewerSelections?.map((s) => s.model)).toEqual([
+              "claude-test",
+              "gemini-test",
+            ]);
+          }
+          if (outage === 2) {
+            expect(run.statusReason.code).toBe("circuit_breaker");
+            run = yield* service.resolveDecision({
+              ...cas(run),
+              kind: "review_response",
+              snapshotId: run.latestSnapshot!.id,
+              dispositions: [],
+              action: "fix_selected",
+              userGuidance: "Use the API result.",
+            });
+          }
+          reviewerAvailable.current = true;
+          yield* write("feature.ts", "export const value = getResult();\n");
+          const result = yield* finishRound(run);
+          expect(result.statusReason.code).toBe("ready_to_commit");
+          expect(result.reviewPanel).toMatchObject([
+            { status: "succeeded" },
+            { status: "succeeded" },
+          ]);
+          expect(calls.filter((call) => call.instanceId === reviewerId)).toHaveLength(outage);
+        }),
+    );
+  },
+);
+
+it.live.each([false, true])(
+  "retains one outstanding cluster when the strongest reviewer changes (same tree: %s)",
+  (sameTree) => {
+    let first = true;
+    return withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        challengeGeneration: ({ modelSelection }) => {
+          const primary = modelSelection.model === reviewerSelection.model;
+          return Effect.succeed(
+            JSON.stringify({
+              findings: [
+                {
+                  ...defect,
+                  severity: primary === first ? "high" : "medium",
+                  title: primary ? "Wrong answer" : "Incorrect return value",
+                  line: primary ? 1 : 2,
+                },
+              ],
+            }),
+          );
+        },
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const run = yield* service.launch({
+            ...directInput("cluster-history"),
+            config: { reviewerPresetIds: ["reviewer", "second"] },
+          });
+          yield* write("feature.ts", "const value = 0;\nexport { value };\n");
+          const repair = yield* finishRound(run);
+          first = false;
+          if (!sameTree) yield* write("feature.ts", "const value = -1;\nexport { value };\n");
+          const stop = yield* finishRound(repair);
+          expect(stop.statusReason.code).toBe("circuit_breaker");
+          expect(stop.findings?.map((f) => f.title)).toEqual([
+            "Wrong answer",
+            "Incorrect return value",
+          ]);
+          expect(stop.findings?.[0]?.resolvedInRound).toBeUndefined();
+        }),
+    );
+  },
 );
 
 it.live(

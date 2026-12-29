@@ -115,11 +115,12 @@ export function reviewerPresets(input?: ReviewerPresets, fallback?: ReviewerPres
     input?.reviewerPresetIds !== undefined || input?.reviewerPresetId !== undefined
       ? input
       : fallback;
-  const reviewerPresetIds = source?.reviewerPresetIds?.length
-    ? [...new Set(source.reviewerPresetIds)].slice(0, 3)
-    : source?.reviewerPresetId
-      ? [source.reviewerPresetId]
-      : [];
+  const reviewerPresetIds =
+    source?.reviewerPresetIds !== undefined
+      ? [...new Set(source.reviewerPresetIds)].slice(0, 3)
+      : source?.reviewerPresetId
+        ? [source.reviewerPresetId]
+        : [];
   return { reviewerPresetIds, reviewerPresetId: reviewerPresetIds[0] ?? null };
 }
 

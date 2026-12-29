@@ -53,7 +53,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { makeDelivery } from "./TaskLoopDelivery.ts";
 import { includesLocation } from "./TaskLoopSnapshot.ts";
 import { digest } from "./TaskLoopState.ts";
-import { mergeChallenges, mergeFindings } from "./TaskLoopReview.ts";
+import { mergeChallenges, mergeFindings, pinnedReviewers } from "./TaskLoopReview.ts";
 import { boundedText, safeText, makeEvidence } from "./TaskLoopEvidence.ts";
 
 export const ReviewTimeout = Context.Reference<Duration.Input>("t3/taskLoop/ReviewTimeout", {
@@ -395,15 +395,7 @@ const make = Effect.gen(function* () {
       return yield* new TaskLoopError({ code: "model_unavailable" });
 
     const ids = reviewerPresets(config).reviewerPresetIds;
-    const pinned = [...(frozen?.reviewerSelections ?? [])];
-    if (!pinned.length && frozen?.reviewerSelection) pinned.push(frozen.reviewerSelection);
-    // A temporarily unavailable panel can leave the current list empty. Only a prior
-    // finding, never a failed receipt for a replacement preset, can restore that pin.
-    for (const finding of frozen?.findings ?? []) {
-      for (const prior of finding.reviewers ?? [finding.reviewerSelection]) {
-        if (!pinned.some((item) => modelSelectionsEqual(item, prior))) pinned.push(prior);
-      }
-    }
+    const pinned = pinnedReviewers(frozen);
     const panel: Reviewer[] = [];
     const heterogeneous = (selection: ModelSelection) =>
       modelName(selection.model) !== modelName(developerSelection.model);
@@ -460,8 +452,13 @@ const make = Effect.gen(function* () {
           error: new TaskLoopError({ code: "model_unavailable" }),
         });
     }
-    const reviewerSelections = panel.flatMap(({ selection, error }) => (error ? [] : [selection]));
-    const reviewerSelection = reviewerSelections[0] ?? null;
+    const reviewerSelection = panel.find((item) => !item.error)?.selection ?? null;
+    // Freeze the configured panel independently of this round's provider availability.
+    const reviewerSelections = frozen?.findings?.length
+      ? pinned
+      : panel.flatMap(({ selection, error }) =>
+          !error || (stage !== "challenge" && ids.length > 0) ? [selection] : [],
+        );
     const selections = {
       developerSelection,
       reviewerSelection,

@@ -21,6 +21,7 @@ import {
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
+import { reviewerPresets } from "./taskLoop.ts";
 import type {
   TaskCardPatch,
   TaskLoopConfigPatch,
@@ -93,6 +94,10 @@ describe("model preset settings", () => {
       decodeServerSettingsPatch({ taskLoopDefaults: { reviewMode: "unlimited" } }),
     ).toThrow();
 
+    expect(reviewerPresets({ reviewerPresetIds: [], reviewerPresetId: "old" })).toEqual({
+      reviewerPresetIds: [],
+      reviewerPresetId: null,
+    });
     for (const reviewerPresetIds of [["x", "x"], ["a", "b", "c", "d"], [""], ["x".repeat(129)]]) {
       expect(() =>
         decodeServerSettingsPatch({ taskLoopDefaults: { reviewerPresetIds } }),
