@@ -8,6 +8,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
+import { hasChildWork } from "./TaskLoopSubtasks.ts";
 import { transition } from "./TaskLoopState.ts";
 
 function terminal(run: TaskLoopRun, status: OrchestrationV2Run["status"]) {
@@ -40,7 +41,12 @@ export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
     const store = yield* TaskLoopStore.TaskLoopStore;
     if (!store.isProtected(event.threadId)) return;
     const run = yield* store.getByExecution(event.threadId);
-    if (!run || run.phase !== "developing" || run.messageId !== event.userMessageId) return;
+    if (!run || run.phase !== "developing") return;
+    if (hasChildWork(run)) {
+      const service = yield* TaskLoopService.TaskLoopService;
+      return yield* service.synchronizeSubtasks(run, event);
+    }
+    if (run.messageId !== event.userMessageId) return;
     const next = terminal(run, event.status);
     if (
       next &&
@@ -97,6 +103,10 @@ const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoo
     );
     yield* store.save(next, run.revision);
     return;
+  }
+  if (run.phase === "developing" && hasChildWork(run)) {
+    const service = yield* TaskLoopService.TaskLoopService;
+    return yield* service.synchronizeSubtasks(run);
   }
   const accepted = run.commandId !== null && (yield* agents.hasAcceptedReceipt(run.commandId));
   const actual = yield* agents.execution(run);

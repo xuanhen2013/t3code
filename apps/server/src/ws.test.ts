@@ -4811,6 +4811,7 @@ it.effect("routes task-loop RPCs through the service and enforces read and opera
           return run;
         }),
       advanceAfterDevelopment: unexpected,
+      synchronizeSubtasks: unexpected,
       pause: unexpected,
       resume: unexpected,
       cancel: unexpected,

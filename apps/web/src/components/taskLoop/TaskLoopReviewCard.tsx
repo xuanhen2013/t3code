@@ -42,6 +42,44 @@ function PauseAction({ plan }: { plan: TaskPlan }) {
   );
 }
 
+function SubtaskIssue({ plan }: { plan: TaskPlan }) {
+  const gt = useGT();
+  const { run, busy, act } = plan;
+  const paths =
+    run.statusReason.code === "subtask_scope_violation"
+      ? run.subtaskRuns?.flatMap((item) => item.scopeViolationPaths ?? [])
+      : run.subtaskConflictPaths;
+  return (
+    <>
+      <ul className="max-h-36 space-y-0.5 overflow-auto text-muted-foreground">
+        {[...new Set(paths)].map((path) => (
+          <li key={path}>
+            <code>{path}</code>
+          </li>
+        ))}
+      </ul>
+      <footer className="flex flex-wrap items-center gap-1.5">
+        <Button
+          size="xs-multiline"
+          disabled={busy}
+          onClick={() => void act({ kind: "resolve_subtask_issue", action: "resolve_with_lead" })}
+        >
+          {gt`Let the lead developer resolve and continue`}
+        </Button>
+        <Button
+          variant="secondary"
+          size="xs-multiline"
+          disabled={busy}
+          onClick={() => void act({ kind: "resolve_subtask_issue", action: "retry_single" })}
+        >
+          {gt`Restart with one developer`}
+        </Button>
+        <PauseAction plan={plan} />
+      </footer>
+    </>
+  );
+}
+
 function TestProtection({ plan }: { plan: TaskPlan }) {
   const gt = useGT();
   const m = useMessages();
@@ -233,6 +271,8 @@ export function TaskLoopReviewCard() {
         <ReviewPanel plan={plan} stage="review" />
         {done ? (
           <DeliveryDetails run={run} review={review} />
+        ) : code === "subtask_merge_conflict" || code === "subtask_scope_violation" ? (
+          <SubtaskIssue plan={plan} />
         ) : protection ? (
           <TestProtection plan={plan} />
         ) : interactive ? (

@@ -121,6 +121,13 @@ const make = Effect.gen(function* () {
   const filename = path.join(stateDir, "task-loop.sqlite");
   const changes = yield* PubSub.unbounded<Extract<TaskLoopEvent, { type: "upsert" }>>();
   const protectedThreads = new Set<string>();
+  const children = new Map<string, string>();
+  const indexChildren = (run: TaskLoopRun, terminal: boolean) => {
+    for (const item of run.subtaskRuns ?? []) {
+      if (terminal) children.delete(item.executionThreadId);
+      else children.set(item.executionThreadId, run.id);
+    }
+  };
   let db: NodeSqlite.DatabaseSync | undefined;
   yield* Effect.addFinalizer(() => Effect.sync(() => db?.close()));
 
@@ -131,11 +138,12 @@ const make = Effect.gen(function* () {
       connection.exec(schema);
       for (const row of connection
         .prepare(
-          "SELECT source,execution FROM runs WHERE phase NOT IN ('completed','failed','cancelled')",
+          "SELECT source,execution,payload FROM runs WHERE phase NOT IN ('completed','failed','cancelled')",
         )
         .all()) {
         protectedThreads.add(String(row.source));
         if (row.execution) protectedThreads.add(String(row.execution));
+        indexChildren(decodeRun(row.payload), false);
       }
       db = connection;
       return connection;
@@ -175,9 +183,9 @@ const make = Effect.gen(function* () {
     read(() => {
       const row = db
         ?.prepare(
-          "SELECT payload FROM runs WHERE source=? OR execution=? ORDER BY rowid DESC LIMIT 1",
+          "SELECT payload FROM runs WHERE source=? OR execution=? OR id=? ORDER BY rowid DESC LIMIT 1",
         )
-        .get(threadId, threadId);
+        .get(threadId, threadId, children.get(threadId) ?? null);
       return row ? decodeRun(row.payload) : null;
     });
 
@@ -253,9 +261,24 @@ const make = Effect.gen(function* () {
               : null;
           if (phase === "developing" && !lease && !preparing)
             throw new TaskLoopError({ code: "workspace_unavailable" });
+          const leases = lease ? [lease] : [];
+          if (lease && phase === "developing" && !run.messageId) {
+            for (const item of run.subtaskRuns ?? []) {
+              if (item.worktreePath) leases.push(item.worktreePath);
+            }
+          }
           if (
-            lease &&
-            connection.prepare("SELECT 1 FROM runs WHERE lease=? AND id<>?").get(lease, id)
+            new Set(leases).size !== leases.length ||
+            leases.some(
+              (path) =>
+                connection.prepare("SELECT 1 FROM runs WHERE lease=? AND id<>?").get(path, id) ||
+                connection
+                  .prepare(
+                    "SELECT 1 FROM runs r, json_each(r.payload, '$.subtaskRuns') s " +
+                      "WHERE r.phase='developing' AND r.id<>? AND r.lease IS NOT NULL AND json_extract(r.payload,'$.messageId') IS NULL AND json_extract(s.value,'$.worktreePath')=? LIMIT 1",
+                  )
+                  .get(id, path),
+            )
           ) {
             throw new TaskLoopError({ code: "workspace_busy" });
           }
@@ -341,6 +364,7 @@ const make = Effect.gen(function* () {
           connection.exec("ROLLBACK");
           throw cause;
         }
+        indexChildren(run, terminal);
         for (const thread of [source, execution]) {
           if (!thread) continue;
           if (
@@ -376,11 +400,13 @@ const make = Effect.gen(function* () {
     getByThread,
     getByExecution: Effect.fn("TaskLoopStore.getByExecution")((threadId: ThreadId) =>
       read(() => {
-        const row = db?.prepare("SELECT payload FROM runs WHERE execution=?").get(threadId);
+        const row = db
+          ?.prepare("SELECT payload FROM runs WHERE execution=? OR id=?")
+          .get(threadId, children.get(threadId) ?? null);
         return row ? decodeRun(row.payload) : null;
       }),
     ),
-    isProtected: (id) => protectedThreads.has(id),
+    isProtected: (id) => protectedThreads.has(id) || children.has(id),
     challengeDraft: Effect.fn("TaskLoopStore.challengeDraft")((id: string) =>
       read(() => {
         const text = db

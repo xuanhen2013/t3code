@@ -2731,13 +2731,17 @@ it.live("dismisses a failed run without affecting a newer active run from the sa
   ),
 );
 
-const finishRound = (run: TaskLoopRun) =>
+const finishRound = (
+  run: TaskLoopRun,
+  notify = true,
+  outcome: "completed" | "interrupted" | "failed" = "completed",
+) =>
   Effect.gen(function* () {
     const actual = yield* actualRun(run);
     const now = yield* DateTime.now;
     const completed = {
       ...actual,
-      status: "completed" as const,
+      status: outcome,
       startedAt: actual.startedAt ?? now,
       completedAt: now,
     };
@@ -2745,7 +2749,7 @@ const finishRound = (run: TaskLoopRun) =>
     yield* sink.write({
       events: [runEvent("event:finished:" + run.messageId, "run.updated", completed)],
     });
-    yield* TaskLoopReactor.onRunUpdated(completed);
+    if (notify) yield* TaskLoopReactor.onRunUpdated(completed);
     const store = yield* TaskLoopStore.TaskLoopStore;
     return (yield* store.get(run.id))!;
   });
@@ -4772,3 +4776,443 @@ it.live("M2 pauses an in-flight reviewer and discards duplicate completion event
   });
   return invoke;
 });
+const parts = [
+  { id: "api", title: "API", goal: "Implement the API", fileScopes: ["feature.ts"] },
+  { id: "docs", title: "Notes", goal: "Document the API", fileScopes: ["notes.md"] },
+];
+const splitReview = {
+  ...cleanReview,
+  panel: true,
+  challengeGeneration: ({ prompt }: ChallengeInput) =>
+    Effect.succeed(
+      prompt.startsWith("Review this immutable")
+        ? cleanReview.response
+        : JSON.stringify({ ...output, card: { ...output.card, subtasks: parts } }),
+    ),
+};
+const childRun = (run: TaskLoopRun, i: number): TaskLoopRun => {
+  const part = run.subtaskRuns![i]!;
+  return {
+    ...run,
+    executionThreadId: part.executionThreadId,
+    messageId: part.messageId,
+    commandId: part.commandId,
+    worktreePath: part.worktreePath,
+  };
+};
+const startSplit = (service: TaskLoopService.TaskLoopService["Service"], scopes = parts) =>
+  Effect.gen(function* () {
+    const ready = yield* challengeAndConfirm(service, "parallel", true);
+    expect(ready.card?.subtasks).toEqual(parts);
+    const edited = yield* service.updateCard({
+      ...cas(ready),
+      card: {
+        subtasks: scopes.map((item, i) => ({
+          ...item,
+          developerPresetId: i === 0 ? "developer" : "second",
+        })),
+      },
+      config: { reviewerPresetIds: ["reviewer", "third"] },
+    });
+    const run = yield* service.launch(cas(edited));
+    expect(run.statusReason.code).toBe("running");
+    expect(run.subtaskRuns?.map((item) => item.developerSelection.model)).toEqual(
+      scopes.map((_, i) => (i === 0 ? "gpt-5.4" : "gemini-test")),
+    );
+    return run;
+  });
+
+it.live.each([false, true])(
+  "parallel development joins isolated trees once and preserves the source index (restart: %s)",
+  (restart) =>
+    withFixture(
+      { ...splitReview, checkCommand: "test -f feature.ts && test -f notes.md" },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, fs, path, write, runGit } = yield* repoFixture(workspace);
+          yield* write("mine", "staged\n");
+          yield* runGit("add", "mine");
+          yield* write("mine", "unstaged\n");
+          const base = yield* runGit("rev-parse", "HEAD");
+          const run = yield* startSplit(service);
+          const a = childRun(run, 0),
+            b = childRun(run, 1);
+          expect(new Set([workspace, a.worktreePath, b.worktreePath, run.worktreePath]).size).toBe(
+            4,
+          );
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          for (const item of run.subtaskRuns!) {
+            expect(yield* runGit("rev-parse", item.branch)).toBe(base);
+            expect(store.isProtected(item.executionThreadId)).toBe(true);
+            const { messages } = yield* threads.getThreadRecords(item.executionThreadId, [
+              "messages",
+            ]);
+            expect(messages[0]?.text).toContain(item.fileScopes[0]);
+            expect(messages[0]?.text).toContain(output.card.goal);
+          }
+          yield* fs.writeFileString(
+            path.join(a.worktreePath!, "feature.ts"),
+            "export const value = 1;\n",
+          );
+          yield* fs.writeFileString(path.join(b.worktreePath!, "notes.md"), "docs\n");
+          const partial = yield* finishRound(b, !restart);
+          if (!restart)
+            expect(partial.subtaskRuns?.map((s) => s.status)).toEqual(["running", "completed"]);
+          expect(yield* fs.exists(path.join(run.worktreePath!, "notes.md"))).toBe(false);
+          yield* finishRound(a, !restart);
+          if (restart) yield* TaskLoopReactor.recover;
+          const joined = (yield* store.get(run.id))!;
+          expect(joined.statusReason.code).toBe("delivered_local");
+          expect(joined.latestSnapshot).toMatchObject({
+            baseSha: base,
+            treeOid: joined.integratedTreeOid,
+            changedPaths: ["feature.ts", "notes.md"],
+          });
+          expect(joined.localChecks?.[0]?.passed).toBe(true);
+          expect(
+            calls.filter((call) => call.input.prompt.startsWith("Review this immutable")),
+          ).toHaveLength(2);
+          expect(yield* fs.exists(a.worktreePath!)).toBe(false);
+          expect(yield* fs.exists(b.worktreePath!)).toBe(false);
+          expect(yield* runGit("show", ":mine")).toBe("staged");
+          expect(yield* fs.readFileString(path.join(workspace, "mine"))).toBe("unstaged\n");
+          expect(joined.deliveryReceipt?.treeOid).toBe(joined.integratedTreeOid);
+          expect(yield* runGit("rev-parse", "HEAD")).toBe(base);
+        }),
+    ),
+);
+
+it.live("parallel development reduces three trees and repairs once on the lead", () => {
+  let reviews = 0;
+  return withFixture(
+    {
+      ...splitReview,
+      challengeGeneration: (input: ChallengeInput) =>
+        input.prompt.startsWith("Review this immutable")
+          ? Effect.succeed(
+              ++reviews <= 2 ? JSON.stringify({ findings: [defect] }) : cleanReview.response,
+            )
+          : splitReview.challengeGeneration(input),
+    },
+    ({ workspace }) =>
+      Effect.gen(function* () {
+        const { service, fs, path, runGit } = yield* repoFixture(workspace);
+        const run = yield* startSplit(service, [
+          ...parts,
+          { id: "aux", title: "Guide", goal: "Explain the design", fileScopes: ["guide.md"] },
+        ]);
+        const a = childRun(run, 0),
+          b = childRun(run, 1),
+          c = childRun(run, 2);
+        yield* fs.writeFileString(
+          path.join(a.worktreePath!, "feature.ts"),
+          "export const value = 0;\n",
+        );
+        yield* fs.writeFileString(path.join(b.worktreePath!, "notes.md"), "docs\n");
+        yield* fs.writeFileString(path.join(c.worktreePath!, "guide.md"), "instructions\n");
+        yield* runGit("-C", c.worktreePath!, "add", "guide.md");
+        yield* finishRound(c);
+        yield* finishRound(b);
+        const repairing = yield* finishRound(a);
+        expect(repairing.phase).toBe("developing");
+        expect(repairing.executionThreadId).toBe(run.executionThreadId);
+        expect((yield* actualRun(repairing)).freshContext).toBe(true);
+        expect(repairing.latestSnapshot?.changedPaths).toEqual([
+          "feature.ts",
+          "guide.md",
+          "notes.md",
+        ]);
+        expect(repairing.autoFixCounts?.review).toBe(1);
+        for (const member of [a, b, c]) expect(yield* fs.exists(member.worktreePath!)).toBe(false);
+        yield* fs.writeFileString(
+          path.join(run.worktreePath!, "feature.ts"),
+          "export const value = 1;\n",
+        );
+        const done = yield* finishRound(repairing);
+        expect(done.statusReason.code).toBe("delivered_local");
+        expect(done.latestSnapshot?.baseSha).toBe(repairing.latestSnapshot?.baseSha);
+        expect(reviews).toBe(4);
+      }),
+  );
+});
+
+it.live("parallel development refuses to overwrite integration edits and can resume the join", () =>
+  withFixture(splitReview, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, fs, path } = yield* repoFixture(workspace);
+      const run = yield* startSplit(service);
+      const a = childRun(run, 0),
+        b = childRun(run, 1);
+      const mine = path.join(run.worktreePath!, "feature.ts");
+      yield* fs.writeFileString(mine, "user draft\n");
+      yield* fs.writeFileString(
+        path.join(a.worktreePath!, "feature.ts"),
+        "export const value = 1;\n",
+      );
+      yield* fs.writeFileString(path.join(b.worktreePath!, "notes.md"), "docs\n");
+      yield* finishRound(a);
+      const paused = yield* finishRound(b);
+      expect(paused.phase).toBe("paused");
+      expect(paused.statusReason.code).toBe("workspace_changed");
+      expect(yield* fs.readFileString(mine)).toBe("user draft\n");
+      expect(
+        calls.filter((call) => call.input.prompt.startsWith("Review this immutable")),
+      ).toHaveLength(0);
+      expect((yield* workspaceRecord(run.id)).lease).toBeNull();
+      yield* fs.remove(mine);
+      const joined = yield* service.resume(cas(paused));
+      expect(joined.statusReason.code).toBe("delivered_local");
+      expect(yield* fs.readFileString(mine)).toBe("export const value = 1;\n");
+    }),
+  ),
+);
+
+it.live.each(["conflict", "scope", "tests"] as const)(
+  "parallel development parks a real %s before review",
+  (issue) =>
+    withFixture(splitReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, fs, path, write, runGit } = yield* repoFixture(workspace);
+        yield* fs.makeDirectory(path.join(workspace, "old"));
+        yield* write("old/a", "original\n");
+        yield* write("feature.test.ts", "expect(1).toBe(1);\n");
+        if (issue === "tests") {
+          yield* write("skip.test.ts", 'it("old", () => expect(1).toBe(1));\n');
+          yield* write("tsconfig.json", '{"strict":true}\n');
+        }
+        yield* runGit("add", ".");
+        yield* runGit("commit", "-m", "base");
+        const run = yield* startSplit(
+          service,
+          issue === "conflict"
+            ? [
+                { ...parts[0]!, fileScopes: ["old/a", "next/a"] },
+                { ...parts[1]!, fileScopes: ["old/b"] },
+              ]
+            : [
+                { ...parts[0]!, fileScopes: ["feature.ts", "feature.test.ts", "skip.test.ts"] },
+                { ...parts[1]!, fileScopes: ["notes.md", "tsconfig.json"] },
+              ],
+        );
+        const a = childRun(run, 0),
+          b = childRun(run, 1);
+        if (issue === "conflict") {
+          yield* fs.rename(path.join(a.worktreePath!, "old"), path.join(a.worktreePath!, "next"));
+          yield* fs.writeFileString(path.join(b.worktreePath!, "old/b"), "new\n");
+        } else {
+          yield* fs.writeFileString(
+            path.join(a.worktreePath!, issue === "tests" ? "feature.test.ts" : "feature.ts.bak"),
+            "changed\n",
+          );
+          yield* fs.writeFileString(path.join(b.worktreePath!, "notes.md"), "docs\n");
+          if (issue === "tests") {
+            yield* fs.writeFileString(
+              path.join(a.worktreePath!, "skip.test.ts"),
+              'it.skip("old", () => expect(1).toBe(1));\n',
+            );
+            yield* fs.writeFileString(path.join(b.worktreePath!, "tsconfig.json"), "{}\n");
+          }
+        }
+        yield* finishRound(a);
+        const parked = yield* finishRound(b);
+        expect(parked.phase).toBe("awaiting_decision");
+        expect(parked.statusReason.code).toBe(
+          issue === "conflict"
+            ? "subtask_merge_conflict"
+            : issue === "scope"
+              ? "subtask_scope_violation"
+              : "test_protected",
+        );
+        expect(
+          calls.filter((call) => call.input.prompt.startsWith("Review this immutable")),
+        ).toHaveLength(0);
+        expect(parked.localChecks).toEqual([]);
+        if (issue === "tests") {
+          expect(parked.protectionViolations).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ path: "feature.test.ts" }),
+              expect.objectContaining({ path: "skip.test.ts", kind: "skipped_test" }),
+              expect.objectContaining({ path: "tsconfig.json", kind: "modified_gate_config" }),
+            ]),
+          );
+          expect(
+            yield* Effect.flip(
+              service.resolveDecision({
+                ...cas(parked),
+                kind: "resolve_subtask_issue",
+                action: "retry_single",
+              }),
+            ),
+          ).toMatchObject({ code: "invalid_phase" });
+          return;
+        }
+        if (issue === "conflict") expect(parked.subtaskConflictPaths).toContain("next/b");
+        else expect(parked.subtaskRuns?.[0]?.scopeViolationPaths).toEqual(["feature.ts.bak"]);
+        expect(
+          yield* Effect.flip(
+            service.resolveDecision({
+              ...cas(run),
+              kind: "resolve_subtask_issue",
+              action: "retry_single",
+            }),
+          ),
+        ).toMatchObject({ code: "revision_conflict" });
+        const continued = yield* service.resolveDecision({
+          ...cas(parked),
+          kind: "resolve_subtask_issue",
+          action: issue === "conflict" ? "resolve_with_lead" : "retry_single",
+        });
+        expect(continued.executionThreadId).toBe(run.executionThreadId);
+        expect((yield* actualRun(continued)).freshContext).toBe(true);
+        if (issue === "scope") expect(continued.card?.subtasks).toEqual([]);
+        else {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const { messages } = yield* threads.getThreadRecords(continued.executionThreadId!, [
+            "messages",
+          ]);
+          expect(messages[0]?.text).toContain("next/b");
+          for (const child of parked.subtaskRuns!)
+            expect(messages[0]?.text).toContain(child.treeOid);
+        }
+        yield* fs.writeFileString(
+          path.join(run.worktreePath!, "feature.ts"),
+          "export const value = 1;\n",
+        );
+        expect((yield* finishRound(continued)).statusReason.code).toBe("delivered_local");
+      }),
+    ),
+);
+
+it.live.each(["taskLoopDefaults", "taskLoopDefaults.developerPresetId"])(
+  "parallel development enforces the managed developer under %s",
+  (lock) =>
+    withFixture(
+      {
+        ...splitReview,
+        lockedSettings: [lock],
+        taskLoopDefaults: {
+          developerPresetId: "developer",
+          reviewerPresetId: "reviewer",
+          reviewMode: "auto",
+        },
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          const { service } = yield* repoFixture(workspace);
+          const confirmed = yield* challengeAndConfirm(service, "locked-split", true);
+          expect(confirmed.card?.subtasks?.map((s) => s.developerPresetId)).toEqual([
+            "developer",
+            "developer",
+          ]);
+          expect(
+            yield* Effect.flip(
+              service.updateCard({
+                ...cas(confirmed),
+                card: { subtasks: [parts[0]!, { ...parts[1]!, developerPresetId: "second" }] },
+              }),
+            ),
+          ).toMatchObject({ code: "permission_denied" });
+        }),
+    ),
+);
+
+it.live.each(["pause", "cancel", "restart", "failed"] as const)(
+  "parallel development interrupts every outstanding turn and releases leases on %s",
+  (operation) =>
+    withFixture(splitReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, fs, path } = yield* repoFixture(workspace);
+        const store = yield* TaskLoopStore.TaskLoopStore;
+        const run = yield* startSplit(service);
+        const first = childRun(run, 0);
+        const second = childRun(run, 1);
+        yield* fs.writeFileString(path.join(first.worktreePath!, "feature.ts"), "keep draft\n");
+        if (operation === "restart") yield* TaskLoopReactor.recover;
+        else if (operation === "failed") yield* finishRound(first, true, "failed");
+        else yield* service[operation](cas(run));
+        const actualA = yield* actualRun(first),
+          actualB = yield* actualRun(second);
+        expect(actualA.status).toBe(operation === "failed" ? "failed" : "interrupted");
+        expect(actualB.status).toBe("interrupted");
+        yield* TaskLoopReactor.onRunUpdated(actualB);
+        yield* TaskLoopReactor.onRunUpdated(actualA);
+        const stopped = (yield* store.get(run.id))!;
+        expect(stopped.phase).toBe(
+          operation === "cancel" ? "cancelled" : operation === "failed" ? "failed" : "paused",
+        );
+        if (operation === "restart") expect(stopped.statusReason.code).toBe("restart_interrupted");
+        expect(stopped.subtaskRuns?.some((child) => child.status === "running")).toBe(false);
+        expect((yield* workspaceRecord(run.id)).lease).toBeNull();
+        expect(yield* fs.exists(path.join(run.worktreePath!, "feature.ts"))).toBe(false);
+        expect(yield* fs.readFileString(path.join(first.worktreePath!, "feature.ts"))).toBe(
+          "keep draft\n",
+        );
+        expect(
+          calls.filter((call) => call.input.prompt.startsWith("Review this immutable")),
+        ).toHaveLength(0);
+        if (operation === "pause") {
+          const resumed = yield* service.resume(cas(stopped));
+          expect(resumed.executionThreadId).toBe(run.executionThreadId);
+          expect((yield* actualRun(resumed)).freshContext).toBe(true);
+        }
+      }),
+    ),
+);
+
+it.live.each([true, false])(
+  "parallel development discards an unsafe or unsupported split without losing the plan (worktree: %s)",
+  (useWorktree) =>
+    withFixture(
+      {
+        ...splitReview,
+        challengeGeneration: () =>
+          Effect.succeed(
+            JSON.stringify({
+              ...output,
+              card: {
+                ...output.card,
+                subtasks: useWorktree
+                  ? [parts[0], { ...parts[1], fileScopes: ["feature.ts/lib"] }]
+                  : parts,
+              },
+            }),
+          ),
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          const { service } = yield* repoFixture(workspace);
+          const ready = yield* challengeAndConfirm(service, "invalid-split", useWorktree);
+          expect(ready.card?.subtasks).toBeUndefined();
+          const single = yield* service.launch(cas(ready));
+          expect(single.subtaskRuns).toBeUndefined();
+          expect(single.phase).toBe("developing");
+        }),
+    ),
+);
+
+it.live(
+  "parallel development validates all presets before allocating a checkout and ignores a lone task",
+  () =>
+    withFixture(splitReview, ({ workspace }) =>
+      Effect.gen(function* () {
+        const { service, runGit } = yield* repoFixture(workspace);
+        const ready = yield* challengeAndConfirm(service, "split-validation", true);
+        const before = yield* runGit("worktree", "list", "--porcelain");
+        const missing = yield* service.updateCard({
+          ...cas(ready),
+          card: { subtasks: [parts[0]!, { ...parts[1]!, developerPresetId: "removed" }] },
+        });
+        expect(yield* Effect.flip(service.launch(cas(missing)))).toMatchObject({
+          code: "preset_missing",
+        });
+        expect(yield* runGit("worktree", "list", "--porcelain")).toBe(before);
+        const single = yield* service.updateCard({
+          ...cas(missing),
+          card: { subtasks: [parts[0]!] },
+        });
+        expect(single.card?.subtasks).toEqual([]);
+        expect((yield* service.launch(cas(single))).subtaskRuns).toBeUndefined();
+      }),
+    ),
+);

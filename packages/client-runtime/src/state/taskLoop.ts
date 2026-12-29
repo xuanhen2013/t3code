@@ -80,9 +80,14 @@ export function createTaskLoopAtoms<R, E>(
         byThread.set(run.sourceThreadId, run);
       }
       for (const run of runs) {
-        if (!run.executionThreadId || byThread.has(run.executionThreadId)) continue;
-        executionIds.add(run.executionThreadId);
-        byThread.set(run.executionThreadId, run);
+        for (const id of [
+          run.executionThreadId,
+          ...(run.subtaskRuns ?? []).map((item) => item.executionThreadId),
+        ]) {
+          if (!id || byThread.has(id)) continue;
+          executionIds.add(id);
+          byThread.set(id, run);
+        }
       }
       return { byThread, executionIds };
     }),

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  CommandId,
+  MessageId,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { ServerConfigStreamEvent, type ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS, ServerSettings } from "@t3tools/contracts/settings";
@@ -408,7 +415,26 @@ describe("task-loop environment atoms", () => {
       ).toBeNull();
       expect(yield* Queue.take(started)).toBe(activeEnvironment);
 
-      const a = run({ id: "a", executionThreadId: executionThread });
+      const children = ["one", "two"].map((id) => ThreadId.make("child-" + id));
+      const a = run({
+        id: "a",
+        executionThreadId: executionThread,
+        subtaskRuns: children.map((id) => ({
+          id,
+          title: id,
+          fileScopes: [id],
+          developerPresetId: null,
+          developerSelection: { instanceId: ProviderInstanceId.make("codex"), model: "developer" },
+          runtimeMode: "full-access",
+          executionThreadId: id,
+          branch: id,
+          worktreePath: null,
+          commandId: CommandId.make("command-" + id),
+          messageId: MessageId.make("message-" + id),
+          status: "running",
+          changedPaths: [],
+        })),
+      });
       const b = run({
         id: "b",
         sourceThreadId: ThreadId.make("source-b"),
@@ -436,7 +462,7 @@ describe("task-loop environment atoms", () => {
         ),
       ).toEqual(a);
       expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
-        new Set([executionThread]),
+        new Set([executionThread, ...children]),
       );
       expect(registry.get(atoms.taskLoopProjectRecipesAtom(activeEnvironment))).toEqual([recipe]);
 

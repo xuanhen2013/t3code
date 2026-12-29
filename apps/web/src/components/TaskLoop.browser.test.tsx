@@ -1,5 +1,5 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
@@ -347,6 +347,7 @@ async function mount(options: {
   providers?: readonly (typeof CODEX_PROVIDER)[];
   extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
+  withOpus?: boolean;
   reviewDiff?: boolean;
   managedPolicy?: ServerConfig["managedPolicy"];
   requireComposerVisible?: boolean;
@@ -377,6 +378,14 @@ async function mount(options: {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   const taskLoopV1 = options.taskLoopV1 !== false;
   const extra = options.extraProvider;
+  const modelPresets = [
+    developerPreset,
+    options.withOpus
+      ? { ...reviewerPreset, alias: "Gemini", model: "gemini-test" }
+      : reviewerPreset,
+    carbonPreset,
+    ...(options.withOpus ? [{ ...reviewerPreset, id: "opus", alias: "Opus" }] : []),
+  ];
   stack.use(
     installFakeEnvironment(options.threads, {
       acceptCommands: true,
@@ -390,7 +399,7 @@ async function mount(options: {
         ...(extra
           ? { providerInstances: { [extra.instanceId]: { driver: extra.driver, enabled: true } } }
           : {}),
-        modelPresets: [developerPreset, reviewerPreset, carbonPreset],
+        modelPresets,
         taskLoopDefaults: {
           developerPresetId: developerPreset.id,
           reviewerPresetId: reviewerPreset.id,
@@ -447,7 +456,7 @@ async function mount(options: {
   await vi.waitFor(() =>
     expect(
       appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.settings.modelPresets,
-    ).toEqual([developerPreset, reviewerPreset, carbonPreset]),
+    ).toEqual(modelPresets),
   );
   if (taskLoopV1) {
     await vi.waitFor(() =>
@@ -835,7 +844,8 @@ it("saves an edited card and launches with the update response revision", async 
   const goal = card.getByRole("textbox", { name: "任务详情" });
   await userEvent.fill(title, "按任务状态筛选侧栏线程");
   const selected = `${taskCard.goal}\n保留已有的项目筛选条件。`;
-  await expect.element(goal).toHaveValue(selected);
+  expect(card.element().querySelectorAll("textarea")).toHaveLength(0);
+  await vi.waitFor(() => expect(goal.element().textContent).toBe(selected));
   const acceptance = Array.from({ length: 16 }, (_, index) => `项目 ${index} 的筛选结果正确`);
   const contracts = Array.from({ length: 16 }, (_, i) => `  project_${i}: boolean`);
   const edited = `${selected}\n\n接口约定\n${contracts.join("\n")}\n\n示例数据\n`.padEnd(
@@ -981,7 +991,9 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
   await card.getByRole("button", { name: "编辑", exact: true }).click();
   const fromChat = "## 方案\n\n从聊天修改，保持原有排序。";
   await userEvent.fill(card.getByRole("textbox", { name: "任务详情" }), fromChat);
-  await expect.element(panel.getByRole("textbox", { name: "任务详情" })).toHaveValue(fromChat);
+  await vi.waitFor(() =>
+    expect(panel.getByRole("textbox", { name: "任务详情" }).element().textContent).toBe(fromChat),
+  );
   await panel.getByRole("button", { name: "保存", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.update).toHaveLength(1));
   await expectTextContaining(card.getByTestId("task-loop-markdown"), "从聊天修改");
@@ -990,7 +1002,9 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
   await panel.getByRole("button", { name: "编辑", exact: true }).click();
   const fromPanel = "## 方案\n\n从右侧修改，保持原有排序。";
   await userEvent.fill(panel.getByRole("textbox", { name: "任务详情" }), fromPanel);
-  await expect.element(card.getByRole("textbox", { name: "任务详情" })).toHaveValue(fromPanel);
+  await vi.waitFor(() =>
+    expect(card.getByRole("textbox", { name: "任务详情" }).element().textContent).toBe(fromPanel),
+  );
   await card.getByRole("button", { name: "保存", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.update).toHaveLength(2));
   expect(taskLoops.calls.update.map((input) => input.expectedRevision)).toEqual([1, 2]);
@@ -2822,3 +2836,302 @@ it("keeps the ordinary send button working on the collapsed mobile composer", as
   expect(taskLoops.calls.challenge).toHaveLength(0);
   expect(taskLoops.calls.launch).toHaveLength(0);
 });
+
+const reportParts = [
+  {
+    id: "api",
+    title: "周报数据接口",
+    goal: "按项目汇总本周的任务",
+    fileScopes: ["server/reports"],
+    developerPresetId: developerPreset.id,
+  },
+  {
+    id: "web",
+    title: "导出入口与预览",
+    goal: "展示导出预览和下载入口",
+    fileScopes: ["web/reports"],
+    developerPresetId: "opus",
+  },
+];
+
+async function mountReport(stage: "plan" | "running" | "review", locked = false) {
+  const id = "report-" + stage + (locked ? "-locked" : "");
+  const turns = stage === "running" ? 3 : 1;
+  const thread = threadWithHistory(id, turns);
+  const gemini = { ...opus, model: "gemini-test" };
+  const source = {
+    ...thread,
+    title: "导出项目周报",
+    items: thread.items.map((item, index) =>
+      item.type === "user_message"
+        ? {
+            ...item,
+            text: [
+              "在项目页加一个导出周报的入口，下载前可以先预览。",
+              "只需要本周已完成和进行中的任务，按项目时区算。",
+              "用 Markdown 就好，别把我看不到的任务也导出来。",
+            ][Math.floor(index / 2)]!,
+          }
+        : item.type === "assistant_message"
+          ? {
+              ...item,
+              text: [
+                "我核对了现有的项目权限和导出接口。周报会沿用当前项目的访问范围，预览和下载共用同一份数据。",
+                "我会以项目时区的周一零点为起点，分两组显示任务，并在预览中标出日期范围。",
+                "下载前会再次检查项目权限。接口和预览组件的文件范围已经确认，可以分别实现。",
+              ][Math.floor(index / 2)]!,
+            }
+          : item,
+    ),
+  };
+  const background = ["主集成线程", "接口执行线程", "预览执行线程"].map((title, i) =>
+    chineseThread(id + "-" + i, title, 0),
+  );
+  const base = taskLoopRun(source.id);
+  const run = taskLoopRun(source.id, {
+    config: {
+      ...base.config,
+      useWorktree: true,
+      reviewerPresetIds: ["carbon", reviewerPreset.id],
+      reviewerPresetId: "carbon",
+    },
+    throughMessageId: historyThrough(source.id, turns),
+    card: {
+      ...taskCard,
+      title: "预览并导出项目周报",
+      goal: "按当前项目汇总本周已完成和进行中的任务。在项目页预览周报，确认后下载 Markdown 文件。",
+      nonGoals: [],
+      codeAnchors: [],
+      acceptance: ["预览和下载的内容一致，且只包含当前用户可见的任务。"],
+      subtasks: reportParts,
+    },
+    questions: [
+      {
+        id: "week",
+        consensusCount: 2,
+        question: "周报按哪个时区划分自然周？",
+        evidence: "项目成员可能跨时区协作",
+        impact: "时区会影响周一零点附近的任务归属",
+        selectedOptionId: null,
+        customNote: null,
+        options: [
+          { id: "project", label: "按项目时区", recommended: true },
+          { id: "local", label: "按本地时区" },
+        ],
+      },
+    ],
+    reviewerSelections: [carbon, gemini],
+    reviewPanel: [
+      {
+        stage: stage === "review" ? "review" : "challenge",
+        selection: carbon,
+        status: "succeeded",
+      },
+      {
+        stage: stage === "review" ? "review" : "challenge",
+        selection: gemini,
+        status: "succeeded",
+      },
+      ...(stage === "review"
+        ? [
+            {
+              stage: "review" as const,
+              selection: { ...opus, model: "Luna" },
+              status: "timed_out" as const,
+            },
+          ]
+        : []),
+    ],
+    ...(stage === "plan"
+      ? {}
+      : {
+          phase: stage === "review" ? ("awaiting_decision" as const) : ("developing" as const),
+          statusReason: {
+            code: stage === "review" ? ("review_decision" as const) : ("running" as const),
+          },
+          executionThreadId: background[0]!.id,
+          branch: "task/report",
+          worktreePath: "/workspace/report",
+          badge: {
+            color: stage === "review" ? ("amber" as const) : ("blue" as const),
+            round: 1,
+            maxRounds: 2,
+            needsAttention: stage === "review",
+          },
+          subtaskRuns: reportParts.map((part, i) => ({
+            ...part,
+            developerSelection: i === 0 ? base.developerSelection! : opus,
+            executionThreadId: background[i + 1]!.id,
+            branch: "task/" + part.id,
+            worktreePath: "/workspace/" + part.id,
+            commandId: CommandId.make("command-" + part.id),
+            messageId: MessageId.make("message-" + part.id),
+            runtimeMode: base.runtimeMode,
+            status: i === 0 || stage === "review" ? ("completed" as const) : ("running" as const),
+            changedPaths: [],
+          })),
+        }),
+    ...(stage === "review"
+      ? {
+          latestSnapshot: candidate,
+          localChecks: [reviewCheck()],
+          findings: [
+            reviewFinding({
+              kind: "decision",
+              title: "预览后任务有更新，下载哪一版？",
+              path: "web/reports/export.ts",
+              line: 42,
+              reason: "当前下载会重新拉取任务。",
+              impact: "用户可能拿到与预览不同的周报。",
+              optionA: "保留预览版本",
+              optionB: "刷新预览后再下载",
+              reviewers: [carbon, gemini],
+            }),
+            reviewFinding({
+              id: "permission",
+              title: "下载时需要重新校验项目权限",
+              path: "server/reports/download.ts",
+              line: 18,
+              reason: "成员在预览后可能失去项目权限。",
+              impact: "下载前应再次确认访问权限。",
+            }),
+          ],
+        }
+      : {}),
+  });
+  const mounted = await mount({
+    path: "/" + ENVIRONMENT_ID + "/" + source.id,
+    threads: stage === "plan" ? [source] : [source, ...background],
+    runs: [run],
+    width: 1440,
+    height: 900,
+    withOpus: true,
+    ...(locked
+      ? {
+          managedPolicy: {
+            organization: "测试组织",
+            lockedSettings: ["taskLoopDefaults.developerPresetId"],
+          },
+        }
+      : {}),
+  });
+  await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, source.id)));
+  return { ...mounted, run, background };
+}
+
+async function captureReport(name: string) {
+  await document.fonts.ready;
+  expectNoHorizontalOverflow();
+  await page.screenshot({ path: "../../../../.t3/task-loop-ui/m2-4/" + name + "-zh.png" });
+}
+
+it("subtask plan keeps developer choices, clears the split and submits a single plan", async () => {
+  const { app, taskLoops } = await mountReport("plan");
+  await using _app = app;
+  const card = page.getByTestId("task-loop-plan-card");
+  await expect.element(card.getByText("2 位共识")).toBeVisible();
+  const single = card.getByRole("button", { name: "改回单人执行" });
+  await expect.element(single).toBeVisible();
+  const picker = card.getByRole("combobox", { name: /导出入口与预览/ });
+  await expect.element(picker).toHaveTextContent("@Opus");
+  await captureReport("plan-parallel-subtasks");
+  await picker.click();
+  await page.getByRole("option", { name: /@Astra/ }).click();
+  await expect.element(picker).toHaveTextContent("@Astra");
+  await single.click();
+  await expect.element(card.getByText("并行拆分")).not.toBeInTheDocument();
+  await card.getByRole("radio", { name: /按项目时区/ }).click();
+  await card.getByTestId("task-loop-confirm").click();
+  await vi.waitFor(() => expect(taskLoops.calls.update[0]?.card?.subtasks).toEqual([]));
+});
+
+it("subtask plan respects locked developer controls", async () => {
+  const { app } = await mountReport("plan", true);
+  await using _app = app;
+  const picker = page.getByRole("combobox", { name: /导出入口与预览/ });
+  await expect.element(picker).toBeDisabled();
+  await expect.element(picker).toHaveTextContent("@Astra");
+});
+
+it("subtask progress keeps every execution thread out of the sidebar and stops the group", async () => {
+  const { app, background, taskLoops } = await mountReport("running");
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect
+    .element(progress.getByRole("status"))
+    .toHaveTextContent("正在并行开发（1/2 已完成 · Astra · Opus）");
+  expectCompactProgress(progress.element());
+  for (const thread of background)
+    await expect.element(page.getByText(thread.title)).not.toBeInTheDocument();
+  expect(progress.element().querySelectorAll("button")).toHaveLength(1);
+  await captureReport("running-parallel");
+  await progress.getByRole("button", { name: "停止" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.pause).toHaveLength(1));
+});
+
+it("subtask review sends cross-review decisions through the chat composer", async () => {
+  const { app, taskLoops } = await mountReport("review");
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review.getByText("2 位共识")).toBeVisible();
+  await expect.element(review.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  await review.getByRole("radio", { name: /保留预览版本/ }).click();
+  await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
+  await captureReport("cross-review-consensus");
+  await typeDraft("权限变化时提示重新预览。");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.resolve[0]).toMatchObject({
+      kind: "review_response",
+      userGuidance: "权限变化时提示重新预览。",
+    }),
+  );
+});
+
+it.each(["subtask_scope_violation", "subtask_merge_conflict"] as const)(
+  "subtask issue handles %s without a review snapshot",
+  async (code) => {
+    const { app, run, taskLoops } = await mountReview(code, {
+      statusReason: { code },
+      latestSnapshot: null,
+      findings: [],
+      localChecks: [],
+      ...(code === "subtask_merge_conflict"
+        ? { subtaskConflictPaths: ["next/report.ts"] }
+        : {
+            subtaskRuns: [
+              {
+                ...reportParts[0]!,
+                developerSelection: opus,
+                runtimeMode: "full-access",
+                branch: "feature",
+                worktreePath: "/workspace/api",
+                commandId: CommandId.make("cmd"),
+                messageId: MessageId.make("msg"),
+                executionThreadId: ThreadId.make("api"),
+                status: "completed",
+                changedPaths: ["web/other.ts"],
+                scopeViolationPaths: ["web/other.ts"],
+              },
+            ],
+          }),
+    });
+    await using _app = app;
+    const review = page.getByTestId("task-loop-review");
+    const conflict = code === "subtask_merge_conflict";
+    await expect
+      .element(review.getByText(conflict ? "next/report.ts" : "web/other.ts"))
+      .toBeVisible();
+    await review
+      .getByRole("button", { name: conflict ? "由主开发模型处理并继续" : "改回单人重跑" })
+      .click();
+    await vi.waitFor(() =>
+      expect(taskLoops.calls.resolve[0]).toEqual({
+        runId: run.id,
+        expectedRevision: run.revision,
+        kind: "resolve_subtask_issue",
+        action: conflict ? "resolve_with_lead" : "retry_single",
+      }),
+    );
+  },
+);

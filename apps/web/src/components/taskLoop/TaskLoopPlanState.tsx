@@ -320,6 +320,17 @@ function usePlanState(props: PlanProps) {
       editable,
       editing,
       edit,
+      setSubtasks: (subtasks: NonNullable<TaskCardContent["subtasks"]>) => {
+        if (draft && editable)
+          setLocal({
+            ...state,
+            draft: {
+              ...draft,
+              fields: { ...draft.fields, subtasks },
+              base: { ...draft.base, subtasks },
+            },
+          });
+      },
       answer,
       act,
       recipe: { ...recipe, config, change },

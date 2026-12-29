@@ -45,6 +45,8 @@ export const taskLoopReason = {
   checking: msg("Running local checks"),
   reviewing: msg("Reviewing changes"),
   delivering: msg("Delivering changes"),
+  subtask_scope_violation: msg("Some changes fall outside the agreed file boundaries."),
+  subtask_merge_conflict: msg("These files need attention before the changes can be combined."),
   test_protected: msg("Existing tests or check settings changed"),
   checks_failed: msg("Local checks failed."),
   checks_unconfigured: msg("No local checks are configured."),

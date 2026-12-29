@@ -1,7 +1,9 @@
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   TASK_CARD_DETAILS_MAX_LENGTH,
   TaskLoopError,
+  TaskLoopSubtasks,
   type TaskLoopChallengeInput,
   reviewerPresets,
   type TaskLoopChallengeOutput,
@@ -34,6 +36,7 @@ import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import { boundedText, safeText } from "./TaskLoopEvidence.ts";
 import { checkTestProtection, type ProtectionManifest } from "./TaskLoopSnapshot.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
+import { hasChildWork, leadInstructions, makeSubtasks } from "./TaskLoopSubtasks.ts";
 import { pinnedReviewers, sameFinding } from "./TaskLoopReview.ts";
 import { digest, sealCard, transition } from "./TaskLoopState.ts";
 
@@ -50,6 +53,10 @@ export class TaskLoopService extends Context.Service<
     readonly launch: Command<Launch>;
     readonly setReviewMode: Command<typeof TaskLoopSetReviewModeInput.Type>;
     readonly advanceAfterDevelopment: Command<TaskLoopRun>;
+    readonly synchronizeSubtasks: (
+      run: TaskLoopRun,
+      event?: OrchestrationV2Run,
+    ) => Effect.Effect<void, TaskLoopError>;
     readonly resolveDecision: Command<TaskLoopResolveDecisionInput>;
     readonly pause: Command<Mutation>;
     readonly resume: Command<Mutation>;
@@ -57,6 +64,7 @@ export class TaskLoopService extends Context.Service<
   }
 >()("t3/taskLoop/TaskLoopService") {}
 
+const isSplit = Schema.is(TaskLoopSubtasks);
 const blocking = (f: TaskLoopReviewFinding) =>
   f.disposition === "open" && (f.kind === "decision" || f.severity !== "low");
 const encodeRepair = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -99,6 +107,7 @@ const repairPrompt = (items: readonly TaskLoopReviewFinding[], guidance?: string
   });
 const make = Effect.gen(function* () {
   const agents = yield* TaskLoopAgents.TaskLoopAgents;
+  const parallel = yield* makeSubtasks;
   const store = yield* TaskLoopStore.TaskLoopStore;
   const random = yield* SecureRandom.SecureRandom;
   const jobs = yield* FiberMap.make<string>();
@@ -127,6 +136,36 @@ const make = Effect.gen(function* () {
       } else if (config[key] !== undefined && config[key] !== defaults[key])
         return yield* new TaskLoopError({ code: "permission_denied" });
     }
+  });
+
+  const validateSplit = Effect.fn("TaskLoopService.validateSplit")(function* (
+    context: Source,
+    tasks: TaskCardContent["subtasks"],
+    useWorktree: boolean,
+  ) {
+    if (
+      agents.lockedDefaults.has("developerPresetId") &&
+      tasks?.some(
+        (item) =>
+          item.developerPresetId != null &&
+          item.developerPresetId !== context.settings.taskLoopDefaults.developerPresetId,
+      )
+    )
+      return yield* new TaskLoopError({ code: "permission_denied" });
+    if (
+      !useWorktree ||
+      !tasks ||
+      tasks.length < 2 ||
+      !isSplit(tasks) ||
+      !(yield* agents.canUseWorktree(context.root))
+    )
+      return [];
+    return agents.lockedDefaults.has("developerPresetId")
+      ? tasks.map((task) => ({
+          ...task,
+          developerPresetId: context.settings.taskLoopDefaults.developerPresetId,
+        }))
+      : tasks;
   });
 
   const current = Effect.fn("TaskLoopService.current")(function* ({
@@ -390,8 +429,18 @@ const make = Effect.gen(function* () {
     }
     // Rebuild from the user's edits, so switching away from an option also removes its patch.
     const base: TaskCardContent = (yield* store.baseCard(run.id)) ?? run.card;
+    const split = input.card?.subtasks ?? run.card.subtasks;
     const edits: TaskCardPatch = {
       ...input.card,
+      ...(split
+        ? {
+            subtasks: yield* validateSplit(
+              yield* agents.source(run.sourceThreadId, run.projectId),
+              split,
+              input.config?.useWorktree ?? run.config.useWorktree,
+            ),
+          }
+        : {}),
       ...(input.config?.deliveryTarget ? { deliveryTarget: input.config.deliveryTarget } : {}),
     };
     const baseCard = { ...base, ...edits };
@@ -469,6 +518,11 @@ const make = Effect.gen(function* () {
         ? run.messageId
         : MessageId.make("task-loop:message:" + token);
     const draft = { ...run, ...resolved.success, executionThreadId, commandId, messageId };
+    if (action === "launch" && run.card.subtasks?.length) {
+      const tasks = yield* validateSplit(context, run.card.subtasks, useWorktree);
+      if (tasks.length >= 2)
+        return yield* parallel.launch(draft, context, dispatchLock).pipe(Effect.uninterruptible);
+    }
     if (!needsCheckout) {
       const baseline = continuation ? undefined : yield* agents.baseline(cwd);
       return yield* dispatch(draft, target, baseline, instructions).pipe(
@@ -724,6 +778,13 @@ const make = Effect.gen(function* () {
     const context = yield* environment(started);
     const candidate = yield* snapshots.capture(manifest, started);
     const { snapshot, files, diff } = candidate;
+    if (
+      started.integratedTreeOid &&
+      !started.messageId &&
+      !started.latestSnapshot &&
+      snapshot.treeOid !== started.integratedTreeOid
+    )
+      return yield* parkCandidate(started, "workspace_changed");
     const approved = started.allowedTestPaths?.length
       ? yield* store.approvedTests(started.id)
       : undefined;
@@ -878,11 +939,25 @@ const make = Effect.gen(function* () {
     options?: Parameters<typeof store.save>[2],
   ) {
     const worker = yield* Effect.gen(function* () {
+      // A mode edit can race the handoff from the last child. Accept only the
+      // same completed join, and never overtake a pause or cancellation.
+      const currentRun =
+        hasChildWork(run) && run.phase === "developing" ? yield* store.get(run.id) : run;
+      if (
+        !currentRun ||
+        currentRun.phase !== run.phase ||
+        currentRun.statusReason.code !== run.statusReason.code ||
+        currentRun.messageId !== run.messageId ||
+        currentRun.integratedTreeOid !== run.integratedTreeOid
+      )
+        return yield* new TaskLoopError({ code: "revision_conflict" });
       const started = yield* saveStage(
         {
-          ...run,
-          ...(run.findings?.length ? { reviewerSelections: pinnedReviewers(run) } : {}),
-          reviewPanel: run.reviewPanel?.filter((entry) => entry.stage === "challenge") ?? [],
+          ...currentRun,
+          ...(currentRun.findings?.length
+            ? { reviewerSelections: pinnedReviewers(currentRun) }
+            : {}),
+          reviewPanel: currentRun.reviewPanel?.filter((entry) => entry.stage === "challenge") ?? [],
         },
         "checking",
         "checking",
@@ -915,10 +990,25 @@ const make = Effect.gen(function* () {
     return yield* Fiber.join(worker);
   });
 
+  const synchronizeSubtasks = Effect.fn("TaskLoopService.synchronizeSubtasks")(function* (
+    run: TaskLoopRun,
+    event?: OrchestrationV2Run,
+  ) {
+    const joined = yield* parallel
+      .synchronize(run, event)
+      .pipe(dispatchLock.withPermits(1), Effect.uninterruptible);
+    if (
+      joined?.phase === "developing" &&
+      joined.statusReason.code === "running" &&
+      joined.integratedTreeOid
+    )
+      yield* startChecks(joined);
+  });
+
   const advanceAfterDevelopment = Effect.fn("TaskLoopService.advanceAfterDevelopment")(function* (
     run: TaskLoopRun,
   ) {
-    if (run.phase !== "developing" || !run.executionThreadId || !run.card)
+    if (run.phase !== "developing" || !run.executionThreadId || !run.card || hasChildWork(run))
       return yield* new TaskLoopError({ code: "invalid_phase" });
     return yield* startChecks(run, {
       rememberRecipe: run.statusReason.code === "dispatch_pending",
@@ -929,6 +1019,26 @@ const make = Effect.gen(function* () {
     input: TaskLoopResolveDecisionInput,
   ) {
     const run = yield* current(input);
+    if (input.kind === "resolve_subtask_issue") {
+      if (
+        run.phase !== "awaiting_decision" ||
+        !hasChildWork(run) ||
+        !run.card ||
+        !["subtask_scope_violation", "subtask_merge_conflict"].includes(run.statusReason.code)
+      )
+        return yield* new TaskLoopError({ code: "invalid_phase" });
+      const manifest = yield* store.manifest(run.id);
+      if (!manifest || (yield* snapshots.capture(manifest, run)).snapshot.changedPaths.length)
+        return yield* new TaskLoopError({ code: "workspace_changed" });
+      return yield* repair(
+        input.action === "retry_single"
+          ? { ...run, card: sealCard({ ...run.card, subtasks: [] }, run.card) }
+          : run,
+        input.action === "retry_single"
+          ? "Implement the full plan from scratch in this clean workspace."
+          : leadInstructions(run, manifest.head),
+      );
+    }
     if (run.phase !== "awaiting_decision" || !run.latestSnapshot || !run.card)
       return yield* new TaskLoopError({ code: "invalid_phase" });
     const code = run.statusReason.code;
@@ -1116,6 +1226,8 @@ const make = Effect.gen(function* () {
         return yield* new TaskLoopError({ code: "invalid_phase" });
       let next = run;
       if (run.phase === "developing") {
+        if (hasChildWork(run))
+          return yield* parallel.stop(run, cancel ? "cancel_requested" : "pause_requested");
         const active = yield* agents.execution(run);
         if (active) {
           next = yield* store.save(
@@ -1168,6 +1280,34 @@ const make = Effect.gen(function* () {
       return yield* park(run, "push_failed");
     if (!run.executionThreadId)
       return yield* store.save(yield* transition(run, "awaiting_card", "card_ready"), run.revision);
+    if (hasChildWork(run)) {
+      if (run.integratedTreeOid) {
+        if (run.latestSnapshot) return yield* startChecks(run);
+        // The intent is durable before checkout. Resume only after rechecking
+        // that the worktree is still at the base or already matches that tree.
+        const joining = yield* saveStage(run, "developing", "running");
+        yield* synchronizeSubtasks(joining);
+        return (yield* store.get(run.id)) ?? joining;
+      }
+      if (run.subtaskConflictPaths?.length) return yield* park(run, "subtask_merge_conflict");
+      if (
+        run.subtaskRuns?.some((item) => item.scopeViolationPaths?.length) &&
+        run.subtaskRuns.every((item) => item.status === "completed")
+      )
+        return yield* park(run, "subtask_scope_violation");
+      if (
+        !run.worktreePath ||
+        !run.commandId ||
+        !(yield* agents.hasAcceptedReceipt(run.commandId))
+      ) {
+        const single = { ...run, card: sealCard({ ...run.card, subtasks: [] }, run.card) };
+        return yield* execute(single, context, "retry");
+      }
+      return yield* repair(
+        { ...run, card: sealCard({ ...run.card, subtasks: [] }, run.card) },
+        "Development was interrupted. Implement the full plan in the integration worktree.",
+      );
+    }
     const previous = yield* agents.execution(run);
     if (previous?.status === "completed" && !run.deliveryReceipt) return yield* startChecks(run);
     if (!previous && run.commandId && (yield* agents.hasAcceptedReceipt(run.commandId)))
@@ -1192,6 +1332,7 @@ const make = Effect.gen(function* () {
     setReviewMode,
     resolveDecision,
     advanceAfterDevelopment,
+    synchronizeSubtasks,
     pause: Effect.fn("TaskLoopService.pause")((input: Mutation) => stop(input, false)),
     cancel: Effect.fn("TaskLoopService.cancel")((input: Mutation) => stop(input, true)),
     resume,

@@ -21,7 +21,7 @@ import {
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
-import { reviewerPresets } from "./taskLoop.ts";
+import { reviewerPresets, TaskLoopSubtasks } from "./taskLoop.ts";
 import type {
   TaskCardPatch,
   TaskLoopConfigPatch,
@@ -53,6 +53,43 @@ it("defaults telemetry off while decoding older saved tiers", () => {
     expect(decode({ telemetryTier: "full" }).telemetryTier).toBe("full");
     expect(decode({ telemetryTier: "unrecognized" }).telemetryTier).toBe("off");
   }
+});
+
+const acceptsSplit = Schema.is(TaskLoopSubtasks);
+it("limits approved splits to disjoint, literal repository paths", () => {
+  const task = (id: string, ...fileScopes: string[]) => ({ id, title: id, goal: id, fileScopes });
+  const a = task("a", "src/api", "docs/a.md");
+  expect(acceptsSplit([a, task("b", "src/api-client", "docs/b.md")])).toBe(true);
+  for (const path of [
+    "",
+    ".",
+    "..",
+    "../lib",
+    "/absolute",
+    "a//b",
+    "src/./lib",
+    "a/../b",
+    ".git/config",
+    "a/.GIT/refs",
+    "C:/code",
+    "a\\b",
+    "src/**",
+    "src/[ab]",
+    "a/",
+    "src",
+    "src/api",
+    "SRC/API/v1",
+    "docs/a.md",
+    "api\0secret",
+  ]) {
+    expect(acceptsSplit([a, task("b", path)]), path).toBe(false);
+  }
+  expect(acceptsSplit([a, task("b")])).toBe(false);
+  expect(acceptsSplit([a, task("a", "distinct")])).toBe(false);
+  expect(acceptsSplit([a, task("b", ...Array.from({ length: 9 }, (_, i) => String(i)))])).toBe(
+    false,
+  );
+  expect(acceptsSplit([a, task("b", "b"), task("c", "c"), task("d", "d")])).toBe(false);
 });
 
 describe("model preset settings", () => {

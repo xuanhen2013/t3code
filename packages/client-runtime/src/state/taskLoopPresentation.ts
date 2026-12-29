@@ -105,6 +105,37 @@ export function taskLoopReviewers(
   };
 }
 
+export function taskLoopDevelopment(run: TaskLoopRun, presets: ServerSettings["modelPresets"]) {
+  const children = run.subtaskRuns;
+  if (
+    run.phase !== "developing" ||
+    !children ||
+    children.length < 2 ||
+    run.messageId ||
+    !run.config.useWorktree ||
+    !children.some((item) => item.status === "running" || item.status === "pending")
+  )
+    return null;
+  return {
+    count: children.length,
+    done: children.filter((item) => item.status === "completed").length,
+    names: children
+      .map(({ developerSelection, developerPresetId }) => {
+        const preset = presets.find(
+          (p) =>
+            p.id === developerPresetId &&
+            modelSelectionsEqual(developerSelection, {
+              instanceId: p.providerInstanceId,
+              model: p.model,
+              options: p.options,
+            }),
+        );
+        return preset?.alias ?? developerSelection.model;
+      })
+      .join(" · "),
+  };
+}
+
 export function taskLoopIsRunning(run: TaskLoopRun) {
   return ["developing", "checking", "reviewing", "delivering"].includes(run.phase);
 }
@@ -235,6 +266,7 @@ export function taskLoopReviewResponse(
 
 function taskCardFields(card: TaskCardContent) {
   return {
+    ...(card.subtasks ? { subtasks: card.subtasks } : {}),
     title: card.title,
     goal: card.goal,
     scope: card.scope,
@@ -292,6 +324,7 @@ const lines = (text: string) =>
 
 export function taskCardSubmission({ fields, questions }: ReturnType<typeof editTaskCard>) {
   const card: TaskCardContent = {
+    ...(fields.subtasks ? { subtasks: fields.subtasks } : {}),
     title: fields.title.trim(),
     goal: fields.goal.trim(),
     scope: fields.scope,

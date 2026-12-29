@@ -9,6 +9,7 @@ import {
   type TaskLoopCandidateSnapshot,
   type TaskLoopReviewFinding,
   type TaskLoopRun,
+  type TaskLoopSubtaskRun,
   type TaskLoopTestProtectionViolation,
 } from "@t3tools/contracts/taskLoop";
 import * as DateTime from "effect/DateTime";
@@ -568,5 +569,162 @@ export const makeSnapshots = Effect.gen(function* () {
         stdin: staged.join("\0") + "\0",
       });
   }, Effect.scoped);
-  return { freeze, capture, verify, restore, gitAt: evidence.gitAt };
+  // Build each tree from the common commit, never the user's or a developer's index.
+  const childTree = Effect.fn("TaskLoopSnapshot.childTree")(function* (
+    manifest: ProtectionManifest,
+    child: TaskLoopSubtaskRun,
+  ) {
+    if (!child.worktreePath) return yield* changed();
+    const registered = (yield* evidence.worktrees(manifest.root)).find(
+      (tree) => tree.branch === child.branch,
+    );
+    const root = registered?.cwd;
+    if (
+      !root ||
+      root === manifest.root ||
+      NodePath.resolve(root, manifest.prefix) !== child.worktreePath ||
+      (yield* fs.realPath(root).pipe(Effect.mapError(changed))) !== root
+    )
+      return yield* changed();
+    const state = yield* evidence.baseline(root);
+    if (state.head !== manifest.head || state.branch !== child.branch) return yield* changed();
+    const git = yield* evidence.gitAt(root);
+    if ((yield* git(["rev-parse", "--show-toplevel"])).stdout.trimEnd() !== root)
+      return yield* changed();
+    const dir = yield* fs
+      .makeTempDirectoryScoped({ prefix: "t3-loop-child-" })
+      .pipe(Effect.mapError(unavailable));
+    const index = NodePath.join(dir, "index");
+    yield* git(["read-tree", manifest.head], { index });
+    yield* git(["add", "--all", "--", "."], { index });
+    const treeOid = (yield* git(["write-tree"], { index })).stdout.trim();
+    const paths = split(
+      (yield* git([
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        manifest.head,
+        treeOid,
+        "--",
+      ])).stdout,
+    );
+    if (state.staged.length) {
+      const staged = yield* indexEntries(git);
+      const candidate = yield* indexEntries(git, index);
+      if (state.staged.some((path) => candidate.get(path) !== staged.get(path)))
+        return yield* changed();
+    }
+    if (paths.some((p) => !p.trim() || p.length > 4096 || /[\r\n]/.test(p)))
+      return yield* changed();
+    const scopeViolationPaths = paths.filter(
+      (path) =>
+        !child.fileScopes.some((scope) => {
+          const relative = manifest.prefix ? manifest.prefix + "/" + scope : scope;
+          return path === relative || path.startsWith(relative + "/");
+        }),
+    );
+    return { root, treeOid, staged: state.staged, changedPaths: paths, scopeViolationPaths };
+  }, Effect.scoped);
+
+  const mergeChildren = Effect.fn("TaskLoopSnapshot.mergeChildren")(function* (
+    manifest: ProtectionManifest,
+    children: readonly TaskLoopSubtaskRun[],
+  ) {
+    const git = yield* evidence.gitAt(manifest.root);
+    let treeOid = children[0]?.treeOid;
+    if (!treeOid || children.length < 2 || children.length > 3) return yield* changed();
+    const conflicts = new Set<string>();
+    for (const child of children.slice(1)) {
+      if (!child.treeOid) return yield* changed();
+      const result = yield* git(
+        [
+          "-c",
+          "merge.directoryRenames=conflict",
+          "merge-tree",
+          "--write-tree",
+          "--name-only",
+          "--no-messages",
+          "-z",
+          "--merge-base=" + manifest.head,
+          treeOid,
+          child.treeOid,
+        ],
+        { missing: true },
+      );
+      const [merged, ...paths] = split(result.stdout);
+      if (!merged || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(merged)) return yield* changed();
+      if (result.code === 1) {
+        for (const path of paths.length ? paths : child.changedPaths) conflicts.add(path);
+        if (!conflicts.size) return yield* changed();
+      }
+      treeOid = merged;
+    }
+    return { treeOid, conflicts: [...conflicts] };
+  });
+
+  // Two-tree checkout refuses local changes. Leave the real index at base so capture
+  // and test protection see exactly the same diff as a single developer's edits.
+  const integrate = Effect.fn("TaskLoopSnapshot.integrate")(function* (
+    manifest: ProtectionManifest,
+    run: TaskLoopRun,
+    treeOid: string,
+  ) {
+    const git = yield* evidence.gitAt(manifest.root);
+    const before = yield* capture(manifest, run);
+    if (before.snapshot.treeOid === treeOid && run.integratedTreeOid === treeOid) return;
+    if (
+      before.snapshot.changedPaths.length ||
+      manifest.dirty.length ||
+      (yield* git(["ls-files", "--others", "-z"])).stdout
+    )
+      return yield* changed();
+    const dir = yield* fs
+      .makeTempDirectoryScoped({ prefix: "t3-loop-merge-" })
+      .pipe(Effect.mapError(unavailable));
+    const index = NodePath.join(dir, "index");
+    yield* git(["read-tree", manifest.head], { index });
+    yield* git(["update-index", "--refresh"], { index });
+    yield* git(["read-tree", "-m", "-u", manifest.head, treeOid], { index });
+    if ((yield* capture(manifest, run)).snapshot.treeOid !== treeOid) return yield* changed();
+  }, Effect.scoped);
+
+  const releaseChild = Effect.fn("TaskLoopSnapshot.releaseChild")(function* (
+    manifest: ProtectionManifest,
+    child: TaskLoopSubtaskRun,
+  ) {
+    if (!child.treeOid || !child.worktreePath) return;
+    const { root, treeOid, staged } = yield* childTree(manifest, child);
+    if (treeOid !== child.treeOid) return;
+    const git = yield* evidence.gitAt(root);
+    const dir = yield* fs
+      .makeTempDirectoryScoped({ prefix: "t3-loop-release-" })
+      .pipe(Effect.mapError(unavailable));
+    const index = NodePath.join(dir, "index");
+    yield* git(["read-tree", treeOid], { index });
+    if ((yield* git(["ls-files", "--others", "-z"], { index })).stdout) return;
+    yield* git(["update-index", "--refresh"], { index });
+    yield* git(["read-tree", "-m", "-u", treeOid, manifest.head], { index });
+    // Only the disposable child's index can contain staged files. childTree verified
+    // every staged entry against the merged tree before this checkout was restored.
+    if (staged.length)
+      yield* git(["reset", "-q", manifest.head, "--pathspec-from-file=-", "--pathspec-file-nul"], {
+        stdin: staged.join("\0") + "\0",
+      });
+    const owner = yield* evidence.gitAt(manifest.root);
+    yield* owner(["worktree", "remove", "--", root]);
+    yield* owner(["update-ref", "-d", "refs/heads/" + child.branch, manifest.head]);
+  }, Effect.scoped);
+  return {
+    freeze,
+    capture,
+    verify,
+    restore,
+    childTree,
+    mergeChildren,
+    integrate,
+    releaseChild,
+    gitAt: evidence.gitAt,
+  };
 });

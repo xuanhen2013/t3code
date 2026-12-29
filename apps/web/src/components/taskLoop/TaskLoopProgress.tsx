@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   taskLoopIsRunning,
+  taskLoopDevelopment,
   taskLoopReviewers,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT, useMessages } from "gt-react";
@@ -61,30 +62,33 @@ export function TaskLoopProgress() {
     recipe.presets.find((p) => p.id === run.config.developerPresetId)?.alias ??
     run.developerSelection?.model;
   const reviewer = run.reviewerSelection?.model;
+  const parallel = taskLoopDevelopment(run, recipe.presets);
   const status =
     stopped || stopping
       ? m(taskLoopReason[code])
-      : phase === "developing"
-        ? [
-            developer ? gt`Developing (${{ developer }})` : m(taskLoopReason.running),
-            run.config.useWorktree ? gt`Separate branch` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")
-        : challenging
+      : parallel
+        ? gt`Developing in parallel (${{ done: parallel.done }}/${{ count: parallel.count }} done · ${{ developers: parallel.names }})`
+        : phase === "developing"
           ? [
-              gt`Cross-checking the plan`,
-              taskLoopReviewers(run, recipe.presets, "challenge").names,
-            ].join(" · ")
-          : phase === "reviewing" && multiple
-            ? gt`Cross-checking changes (${{ reviewers: taskLoopReviewers(run, recipe.presets, "review").names }})`
-            : phase === "reviewing" && reviewer && reviewer !== run.developerSelection?.model
-              ? gt`Reviewing changes with ${{ reviewer }}`
-              : m(
-                  taskLoopReason[
-                    phase === "checking" || phase === "reviewing" ? phase : "delivering"
-                  ],
-                );
+              developer ? gt`Developing (${{ developer }})` : m(taskLoopReason.running),
+              run.config.useWorktree ? gt`Separate branch` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : challenging
+            ? [
+                gt`Cross-checking the plan`,
+                taskLoopReviewers(run, recipe.presets, "challenge").names,
+              ].join(" · ")
+            : phase === "reviewing" && multiple
+              ? gt`Cross-checking changes (${{ reviewers: taskLoopReviewers(run, recipe.presets, "review").names }})`
+              : phase === "reviewing" && reviewer && reviewer !== run.developerSelection?.model
+                ? gt`Reviewing changes with ${{ reviewer }}`
+                : m(
+                    taskLoopReason[
+                      phase === "checking" || phase === "reviewing" ? phase : "delivering"
+                    ],
+                  );
   const resume = () =>
     void act(phase === "failed" ? "retry" : plan.editable && run.card ? "save" : "resume");
   return (
@@ -133,7 +137,7 @@ export function TaskLoopProgress() {
           </>
         ) : (
           <>
-            {plan.onDiff && run.executionThreadId && <ViewChanges plan={plan} />}
+            {!parallel && plan.onDiff && run.executionThreadId && <ViewChanges plan={plan} />}
             {phase !== "delivering" && !stopping && (
               <Button
                 size="compact"

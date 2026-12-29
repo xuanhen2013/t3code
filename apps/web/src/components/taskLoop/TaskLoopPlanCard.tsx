@@ -20,9 +20,10 @@ import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { composerFloatingLayerProps } from "../chat/composerEventScope";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Textarea } from "../ui/textarea";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
 import { RecipePopover, presetName } from "./TaskLoopRecipe";
 import { Consensus, ReviewPanel } from "./ReviewPanel";
@@ -110,12 +111,28 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
   );
 }
 
+// Chromium wraps pasted lines in divs and inserts a placeholder br in each blank
+// one. innerText counts that blank twice, while textContent drops all line breaks.
+function planText(element: HTMLElement): string {
+  if (!element.firstElementChild) return element.textContent;
+  let text = "";
+  for (const node of element.childNodes) {
+    if (node instanceof HTMLBRElement) {
+      if (node.nextSibling) text += "\n";
+    } else if (node instanceof HTMLElement) {
+      if (node.previousSibling && (node.tagName === "DIV" || node.tagName === "P")) text += "\n";
+      text += planText(node);
+    } else text += node.textContent;
+  }
+  return text;
+}
+
 function PlanEditor({ plan }: { plan: TaskPlan }) {
   const m = useMessages();
   if (!plan.draft) return null;
   const { fields } = plan.draft;
   return (
-    <div className="min-w-0 space-y-2.5 text-xs [&_textarea]:resize-none">
+    <div className="min-w-0 space-y-2.5 text-xs">
       <label className="grid min-w-0 gap-1">
         <span className="font-medium text-muted-foreground">{m(cardLabel.title)}</span>
         <Input
@@ -127,17 +144,32 @@ function PlanEditor({ plan }: { plan: TaskPlan }) {
         />
       </label>
       {(["goal", "nonGoals", "acceptance"] as const).map((key) => (
-        <label key={key} className="grid min-w-0 gap-1">
+        <div key={key} className="grid min-w-0 gap-1">
           <span className="font-medium text-muted-foreground">{m(cardLabel[key])}</span>
-          <Textarea
-            size="compact"
-            rows={key === "goal" ? 6 : 2}
-            disabled={plan.busy}
-            maxLength={key === "goal" ? TASK_CARD_DETAILS_MAX_LENGTH : undefined}
-            value={fields[key]}
-            onChange={(event) => plan.edit(key, event.currentTarget.value)}
+          <div
+            role="textbox"
+            aria-label={m(cardLabel[key])}
+            aria-multiline="true"
+            aria-disabled={plan.busy}
+            contentEditable={plan.busy ? false : "plaintext-only"}
+            dir="auto"
+            className={cn(
+              "max-h-64 min-w-0 overflow-y-auto rounded-md border border-input bg-background px-2.5 py-1 leading-5 whitespace-pre-wrap outline-none wrap-anywhere focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/25 aria-disabled:opacity-64 dark:bg-input/32",
+              key === "goal" ? "min-h-32" : "min-h-12",
+            )}
+            ref={(element) => {
+              // Reflect edits from the other view without resetting the active caret or IME.
+              if (element && planText(element) !== fields[key]) element.textContent = fields[key];
+            }}
+            onInput={(event) => {
+              const element = event.currentTarget;
+              const value = planText(element);
+              const next = key === "goal" ? value.slice(0, TASK_CARD_DETAILS_MAX_LENGTH) : value;
+              if (next !== value) element.textContent = next;
+              plan.edit(key, next);
+            }}
           />
-        </label>
+        </div>
       ))}
     </div>
   );
@@ -264,6 +296,81 @@ function PlanReader({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
   );
 }
 
+function SubtaskPlan({ plan }: { plan: TaskPlan }) {
+  const gt = useGT();
+  const { recipe, draft, busy } = plan;
+  const tasks = draft?.fields.subtasks;
+  if (!plan.editable || !recipe.config.useWorktree || !recipe.isGit || !tasks || tasks.length < 2)
+    return null;
+  const locked = recipe.locked.has("developerPresetId");
+  const fallback = presetName(recipe, "developerPresetId", gt`Auto (current chat model)`);
+  return (
+    <section className="min-w-0 space-y-1 border-t border-border/60 pt-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="font-medium">{gt`Parallel tasks`}</h4>
+        <Button
+          size="compact"
+          variant="ghost-muted"
+          disabled={busy}
+          onClick={() => plan.setSubtasks([])}
+        >
+          {gt`Use one developer`}
+        </Button>
+      </div>
+      {tasks.map((item) => {
+        const id = locked ? recipe.config.developerPresetId : item.developerPresetId;
+        const selected = recipe.presets.find((preset) => preset.id === id);
+        return (
+          <div key={item.id} className="flex min-w-0 flex-wrap items-center gap-2 py-0.5">
+            <div className="flex min-w-0 flex-1 basis-36 flex-wrap items-center gap-1.5">
+              <SharedTooltipTrigger
+                label={item.goal}
+                render={<span dir="auto" className="max-w-full truncate" />}
+              >
+                {item.title}
+              </SharedTooltipTrigger>
+              {item.fileScopes.map((scope) => (
+                <code
+                  key={scope}
+                  className="max-w-full rounded bg-muted px-1.5 py-0.5 text-2xs wrap-anywhere text-muted-foreground"
+                >
+                  {scope}
+                </code>
+              ))}
+            </div>
+            <div className="max-w-full">
+              <Select
+                value={id ?? ""}
+                disabled={busy || locked}
+                onValueChange={(value) => {
+                  if (value !== null)
+                    plan.setSubtasks(
+                      tasks.map((part) =>
+                        part.id === item.id ? { ...part, developerPresetId: value || null } : part,
+                      ),
+                    );
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Developer for ${{ title: item.title }}`}>
+                  <SelectValue>{selected ? `@${selected.alias}` : fallback}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup {...composerFloatingLayerProps}>
+                  <SelectItem value="">{gt`Use the lead developer`}</SelectItem>
+                  {recipe.presets.map((preset) => (
+                    <SelectItem key={preset.id} value={preset.id} label={preset.alias}>
+                      <bdi>@{preset.alias}</bdi>
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export function PlanBody({ plan, panel = false }: { plan: TaskPlan; panel?: boolean }) {
   return (
     <div className="min-w-0 space-y-3 px-3 pb-3 @[480px]/desk:px-4">
@@ -274,6 +381,7 @@ export function PlanBody({ plan, panel = false }: { plan: TaskPlan; panel?: bool
         </div>
       )}
       {plan.editing ? <PlanEditor plan={plan} /> : <PlanReader plan={plan} panel={panel} />}
+      <SubtaskPlan plan={plan} />
     </div>
   );
 }

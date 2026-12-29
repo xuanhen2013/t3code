@@ -26,7 +26,58 @@ export const TaskLoopDeliveryTarget = Schema.Literals([
 export type TaskLoopDeliveryTarget = typeof TaskLoopDeliveryTarget.Type;
 const ReviewMode = Schema.Literals(["auto", "manual"]);
 export type TaskLoopReviewMode = typeof ReviewMode.Type;
+const uniqueIds = Schema.makeFilter(
+  (items: ReadonlyArray<{ readonly id: string }>) =>
+    new Set(items.map((item) => item.id)).size === items.length,
+);
+const FileScopes = Schema.Array(
+  Line.check(
+    Schema.makeFilter(
+      (path) =>
+        !/[\p{Cc}\\:*?[\]{}!]/u.test(path) &&
+        path
+          .split("/")
+          .every(
+            (part) =>
+              part.length > 0 &&
+              part === part.trim() &&
+              !part.endsWith(".") &&
+              !/^(?:\.git|git~1)$/i.test(part),
+          ),
+    ),
+  ),
+).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(8),
+  Schema.makeFilter((paths) => new Set(paths).size === paths.length),
+);
+const Subtask = Schema.Struct({
+  id: Id,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  goal: TrimmedNonEmptyString.check(Schema.isMaxLength(2048)),
+  fileScopes: FileScopes,
+  developerPresetId: Schema.optionalKey(Schema.NullOr(Id)),
+});
+export const TaskLoopSubtasks = Schema.Array(Subtask).check(
+  Schema.isMaxLength(3),
+  uniqueIds,
+  Schema.makeFilter((items) => {
+    const scopes = items.map(({ fileScopes }) =>
+      fileScopes.map((p) => p.normalize("NFC").toLowerCase()),
+    );
+    return scopes.every((paths, i) =>
+      paths.every((a) =>
+        scopes
+          .slice(i + 1)
+          .every((others) =>
+            others.every((b) => a !== b && !a.startsWith(b + "/") && !b.startsWith(a + "/")),
+          ),
+      ),
+    );
+  }),
+);
 const cardFields = {
+  subtasks: Schema.optionalKey(TaskLoopSubtasks),
   title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   goal: TrimmedNonEmptyString.check(Schema.isMaxLength(TASK_CARD_DETAILS_MAX_LENGTH)),
   // New cards describe scope in goal. Stored cards and option patches can still supply it.
@@ -53,6 +104,7 @@ export const TaskCard = Schema.Struct({
 export type TaskCard = typeof TaskCard.Type;
 
 const CardPatch = Schema.Struct({
+  subtasks: cardFields.subtasks,
   title: Schema.optionalKey(cardFields.title),
   goal: Schema.optionalKey(cardFields.goal),
   scope: Schema.optionalKey(cardFields.scope),
@@ -62,10 +114,6 @@ const CardPatch = Schema.Struct({
   deliveryTarget: Schema.optionalKey(TaskLoopDeliveryTarget),
 });
 export type TaskCardPatch = typeof CardPatch.Type;
-const uniqueIds = Schema.makeFilter(
-  (items: ReadonlyArray<{ readonly id: string }>) =>
-    new Set(items.map((item) => item.id)).size === items.length,
-);
 const questionFields = {
   id: Id,
   question: Line,
@@ -210,6 +258,8 @@ export const TaskLoopStatusReason = Schema.Struct({
       "checking",
       "reviewing",
       "delivering",
+      "subtask_scope_violation",
+      "subtask_merge_conflict",
       "test_protected",
       "checks_failed",
       "checks_unconfigured",
@@ -342,7 +392,29 @@ const ReviewReceipt = Schema.Struct({
 });
 export type TaskLoopReviewReceipt = typeof ReviewReceipt.Type;
 
+const SubtaskRun = Schema.Struct({
+  id: Id,
+  title: Subtask.fields.title,
+  fileScopes: FileScopes,
+  developerPresetId: Schema.NullOr(Id),
+  developerSelection: ModelSelection,
+  runtimeMode: Schema.optionalKey(RuntimeMode),
+  executionThreadId: ThreadId,
+  branch: GitRefName,
+  worktreePath: Schema.NullOr(NonBlankString),
+  commandId: CommandId,
+  messageId: MessageId,
+  status: Schema.Literals(["pending", "running", "completed", "failed", "paused", "cancelled"]),
+  changedPaths: Schema.Array(FilePath),
+  scopeViolationPaths: Schema.optionalKey(Schema.Array(FilePath)),
+  treeOid: Schema.optionalKey(Oid),
+});
+export type TaskLoopSubtaskRun = typeof SubtaskRun.Type;
+
 export const TaskLoopRun = Schema.Struct({
+  subtaskRuns: Schema.optionalKey(Schema.Array(SubtaskRun).check(Schema.isMaxLength(3), uniqueIds)),
+  subtaskConflictPaths: Schema.optionalKey(Schema.Array(FilePath)),
+  integratedTreeOid: Schema.optionalKey(Oid),
   id: Id,
   revision: PositiveInt,
   projectId: ProjectId,
@@ -455,6 +527,11 @@ export const TaskLoopSetReviewModeInput = Schema.Struct({
 });
 
 export const TaskLoopResolveDecisionInput = Schema.Union([
+  Schema.Struct({
+    ...TaskLoopMutationInput.fields,
+    kind: Schema.Literal("resolve_subtask_issue"),
+    action: Schema.Literals(["resolve_with_lead", "retry_single"]),
+  }),
   Schema.Struct({
     ...TaskLoopMutationInput.fields,
     kind: Schema.Literal("revert_tests_and_fix"),
