@@ -99,7 +99,7 @@ const make = Effect.gen(function* () {
   const store = yield* TaskLoopStore.TaskLoopStore;
   const random = yield* SecureRandom.SecureRandom;
   const jobs = yield* FiberMap.make<string>();
-  // Serialize only the dispatch/stop boundary. No model response is awaited under this lock.
+  // Serialize decisions with dispatch and stop, keeping checks, Git and model calls outside.
   const dispatchLock = yield* Semaphore.make(1);
   type Source = Effect.Success<ReturnType<typeof agents.source>>;
 
@@ -499,7 +499,7 @@ const make = Effect.gen(function* () {
     if (run.phase !== "awaiting_card") return yield* new TaskLoopError({ code: "invalid_phase" });
     return yield* execute(run, yield* agents.source(run.sourceThreadId, run.projectId));
   });
-  const { snapshots, checks, commit, push } = agents.pipeline;
+  const { snapshots, checks, commit, push, verifyRemote } = agents.pipeline;
   const workers = yield* FiberMap.make<string, TaskLoopRun, TaskLoopError>();
   const saveStage = Effect.fn("TaskLoopService.saveStage")(function* (
     run: TaskLoopRun,
@@ -511,6 +511,30 @@ const make = Effect.gen(function* () {
   });
   const park = (run: TaskLoopRun, code: TaskLoopRun["statusReason"]["code"]) =>
     saveStage(run, "awaiting_decision", code);
+
+  // Only a mode edit can leave this worker on the same stage, message and snapshot.
+  // Keep the worker's new evidence, but always decide and save against the current mode.
+  const advance = Effect.fn("TaskLoopService.advance")(function* (
+    run: TaskLoopRun,
+    decide: (latest: TaskLoopRun) => Effect.Effect<TaskLoopRun, TaskLoopError>,
+  ) {
+    if (run.phase !== "checking" && run.phase !== "reviewing") return yield* decide(run);
+    return yield* Effect.gen(function* () {
+      const latest = yield* store.get(run.id);
+      if (
+        !latest ||
+        latest.phase !== run.phase ||
+        latest.statusReason.code !== run.statusReason.code ||
+        latest.messageId !== run.messageId ||
+        latest.latestSnapshot?.id !== run.latestSnapshot?.id
+      )
+        return yield* new TaskLoopError({ code: "revision_conflict" });
+      return yield* decide({ ...run, revision: latest.revision, config: latest.config });
+    }).pipe(Effect.retry({ times: 3, while: (error) => error.code === "revision_conflict" }));
+  }, dispatchLock.withPermits(1));
+
+  const parkCandidate = (run: TaskLoopRun, code: TaskLoopRun["statusReason"]["code"]) =>
+    advance(run, (latest) => park(latest, code));
   const environment = Effect.fn("TaskLoopService.environment")(function* (run: TaskLoopRun) {
     const context = yield* agents.source(run.sourceThreadId, run.projectId);
     yield* checkDefaults(context, run.config);
@@ -525,22 +549,40 @@ const make = Effect.gen(function* () {
   const repair = Effect.fn("TaskLoopService.repair")(function* (
     run: TaskLoopRun,
     instructions: string,
+    automaticReview?: readonly TaskLoopReviewFinding[],
   ) {
     const context = yield* environment(run);
-    const selection = yield* agents.resolve(context, run.config, false, run);
+    const selection = yield* Effect.result(agents.resolve(context, run.config, false, run));
     const token = yield* random.uuidV4();
-    return yield* dispatch(
-      {
-        ...run,
-        ...selection,
-        commandId: CommandId.make("task-loop:repair:" + token),
-        messageId: MessageId.make("task-loop:message:" + token),
-      },
-      context,
-      undefined,
-      "Do not delete, skip, weaken or change existing tests, checks or CI. Fix the implementation only.\n" +
-        instructions,
-    ).pipe(Effect.uninterruptible, dispatchLock.withPermits(1));
+    return yield* advance(run, (latest) => {
+      if (automaticReview && latest.config.reviewMode === "manual")
+        return park(latest, "manual_review");
+      if (Result.isFailure(selection)) return Effect.fail(selection.failure);
+      const counts = latest.autoFixCounts ?? { check: 0, review: 0, total: 0 };
+      return dispatch(
+        {
+          ...latest,
+          ...selection.success,
+          ...(automaticReview
+            ? {
+                badge: { ...latest.badge, round: latest.badge.round + 1 },
+                autoFixCounts: { ...counts, review: counts.review + 1, total: counts.total + 1 },
+                findings: (latest.findings ?? []).map((f) =>
+                  automaticReview.some((item) => item.id === f.id)
+                    ? { ...f, disposition: "fix" as const }
+                    : f,
+                ),
+              }
+            : {}),
+          commandId: CommandId.make("task-loop:repair:" + token),
+          messageId: MessageId.make("task-loop:message:" + token),
+        },
+        context,
+        undefined,
+        "Do not delete, skip, weaken or change existing tests, checks or CI. Fix the implementation only.\n" +
+          instructions,
+      ).pipe(Effect.uninterruptible);
+    });
   });
   const finishPush = Effect.fn("TaskLoopService.finishPush")(function* (
     committed: TaskLoopRun,
@@ -556,6 +598,30 @@ const make = Effect.gen(function* () {
       "delivered_gitee",
     );
   }, Effect.uninterruptible);
+  const finishDelivery = Effect.fn("TaskLoopService.finishDelivery")(function* (
+    delivering: TaskLoopRun,
+    manifest: ProtectionManifest,
+  ) {
+    const target = delivering.config.deliveryTarget;
+    const result = yield* Effect.result(commit(delivering, manifest, target));
+    if (Result.isFailure(result))
+      return yield* park(
+        delivering,
+        result.failure.code === "workspace_changed" ||
+          result.failure.code === "gitee_remote_unavailable"
+          ? result.failure.code
+          : "commit_failed",
+      );
+    const committed = { ...delivering, deliveryReceipt: result.success };
+    if (target !== "gitee_push")
+      return yield* saveStage(
+        committed,
+        "completed",
+        target === "pull_request" ? "ready_for_pr" : "delivered_local",
+      );
+    return yield* finishPush(committed, manifest);
+  }, Effect.uninterruptible);
+
   const deliver = Effect.fn("TaskLoopService.deliver")(function* (
     run: TaskLoopRun,
     manifest: ProtectionManifest,
@@ -572,77 +638,72 @@ const make = Effect.gen(function* () {
     )
       return yield* new TaskLoopError({ code: "invalid_phase" });
     const context = yield* environment(run);
-    if (
-      !confirmed &&
-      (!run.config.useWorktree || !run.worktreePath || context.cwd === context.root)
-    ) {
-      yield* snapshots.verify(manifest, run);
-      return yield* park(run, "ready_to_commit");
-    }
     const target = confirmed ?? run.config.deliveryTarget;
-    const delivering = yield* saveStage(run, "delivering", "delivering");
-    const result = yield* Effect.result(commit(delivering, manifest, target));
-    if (Result.isFailure(result))
-      return yield* park(
-        delivering,
-        result.failure.code === "workspace_changed" ? "workspace_changed" : "commit_failed",
+    const validRemote =
+      target !== "gitee_push" || (yield* Effect.isSuccess(verifyRemote(manifest)));
+    const needsConfirmation =
+      !confirmed && (!run.config.useWorktree || !run.worktreePath || context.cwd === context.root);
+    if (needsConfirmation) yield* snapshots.verify(manifest, run);
+    const next = yield* advance(run, (latest) => {
+      if (
+        latest.phase === "reviewing" &&
+        latest.config.reviewMode === "manual" &&
+        latest.findings?.some((f) => f.snapshotId === snapshot.id && f.disposition === "open")
+      )
+        return park(latest, "manual_review");
+      if (!validRemote) return park(latest, "gitee_remote_unavailable");
+      if (needsConfirmation) return park(latest, "ready_to_commit");
+      // Persist the confirmed target before moving HEAD, including a local-only override.
+      return saveStage(
+        { ...latest, config: { ...latest.config, deliveryTarget: target } },
+        "delivering",
+        "delivering",
       );
-    const committed = { ...delivering, deliveryReceipt: result.success };
-    if (target !== "gitee_push")
-      return yield* saveStage(
-        committed,
-        "completed",
-        target === "pull_request" ? "ready_for_pr" : "delivered_local",
-      );
-    return yield* finishPush(committed, manifest);
-  }, Effect.uninterruptible);
-
-  // Mode changes are permitted while a check or reviewer is running. Other mutations invalidate this worker.
-  const active = Effect.fn("TaskLoopService.active")(function* (run: TaskLoopRun) {
-    const latest = yield* store.get(run.id);
-    if (
-      !latest ||
-      latest.phase !== run.phase ||
-      latest.messageId !== run.messageId ||
-      latest.latestSnapshot?.id !== run.latestSnapshot?.id
-    )
-      return yield* new TaskLoopError({ code: "revision_conflict" });
-    return latest;
+    });
+    return next.phase === "delivering" ? yield* finishDelivery(next, manifest) : next;
   });
   const processCandidate = Effect.fn("TaskLoopService.processCandidate")(function* (
     started: TaskLoopRun,
   ) {
     const manifest = yield* store.manifest(started.id);
-    if (!manifest) return yield* park(started, "snapshot_incomplete");
+    if (!manifest) return yield* parkCandidate(started, "snapshot_incomplete");
     const context = yield* environment(started);
     const candidate = yield* snapshots.capture(manifest, started);
     const { snapshot, files, diff } = candidate;
-    const run = yield* active(started);
-    const violations = checkTestProtection(manifest, files, run.allowedTestPaths ?? []);
-    const captured = { ...run, latestSnapshot: snapshot, protectionViolations: violations };
-    const options = { candidateDiff: diff };
-    if (snapshot.truncated || snapshot.incompleteReason)
-      return yield* saveStage(captured, "awaiting_decision", "snapshot_incomplete", options);
-    if (violations.length)
-      return yield* saveStage(captured, "awaiting_decision", "test_protected", options);
-    if (!snapshot.changedPaths.length)
-      return yield* saveStage(captured, "completed", "development_completed", options);
-    const checking = yield* saveStage(captured, "checking", "checking", options);
+    const approved = started.allowedTestPaths?.length
+      ? yield* store.approvedTests(started.id)
+      : undefined;
+    const violations = checkTestProtection(manifest, files, started.allowedTestPaths, approved);
+    const checking = yield* advance(started, (latest) => {
+      const captured = { ...latest, latestSnapshot: snapshot, protectionViolations: violations };
+      const options = { candidateDiff: diff };
+      if (snapshot.truncated || snapshot.incompleteReason)
+        return saveStage(captured, "awaiting_decision", "snapshot_incomplete", options);
+      if (violations.length)
+        return saveStage(captured, "awaiting_decision", "test_protected", options);
+      if (!snapshot.changedPaths.length)
+        return saveStage(captured, "completed", "development_completed", options);
+      return saveStage(captured, "checking", "checking", options);
+    });
+    if (checking.phase !== "checking") return checking;
     const scripts = resolveProjectScripts(context.settings, context.project);
-    if (!scripts.length) return yield* park(checking, "checks_unconfigured");
+    if (!scripts.length) return yield* parkCandidate(checking, "checks_unconfigured");
     yield* snapshots.verify(manifest, checking);
     const results = yield* checks(checking, context.root, scripts);
     const checked = {
-      ...(yield* active(checking)),
+      ...checking,
       localChecks: [...(checking.localChecks ?? []), ...results],
     };
-    if (!results.length) return yield* park(checked, "checks_unconfigured");
+    if (!results.length) return yield* parkCandidate(checked, "checks_unconfigured");
     const failed = results.find((check) => !check.passed);
     const counts = checked.autoFixCounts ?? { check: 0, review: 0, total: 0 };
     if (failed) {
-      const stopped = yield* saveStage(checked, "checking", "checks_failed");
-      if (counts.check >= 2 || counts.total >= 4 || stopped.guidedRound)
-        return yield* park(stopped, "circuit_breaker");
+      const stopped = yield* advance(checked, (latest) =>
+        counts.check >= 2 || counts.total >= 4 || latest.guidedRound
+          ? park(latest, "circuit_breaker")
+          : saveStage(latest, "checking", "checks_failed"),
+      );
+      if (stopped.phase !== "checking") return stopped;
       yield* snapshots.verify(manifest, stopped);
       return yield* repair(
         {
@@ -659,25 +720,31 @@ const make = Effect.gen(function* () {
       );
     }
     yield* snapshots.verify(manifest, checked);
-    const reviewing = yield* saveStage(
-      { ...(yield* active(checked)), localChecks: checked.localChecks },
-      "reviewing",
-      "reviewing",
+    const selection = yield* Effect.result(
+      agents.resolveReviewer(yield* environment(checked), checked),
     );
-    const result = yield* agents.runDiffReview(context, reviewing, candidate).pipe(
+    const reviewing = yield* advance(checked, (latest) => {
+      if (Result.isFailure(selection)) return park(latest, "review_failed");
+      return saveStage(
+        { ...latest, reviewerSelection: selection.success },
+        "reviewing",
+        "reviewing",
+      );
+    });
+    if (reviewing.phase !== "reviewing") return reviewing;
+    const result = yield* agents.runDiffReview(reviewing, candidate).pipe(
       Effect.catchDefect(() => Effect.fail(new TaskLoopError({ code: "invalid_output" }))),
       Effect.result,
     );
-    const currentRun = yield* active(reviewing);
     if (Result.isFailure(result))
-      return yield* park(
-        currentRun,
+      return yield* parkCandidate(
+        reviewing,
         result.failure.code === "challenge_timeout" ? "review_timeout" : "review_failed",
       );
     const fresh = result.success;
     // A repeated review of the same tree cannot silently discard an outstanding fix request.
     if (started.latestSnapshot?.treeOid === snapshot.treeOid) {
-      for (const previous of currentRun.findings ?? []) {
+      for (const previous of reviewing.findings ?? []) {
         if (
           previous.snapshotId !== started.latestSnapshot.id ||
           previous.resolvedInRound ||
@@ -701,8 +768,8 @@ const make = Effect.gen(function* () {
         });
       }
     }
-    if (fresh.length > 32) return yield* park(currentRun, "review_failed");
-    const history = (currentRun.findings ?? []).map((f) => {
+    if (fresh.length > 32) return yield* parkCandidate(reviewing, "review_failed");
+    const history = (reviewing.findings ?? []).map((f) => {
       if (
         f.resolvedInRound ||
         !["open", "fix", "choose_a", "choose_b"].includes(f.disposition) ||
@@ -720,29 +787,27 @@ const make = Effect.gen(function* () {
         resolvedInRound: snapshot.round,
       };
     });
-    const reviewed = { ...currentRun, findings: [...history, ...fresh] };
-    if (fresh.some((f) => f.kind === "decision")) return yield* park(reviewed, "review_decision");
     const blockers = fresh.filter(blocking);
-    if (!blockers.length) return yield* deliver(reviewed, manifest);
-    if (reviewed.config.reviewMode === "manual") return yield* park(reviewed, "manual_review");
-    if (
-      reviewed.badge.round >= Math.min(2, reviewed.badge.maxRounds) ||
-      counts.total >= 4 ||
-      reviewed.guidedRound
-    )
-      return yield* park(reviewed, "circuit_breaker");
-    yield* snapshots.verify(manifest, reviewed);
-    return yield* repair(
-      {
-        ...reviewed,
-        badge: { ...reviewed.badge, round: reviewed.badge.round + 1 },
-        autoFixCounts: { ...counts, review: counts.review + 1, total: counts.total + 1 },
-        findings: reviewed.findings.map((f) =>
-          blockers.includes(f) ? { ...f, disposition: "fix" as const } : f,
-        ),
+    const reviewed = yield* advance(
+      { ...reviewing, findings: [...history, ...fresh] },
+      (latest) => {
+        if (fresh.some((f) => f.kind === "decision")) return park(latest, "review_decision");
+        if (blockers.length) {
+          if (latest.config.reviewMode === "manual") return park(latest, "manual_review");
+          if (
+            latest.badge.round >= Math.min(2, latest.badge.maxRounds) ||
+            counts.total >= 4 ||
+            latest.guidedRound
+          )
+            return park(latest, "circuit_breaker");
+        }
+        return saveStage(latest, "reviewing", "reviewing");
       },
-      repairPrompt(blockers),
     );
+    if (reviewed.phase !== "reviewing") return reviewed;
+    if (!blockers.length) return yield* deliver(reviewed, manifest);
+    yield* snapshots.verify(manifest, reviewed);
+    return yield* repair(reviewed, repairPrompt(blockers), blockers);
   });
 
   const startChecks = Effect.fn("TaskLoopService.startChecks")(function* (
@@ -756,30 +821,25 @@ const make = Effect.gen(function* () {
         Effect.catch(
           Effect.fn("TaskLoopService.checkFailure")(function* (error) {
             const latest = yield* store.get(started.id);
+            if (!latest) return yield* error;
             if (
-              !latest ||
+              error.code === "revision_conflict" ||
               latest.messageId !== started.messageId ||
               !["checking", "reviewing", "delivering"].includes(latest.phase)
             )
-              return yield* error;
-            return yield* park(
-              latest,
-              error.code === "workspace_changed"
-                ? "workspace_changed"
-                : latest.phase === "reviewing"
-                  ? "review_failed"
-                  : latest.phase === "delivering"
-                    ? "commit_failed"
-                    : error.code === "workspace_unavailable"
-                      ? "snapshot_incomplete"
-                      : error.code,
-            );
-          }),
+              return latest;
+            if (error.code === "workspace_changed") return yield* park(latest, "workspace_changed");
+            if (latest.phase === "reviewing") return yield* park(latest, "review_failed");
+            if (latest.phase === "delivering") return yield* park(latest, "commit_failed");
+            if (error.code === "workspace_unavailable")
+              return yield* park(latest, "snapshot_incomplete");
+            return yield* suspend(latest, error);
+          }, dispatchLock.withPermits(1)),
         ),
         Effect.interruptible,
       );
       return yield* FiberMap.run(workers, run.id, job);
-    }).pipe(Effect.uninterruptible);
+    }).pipe(dispatchLock.withPermits(1), Effect.uninterruptible);
     return yield* Fiber.join(worker);
   });
 
@@ -810,13 +870,23 @@ const make = Effect.gen(function* () {
     if (input.kind === "confirm_delivery") {
       if (
         code === "push_failed" &&
-        input.action === "commit_and_push" &&
         run.deliveryReceipt?.target === "gitee_push" &&
+        run.deliveryReceipt.commitSha &&
         !run.deliveryReceipt.pushedRemote
-      )
+      ) {
+        if (input.action === "commit_now")
+          return yield* saveStage(
+            {
+              ...run,
+              deliveryReceipt: { ...run.deliveryReceipt, target: "local_commit" },
+            },
+            "completed",
+            "delivered_local",
+          );
         return yield* finishPush(run, manifest);
+      }
       if (
-        code !== "ready_to_commit" ||
+        (code !== "ready_to_commit" && code !== "gitee_remote_unavailable") ||
         (input.action === "commit_and_push" && run.config.deliveryTarget !== "gitee_push")
       )
         return yield* new TaskLoopError({ code: "invalid_phase" });
@@ -828,12 +898,12 @@ const make = Effect.gen(function* () {
           : run.config.deliveryTarget === "pull_request"
             ? "pull_request"
             : "local_commit",
-      );
+      ).pipe(Effect.uninterruptible);
     }
     if (input.kind === "allow_test_changes" || input.kind === "revert_tests_and_fix") {
       if (code !== "test_protected" || !run.protectionViolations?.length)
         return yield* new TaskLoopError({ code: "invalid_phase" });
-      const affected = run.protectionViolations.map((v) => v.path);
+      const affected = [...new Set(run.protectionViolations.map((v) => v.path))];
       if (input.kind === "allow_test_changes") {
         const verified = yield* Effect.result(snapshots.verify(manifest, run));
         if (Result.isFailure(verified)) return yield* park(run, "workspace_changed");
@@ -845,6 +915,9 @@ const make = Effect.gen(function* () {
           {
             authorization: {
               paths: affected,
+              entries: verified.success.files
+                .filter((file) => affected.includes(file.path))
+                .map(({ path, entry }) => ({ path, entry })),
               ...(input.note ? { note: boundedText(input.note, 2048) } : {}),
             },
           },
@@ -861,7 +934,7 @@ const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         const claimed = yield* saveStage(run, "checking", "test_protected");
         const restored = yield* Effect.result(snapshots.restore(manifest, claimed, paths));
-        if (Result.isFailure(restored)) return yield* park(claimed, "workspace_changed");
+        if (Result.isFailure(restored)) return yield* parkCandidate(claimed, "workspace_changed");
         return yield* repair(
           {
             ...claimed,
@@ -926,12 +999,18 @@ const make = Effect.gen(function* () {
       return yield* new TaskLoopError({ code: "invalid_answer" });
     const verified = yield* Effect.result(snapshots.verify(manifest, run));
     if (Result.isFailure(verified)) return yield* park(run, "workspace_changed");
-    if (input.action === "proceed_delivery") return yield* deliver({ ...run, findings }, manifest);
+    if (input.action === "proceed_delivery")
+      return yield* deliver({ ...run, findings }, manifest).pipe(Effect.uninterruptible);
+    const nextRound = run.badge.round + 1;
     return yield* repair(
       {
         ...run,
         findings,
-        badge: { ...run.badge, round: run.badge.round + 1 },
+        badge: {
+          ...run.badge,
+          round: nextRound,
+          maxRounds: Math.max(run.badge.maxRounds, nextRound),
+        },
         guidedRound: code === "circuit_breaker" || run.badge.round >= run.badge.maxRounds,
       },
       repairPrompt(fixes, guidance),
@@ -1001,6 +1080,7 @@ const make = Effect.gen(function* () {
       [
         "review_timeout",
         "review_failed",
+        "revision_conflict",
         "checks_unconfigured",
         "workspace_changed",
         "snapshot_incomplete",

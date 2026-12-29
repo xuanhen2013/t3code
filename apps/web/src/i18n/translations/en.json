@@ -11567,6 +11567,7 @@
   "59615f5458fb30ef": "The code review timed out.",
   "804745098a5f574c": "Some changes could not be captured for review.",
   "1a0baa7bf2a2e0af": "Confirm the commit in this workspace.",
+  "935a12ef50980867": "No verified Gitee remote. You can still commit locally.",
   "5ca22e173446b006": "Could not verify the commit. Check the branch.",
   "0cd3a924fb1fb69d": "The commit is local. Check the Gitee remote.",
   "0baa3794adc140eb": "Committed locally",

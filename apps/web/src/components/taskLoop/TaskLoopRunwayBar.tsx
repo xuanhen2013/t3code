@@ -35,7 +35,9 @@ export function TaskLoopRunwayBar({
   const { phase, executionThreadId, badge } = run;
   const final = phase === "completed" || phase === "failed";
   const waiting =
-    run.statusReason.code === "pause_requested" || run.statusReason.code === "cancel_requested";
+    phase === "delivering" ||
+    run.statusReason.code === "pause_requested" ||
+    run.statusReason.code === "cancel_requested";
   const locked = recipe.locked.has("reviewMode");
   const showReason =
     phase === "failed" || (phase === "paused" && run.statusReason.code !== "user_paused");

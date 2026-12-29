@@ -55,6 +55,7 @@ export const taskLoopReason = {
   review_timeout: msg("The code review timed out."),
   snapshot_incomplete: msg("Some changes could not be captured for review."),
   ready_to_commit: msg("Confirm the commit in this workspace."),
+  gitee_remote_unavailable: msg("No verified Gitee remote. You can still commit locally."),
   commit_failed: msg("Could not verify the commit. Check the branch."),
   push_failed: msg("The commit is local. Check the Gitee remote."),
   delivered_local: msg("Committed locally"),

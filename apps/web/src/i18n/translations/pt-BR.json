@@ -12059,6 +12059,7 @@
   "59615f5458fb30ef": "O tempo da revisão de código se esgotou.",
   "804745098a5f574c": "Não foi possível registrar todas as alterações para revisão.",
   "1a0baa7bf2a2e0af": "Confirme o commit neste espaço de trabalho.",
+  "935a12ef50980867": "Nenhum repositório remoto do Gitee foi verificado. Você ainda pode fazer um commit local.",
   "5ca22e173446b006": "Não foi possível verificar o commit. Confira a branch.",
   "0cd3a924fb1fb69d": "O commit está salvo localmente. Confira o repositório remoto do Gitee.",
   "0baa3794adc140eb": "Commit local concluído",

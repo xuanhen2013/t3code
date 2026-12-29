@@ -12351,6 +12351,7 @@
   "59615f5458fb30ef": "Zeitlimit für das Code-Review überschritten.",
   "804745098a5f574c": "Einige Änderungen konnten für das Review nicht erfasst werden.",
   "1a0baa7bf2a2e0af": "Bestätige den Commit in diesem Arbeitsbereich.",
+  "935a12ef50980867": "Kein verifiziertes Gitee-Remote. Du kannst trotzdem lokal committen.",
   "5ca22e173446b006": "Der Commit konnte nicht verifiziert werden. Prüfe den Branch.",
   "0cd3a924fb1fb69d": "Der Commit liegt lokal vor. Prüfe das Gitee-Remote.",
   "0baa3794adc140eb": "Lokal committet",

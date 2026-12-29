@@ -12160,6 +12160,7 @@
   "59615f5458fb30ef": "Le délai de la revue de code est dépassé.",
   "804745098a5f574c": "Certaines modifications n’ont pas pu être enregistrées pour la revue.",
   "1a0baa7bf2a2e0af": "Confirmez le commit dans cet espace de travail.",
+  "935a12ef50980867": "Aucun dépôt distant Gitee vérifié. Vous pouvez quand même créer un commit local.",
   "5ca22e173446b006": "Impossible de vérifier le commit. Vérifiez la branche.",
   "0cd3a924fb1fb69d": "Le commit est local. Vérifiez le dépôt distant Gitee.",
   "0baa3794adc140eb": "Commit local effectué",

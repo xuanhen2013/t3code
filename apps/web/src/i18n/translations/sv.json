@@ -11841,6 +11841,7 @@
   "59615f5458fb30ef": "Tidsgränsen för kodgranskningen överskreds.",
   "804745098a5f574c": "Vissa ändringar kunde inte sparas för granskning.",
   "1a0baa7bf2a2e0af": "Bekräfta incheckningen i den här arbetsytan.",
+  "935a12ef50980867": "Ingen verifierad Gitee-fjärr finns. Du kan fortfarande göra en lokal commit.",
   "5ca22e173446b006": "Det gick inte att verifiera incheckningen. Kontrollera grenen.",
   "0cd3a924fb1fb69d": "Ändringarna har checkats in lokalt. Kontrollera fjärrlagret på Gitee.",
   "0baa3794adc140eb": "Incheckat lokalt",

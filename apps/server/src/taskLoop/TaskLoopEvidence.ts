@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { digest } from "./TaskLoopState.ts";
 import type { WorkspaceBaseline } from "./TaskLoopStore.ts";
 
 const decodePackage = Schema.decodeEffect(
@@ -127,6 +128,37 @@ interface GitOptions {
   missing?: boolean;
   onStdoutChunk?: (chunk: Uint8Array) => void;
 }
+export type CheckedGit = Effect.Success<ReturnType<Effect.Success<typeof makeEvidence>["gitAt"]>>;
+
+// Use Git's effective push URL, including pushurl and URL rewrites. Never persist userinfo.
+export const giteeRemote = Effect.fn("TaskLoopEvidence.giteeRemote")(function* (git: CheckedGit) {
+  const names = (yield* git(["remote"])).stdout.split("\n");
+  const matches = new Map<string, { name: string; urlHash: string }>();
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9][\w.-]*$/.test(name)) continue;
+    const url = (yield* git(["remote", "get-url", "--push", "--all", name])).stdout.replace(
+      /\r?\n$/,
+      "",
+    );
+    if (
+      !/^(?:(?:https:\/\/(?:[\w.+~-]+@)?|ssh:\/\/(?:git@)?)gitee\.com(?::\d+)?\/|git@gitee\.com:)[\w.-]+(?:\/[\w.-]+)+\/?$/i.test(
+        url,
+      ) ||
+      /(?:\/|:)\.{1,2}(?:\/|$)/.test(url)
+    )
+      continue;
+    const mirror = yield* git(["config", "--bool", "--get", "remote." + name + ".mirror"], {
+      missing: true,
+    });
+    if (mirror.stdout.trim() === "true") continue;
+    const urlHash = digest(url);
+    const remote = { name, urlHash };
+    if (name === "origin") return remote;
+    if (!matches.has(urlHash)) matches.set(urlHash, remote);
+  }
+  return matches.size === 1 ? matches.values().next().value! : null;
+});
+
 export const makeEvidence = Effect.gen(function* () {
   const processes = yield* ProcessRunner.ProcessRunner;
   const unset = unsetInheritedRepositoryEnv(
@@ -223,6 +255,11 @@ export const makeEvidence = Effect.gen(function* () {
   const delivery = Effect.fn("TaskLoopEvidence.delivery")(function* (
     cwd: string,
   ): Effect.fn.Return<TaskLoopDeliveryTarget> {
+    const remote = yield* gitAt(cwd).pipe(
+      Effect.flatMap(giteeRemote),
+      Effect.orElseSucceed(() => null),
+    );
+    if (remote) return "gitee_push";
     const remotes = yield* git(cwd, [
       "config",
       "--local",
@@ -230,7 +267,6 @@ export const makeEvidence = Effect.gen(function* () {
       "^remote\\..*\\.url$",
     ]).pipe(Effect.orElseSucceed(() => null));
     const urls = remotes?.stdout ?? "";
-    if (/(?:@|\/\/)(?:[^/\s@]+@)?gitee\.com[/:]/i.test(urls)) return "gitee_push";
     if (/(?:@|\/\/)(?:[^/\s@]+@)?(?:github\.com|gitlab\.[a-z0-9.-]+)[/:]/i.test(urls))
       return "pull_request";
     return "local_commit";
@@ -294,7 +330,7 @@ export const makeEvidence = Effect.gen(function* () {
         "--branch",
         "-z",
         "--no-renames",
-        "--ignore-submodules=all",
+        "--ignore-submodules=none",
         "--untracked-files=all",
       ],
       1024 * 1024,

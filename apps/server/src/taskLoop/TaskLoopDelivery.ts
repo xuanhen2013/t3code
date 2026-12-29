@@ -21,13 +21,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ProcessRunner from "../processRunner.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
-import { boundedText, safeText } from "./TaskLoopEvidence.ts";
-import {
-  giteeRemote,
-  makeSnapshots,
-  type CheckedGit,
-  type ProtectionManifest,
-} from "./TaskLoopSnapshot.ts";
+import { boundedText, giteeRemote, safeText, type CheckedGit } from "./TaskLoopEvidence.ts";
+import { makeSnapshots, type ProtectionManifest } from "./TaskLoopSnapshot.ts";
 
 export const CheckTimeout = Context.Reference<Duration.Input>("t3/taskLoop/CheckTimeout", {
   defaultValue: () => "120 seconds",
@@ -63,13 +58,47 @@ function summary(run: TaskLoopRun, sha: string) {
 const checkHead = Effect.fn("TaskLoopDelivery.checkHead")(function* (
   git: CheckedGit,
   branch: string,
-  head: string,
+  head: string | null,
   tree?: string,
+  parent?: string,
 ) {
   const ref = (yield* git(["symbolic-ref", "HEAD"])).stdout.replace(/\r?\n$/, "");
-  const actual = (yield* git(["rev-parse", "HEAD", "HEAD^{tree}"])).stdout.split("\n");
-  if (ref !== "refs/heads/" + branch || actual[0] !== head || (tree && actual[1] !== tree))
+  const [sha, actualTree, ...parents] = (yield* git([
+    "rev-parse",
+    "HEAD",
+    "HEAD^{tree}",
+    ...(parent ? ["HEAD^@"] : []),
+  ])).stdout
+    .trimEnd()
+    .split("\n");
+  if (
+    ref !== "refs/heads/" + branch ||
+    !sha ||
+    (head && sha !== head) ||
+    (tree && actualTree !== tree) ||
+    (parent && (parents.length !== 1 || parents[0] !== parent))
+  )
     return yield* changed();
+  return sha;
+});
+
+const localReceipt = Effect.fn("TaskLoopDelivery.localReceipt")(function* (
+  run: TaskLoopRun,
+  target: TaskLoopDeliveryTarget,
+  branch: string,
+  sha: string,
+): Effect.fn.Return<TaskLoopDeliveryReceipt> {
+  const snapshot = run.latestSnapshot!;
+  return {
+    target,
+    snapshotId: snapshot.id,
+    commitSha: sha,
+    treeOid: snapshot.treeOid,
+    branch,
+    pushedRemote: null,
+    prSummaryMarkdown: target === "local_commit" ? null : summary(run, sha),
+    completedAt: DateTime.formatIso(yield* DateTime.now),
+  };
 });
 
 export const makeDelivery = Effect.gen(function* () {
@@ -79,6 +108,19 @@ export const makeDelivery = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const snapshots = yield* makeSnapshots;
+
+  const verifyRemote = Effect.fn("TaskLoopDelivery.verifyRemote")(function* (
+    manifest: ProtectionManifest,
+  ) {
+    const remote = yield* giteeRemote(yield* snapshots.gitAt(manifest.root));
+    if (
+      !remote ||
+      remote.name !== manifest.remote?.name ||
+      remote.urlHash !== manifest.remote.urlHash
+    )
+      return yield* new TaskLoopError({ code: "gitee_remote_unavailable" });
+    return remote;
+  });
 
   const checks = Effect.fn("TaskLoopDelivery.checks")(function* (
     run: TaskLoopRun,
@@ -233,6 +275,7 @@ export const makeDelivery = Effect.gen(function* () {
           );
           yield* snapshots.verify(manifest, run);
           yield* checkHead(git, branch, manifest.head);
+          if (target === "gitee_push") yield* verifyRemote(manifest);
           yield* git(["update-ref", "-m", "task loop commit", ref, sha, manifest.head], {
             index,
             hooks: true,
@@ -249,17 +292,29 @@ export const makeDelivery = Effect.gen(function* () {
     );
     yield* hook("post-commit").pipe(Effect.ignore);
     yield* checkHead(git, branch, sha, snapshot.treeOid);
-    return {
-      target,
-      snapshotId: snapshot.id,
-      commitSha: sha,
-      treeOid: snapshot.treeOid,
-      branch,
-      pushedRemote: null,
-      prSummaryMarkdown: target === "local_commit" ? null : summary(run, sha),
-      completedAt: DateTime.formatIso(yield* DateTime.now),
-    };
+    return yield* localReceipt(run, target, branch, sha);
   }, Effect.scoped);
+
+  const recoverReceipt = Effect.fn("TaskLoopDelivery.recoverReceipt")(function* (
+    manifest: ProtectionManifest,
+    run: TaskLoopRun,
+  ) {
+    const snapshot = run.latestSnapshot;
+    if (
+      !manifest.branch ||
+      run.branch !== manifest.branch ||
+      !snapshot ||
+      snapshot.truncated ||
+      snapshot.incompleteReason ||
+      snapshot.baseSha !== manifest.head ||
+      !run.card ||
+      !run.reviewerSelection
+    )
+      return yield* changed();
+    const git = yield* snapshots.gitAt(manifest.root);
+    const sha = yield* checkHead(git, manifest.branch, null, snapshot.treeOid, manifest.head);
+    return yield* localReceipt(run, run.config.deliveryTarget, manifest.branch, sha);
+  });
 
   const verifyReceipt = Effect.fn("TaskLoopDelivery.verifyReceipt")(function* (
     manifest: ProtectionManifest,
@@ -276,9 +331,7 @@ export const makeDelivery = Effect.gen(function* () {
     )
       return yield* changed();
     const git = yield* snapshots.gitAt(manifest.root);
-    yield* checkHead(git, receipt.branch, receipt.commitSha, receipt.treeOid);
-    if ((yield* git(["rev-parse", "HEAD^"])).stdout.trim() !== manifest.head)
-      return yield* changed();
+    yield* checkHead(git, receipt.branch, receipt.commitSha, receipt.treeOid, manifest.head);
     return receipt;
   });
 
@@ -288,19 +341,8 @@ export const makeDelivery = Effect.gen(function* () {
   ) {
     const receipt = yield* verifyReceipt(manifest, run);
     const git = yield* snapshots.gitAt(manifest.root);
-    const remote = yield* giteeRemote(git);
-    if (
-      !remote ||
-      remote.name !== manifest.remote?.name ||
-      remote.urlHash !== manifest.remote.urlHash ||
-      receipt.target !== "gitee_push" ||
-      receipt.pushedRemote
-    )
-      return yield* failed();
-    const mirror = yield* git(["config", "--bool", "--get", "remote." + remote.name + ".mirror"], {
-      missing: true,
-    });
-    if (mirror.stdout.trim() === "true") return yield* failed();
+    if (receipt.target !== "gitee_push" || receipt.pushedRemote) return yield* failed();
+    const remote = yield* verifyRemote(manifest);
     yield* git(
       [
         "-c",
@@ -321,5 +363,5 @@ export const makeDelivery = Effect.gen(function* () {
       completedAt: DateTime.formatIso(yield* DateTime.now),
     };
   });
-  return { snapshots, checks, commit, push, verifyReceipt };
+  return { snapshots, checks, commit, push, verifyRemote, verifyReceipt, recoverReceipt };
 });

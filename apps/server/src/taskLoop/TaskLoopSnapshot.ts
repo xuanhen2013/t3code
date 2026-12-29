@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import {
   TaskLoopError,
   type TaskLoopCandidateSnapshot,
@@ -15,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { makeEvidence, safeText } from "./TaskLoopEvidence.ts";
+import { giteeRemote, makeEvidence, safeText, type CheckedGit } from "./TaskLoopEvidence.ts";
 import { digest } from "./TaskLoopState.ts";
 import type { WorkspaceBaseline } from "./TaskLoopStore.ts";
 
@@ -32,12 +33,11 @@ export const ProtectionManifest = Schema.Struct({
   remote: Schema.NullOr(Schema.Struct({ name: Schema.String, urlHash: Hash })),
 });
 export type ProtectionManifest = typeof ProtectionManifest.Type;
-export type CheckedGit = Effect.Success<ReturnType<Effect.Success<typeof makeEvidence>["gitAt"]>>;
 
 const testFile =
   /(?:^|\/)(?:__tests__|__fixtures__|__snapshots__|tests?|fixtures?|snapshots?|specs?)(?:\/|$)|(?:^|\/)test_[^/]+\.py$|(?:\.test|\.spec|_test|_spec)\.[^/]+$|\.snap$/i;
 const gateFile =
-  /(?:^|\/)(?:tsconfig[^/]*\.json|\.?(?:oxlint|eslint|biome|vitest|jest|playwright|mocha|prettier|nyc|cypress|vite)(?:rc|\.config|\.workspace)?(?:\.[^/]*)?|\.github\/workflows\/.+|\.gitlab-ci\.ya?ml|\.gitattributes|\.husky\/.+|\.npmrc|pnpm-workspace\.ya?ml)$/i;
+  /(?:^|\/)(?:t3\.json|tsconfig[^/]*\.json|\.?(?:oxlint|eslint|biome|vitest|jest|playwright|mocha|prettier|nyc|cypress|vite)(?:rc|\.config|\.workspace)?(?:\.[^/]*)?|\.github\/workflows\/.+|\.gitlab-ci\.ya?ml|\.gitattributes|\.husky\/.+|\.npmrc|pnpm-workspace\.ya?ml)$/i;
 const packageFile = /(?:^|\/)package\.json$/;
 const checkScript = /(?:^|\/)(?:scripts|tools)\/(?:check|lint|test|typecheck|ci)(?:[._-][^/]*)?$/i;
 const excluded = /(?:^|\/)(?:\.git|node_modules)(?:\/|$)/;
@@ -52,7 +52,7 @@ const dirtyPaths = (state: WorkspaceBaseline) =>
 const changed = () => new TaskLoopError({ code: "workspace_changed" });
 const unavailable = () => new TaskLoopError({ code: "workspace_unavailable" });
 
-const fingerprint = (root: string, path: string) =>
+const fileFingerprint = (root: string, path: string) =>
   Effect.tryPromise({
     try: async () => {
       const file = NodePath.resolve(root, path);
@@ -63,7 +63,9 @@ const fingerprint = (root: string, path: string) =>
       });
       if (!before) return "missing";
       if (before.isSymbolicLink()) return "symlink";
-      if (!before.isFile() || (await NodeFSP.realpath(file)) !== file) throw changed();
+      if ((await NodeFSP.realpath(file)) !== file) throw changed();
+      if (before.isDirectory()) return "directory";
+      if (!before.isFile()) throw changed();
       const handle = await NodeFSP.open(
         file,
         NodeFS.constants.O_RDONLY |
@@ -100,31 +102,10 @@ const indexEntries = Effect.fn("TaskLoopSnapshot.indexEntries")(function* (
   return entries;
 });
 
-export const giteeRemote = Effect.fn("TaskLoopSnapshot.giteeRemote")(function* (git: CheckedGit) {
-  const remotes = (yield* git(["remote"])).stdout
-    .split("\n")
-    .filter((s) => /^[a-zA-Z0-9][\w.-]*$/.test(s));
-  const matches = [];
-  for (const name of remotes) {
-    const urls = (yield* git(["remote", "get-url", "--push", "--all", name])).stdout
-      .trimEnd()
-      .split("\n");
-    const url = urls[0];
-    if (
-      urls.length === 1 &&
-      url &&
-      /^(?:(?:https|ssh):\/\/(?:git@)?gitee\.com(?::\d+)?\/|git@gitee\.com:)[\w.-]+\/[\w.-]+\/?$/i.test(
-        url,
-      )
-    )
-      matches.push({ name, urlHash: digest(url) });
-  }
-  return matches.length === 1 ? matches[0]! : null;
-});
-
 type DiffLine = { line: number; text: string };
 interface FileDiff {
   path: string;
+  entry: string | null;
   deleted: boolean;
   added: DiffLine[];
   removed: DiffLine[];
@@ -132,11 +113,13 @@ interface FileDiff {
   new: Set<number>;
   renamedTo?: string;
   scriptsChanged?: boolean;
+  gatesChanged?: boolean;
 }
 
-function parseDiff(path: string, section: string): FileDiff {
+function parseDiff(path: string, section: string, entry: string | null): FileDiff {
   const file: FileDiff = {
     path,
+    entry,
     deleted: /^deleted file mode /m.test(section),
     added: [],
     removed: [],
@@ -188,6 +171,19 @@ function additiveTests(file: FileDiff) {
     depth = 0,
     sawCase = false;
   const js = /\.[cm]?[jt]sx?$/.test(file.path);
+  if (!js) {
+    // With -U3 an insertion anywhere except EOF has trailing old context.
+    const start = file.added[0]?.line;
+    const first = file.added.find(({ text }) => text.trim());
+    if (
+      !start ||
+      !first ||
+      !newTest.test(first.text) ||
+      [...file.old].some((line) => line >= start) ||
+      file.added.some(({ line }, index) => line !== start + index)
+    )
+      return false;
+  }
   for (const { line, text } of file.added) {
     if (line !== previous + 1 && depth !== 0) return false;
     previous = line;
@@ -199,7 +195,7 @@ function additiveTests(file: FileDiff) {
       )
     )
       return false;
-    if (!depth && !newTest.test(text) && (js || !/^\s/.test(text))) return false;
+    if (js && !depth && !newTest.test(text)) return false;
     if (newTest.test(text)) sawCase = true;
     if (!js) continue;
     const code = text
@@ -220,12 +216,13 @@ export function checkTestProtection(
   manifest: ProtectionManifest,
   files: readonly FileDiff[],
   allowedPaths: readonly string[] = [],
+  approved: ReadonlyMap<string, string | null> = new Map(),
 ) {
   const known = new Set(manifest.protectedFiles.map((file) => file.path));
   const violations: TaskLoopTestProtectionViolation[] = [];
   for (const file of files) {
     const { path } = file;
-    if (!protectedPath(path) || allowedPaths.includes(path)) continue;
+    if (!protectedPath(path) || approved.get(path) === file.entry) continue;
     const report = (
       kind: TaskLoopTestProtectionViolation["kind"],
       summary: string,
@@ -239,22 +236,30 @@ export function checkTestProtection(
         ...(at ? { line: at.line } : {}),
         revertible: known.has(path) || !file.deleted,
       });
+    const marker = file.added.find(({ text }) => skipped.test(text));
+    if (
+      allowedPaths.includes(path) &&
+      !approved.has(path) &&
+      !marker &&
+      !(file.deleted && testFile.test(path))
+    )
+      continue;
     if (checkScript.test(path) && known.has(path)) {
       report("modified_check_script", "An existing validation script changed.");
     } else if (packageFile.test(path)) {
       if (file.scriptsChanged) report("modified_check_script", "Project scripts changed.");
+      if (file.gatesChanged) report("modified_gate_config", "Validation configuration changed.");
     } else if (gateFile.test(path)) {
       report("modified_gate_config", "Validation or CI configuration changed.");
     } else if (known.has(path) && file.deleted) {
       if (file.renamedTo) report("renamed_test", "An existing test was renamed.");
       else report("deleted_test", "An existing test was deleted.");
     } else {
-      const marker = file.added.find(({ text }) => skipped.test(text));
       const removed = file.removed.find(({ text }) => assertion.test(text));
       if (marker) report("skipped_test", "A change can disable tests or checks.", marker);
       else if (known.has(path) && removed)
         report("weakened_assertion", "An existing assertion changed.", removed);
-      else if (known.has(path) && !additiveTests(file))
+      else if (approved.has(path) || (known.has(path) && !additiveTests(file)))
         report(
           "modified_existing_test",
           "Existing test or fixture content changed.",
@@ -265,27 +270,69 @@ export function checkTestProtection(
   return violations;
 }
 
-const decodeScripts = Schema.decodeUnknownEffect(
+const decodePackage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+      jest: Schema.optionalKey(Schema.Unknown),
+      eslintConfig: Schema.optionalKey(Schema.Unknown),
+      oxlint: Schema.optionalKey(Schema.Unknown),
+      biome: Schema.optionalKey(Schema.Unknown),
+      mocha: Schema.optionalKey(Schema.Unknown),
+      nyc: Schema.optionalKey(Schema.Unknown),
+      ava: Schema.optionalKey(Schema.Unknown),
     }),
   ),
 );
-const scripts = Effect.fn("TaskLoopSnapshot.scripts")(function* (
+const packageConfig = Effect.fn("TaskLoopSnapshot.packageConfig")(function* (
   git: CheckedGit,
   ref: string,
   path: string,
 ) {
   const result = yield* git(["cat-file", "blob", ref + ":" + path], { limit: 1024 * 1024 });
-  const pkg = yield* decodeScripts(result.stdout).pipe(Effect.mapError(unavailable));
-  return Object.entries(pkg.scripts ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const { scripts = {}, ...gates } = yield* decodePackage(result.stdout).pipe(
+    Effect.mapError(unavailable),
+  );
+  return { scripts, gates };
 });
 
 export const makeSnapshots = Effect.gen(function* () {
   const evidence = yield* makeEvidence;
   const fs = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
+  const fingerprint = Effect.fn("TaskLoopSnapshot.fingerprint")(function* (
+    root: string,
+    path: string,
+    entry: string | undefined,
+  ): Effect.fn.Return<string, TaskLoopError> {
+    const hash = yield* fileFingerprint(root, path);
+    if (hash !== "directory") return hash;
+    if (!entry?.startsWith("160000 ") && !path.endsWith("/")) return yield* changed();
+    const cwd = NodePath.resolve(root, path);
+    const git = yield* evidence.gitAt(cwd);
+    if ((yield* git(["rev-parse", "--show-toplevel"])).stdout.replace(/\r?\n$/, "") !== cwd) {
+      if ((yield* fs.readDirectory(cwd).pipe(Effect.mapError(changed))).length)
+        return yield* changed();
+      return "gitlink:uninitialized";
+    }
+    const state = yield* evidence.baseline(cwd);
+    const entries = yield* indexEntries(git);
+    const contents = NodeCrypto.createHash("sha256");
+    contents.update(state.head ?? "").update("\0");
+    // A second edit can leave both the gitlink and the submodule's dirty flags unchanged.
+    for (const file of dirtyPaths(state)) {
+      const staged = entries.get(file);
+      const working = yield* fingerprint(cwd, file, staged);
+      contents
+        .update(file)
+        .update("\0")
+        .update(staged ?? "")
+        .update("\0")
+        .update(working)
+        .update("\0");
+    }
+    return "gitlink:" + contents.digest("hex");
+  });
   const freeze = Effect.fn("TaskLoopSnapshot.freeze")(function* (cwd: string) {
     const baseline = yield* evidence.baseline(cwd);
     if (!baseline.head) return baseline;
@@ -300,7 +347,8 @@ export const makeSnapshots = Effect.gen(function* () {
     const tokens = new Set([...paths, ...[...entries.keys()].filter(protectedPath)]);
     const files = yield* Effect.forEach(
       tokens,
-      (path) => fingerprint(root, path).pipe(Effect.map((hash) => ({ path, hash }))),
+      (path) =>
+        fingerprint(root, path, entries.get(path)).pipe(Effect.map((hash) => ({ path, hash }))),
       { concurrency: 8 },
     );
     const hashes = new Map(files.map(({ path, hash }) => [path, hash]));
@@ -337,7 +385,7 @@ export const makeSnapshots = Effect.gen(function* () {
     for (const file of manifest.dirty) {
       if (
         (entries.get(file.path) ?? "") !== file.index ||
-        (yield* fingerprint(root, file.path)) !== file.hash
+        (yield* fingerprint(root, file.path, entries.get(file.path))) !== file.hash
       )
         return yield* changed();
     }
@@ -346,7 +394,7 @@ export const makeSnapshots = Effect.gen(function* () {
     yield* Effect.forEach(
       manifest.protectedFiles.filter((file) => !dirty.has(file.path) && !pathSet.has(file.path)),
       (file) =>
-        fingerprint(root, file.path).pipe(
+        fingerprint(root, file.path, entries.get(file.path)).pipe(
           Effect.flatMap((hash) => (hash === file.hash ? Effect.void : Effect.fail(changed()))),
         ),
       { concurrency: 8, discard: true },
@@ -395,6 +443,7 @@ export const makeSnapshots = Effect.gen(function* () {
       ? "Diff exceeds the review limit."
       : patch.stdoutInvalidUtf8 ||
           patch.stdout.includes("\0") ||
+          paths.some((path) => entries.get(path)?.startsWith("160000 ")) ||
           changedPaths.some((path) => /^(?:120000|160000) /.test(candidate.get(path) ?? "")) ||
           /^Binary files |^GIT binary patch|^Submodule |^(?:new file mode|old mode|new mode|deleted file mode) (?:120000|160000)/m.test(
             patch.stdout,
@@ -413,19 +462,18 @@ export const makeSnapshots = Effect.gen(function* () {
     const files: FileDiff[] = [];
     if (!reason) {
       for (const [i, path] of changedPaths.entries()) {
-        const file = parseDiff(path, sections[i]!);
+        const file = parseDiff(path, sections[i]!, candidate.get(path) ?? null);
         if (packageFile.test(path)) {
+          const empty = { scripts: {}, gates: {} };
           const old = manifest.protectedFiles.some((item) => item.path === path)
-            ? yield* scripts(git, head, path).pipe(Effect.orElseSucceed(() => null))
-            : [];
+            ? yield* packageConfig(git, head, path).pipe(Effect.orElseSucceed(() => null))
+            : empty;
           const next = file.deleted
-            ? []
-            : yield* scripts(git, treeOid, path).pipe(Effect.orElseSucceed(() => null));
+            ? empty
+            : yield* packageConfig(git, treeOid, path).pipe(Effect.orElseSucceed(() => null));
           file.scriptsChanged =
-            !old ||
-            !next ||
-            old.length !== next.length ||
-            old.some(([key, value], i) => next[i]?.[0] !== key || next[i]?.[1] !== value);
+            !old || !next || !NodeUtil.isDeepStrictEqual(old.scripts, next.scripts);
+          file.gatesChanged = !NodeUtil.isDeepStrictEqual(old?.gates, next?.gates);
         }
         files.push(file);
       }

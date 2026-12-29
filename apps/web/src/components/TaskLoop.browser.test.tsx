@@ -1209,6 +1209,26 @@ it("follows the execution checkout in the diff while controlling the runway and 
   );
 });
 
+it("disables mode changes and pause while delivery is in progress", async () => {
+  const source = chineseThread("task-loop-delivering", "交付任务");
+  const run = taskLoopRun(source.id, {
+    phase: "delivering",
+    statusReason: { code: "delivering" },
+    executionThreadId: ThreadId.make("thread:task-loop-delivering-execution"),
+  });
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${source.id}`,
+    threads: [source],
+    runs: [run],
+  });
+  await using _app = app;
+  const runway = page.getByTestId("task-loop-runway");
+  await expect.element(page.getByTestId("task-loop-mode")).toBeDisabled();
+  await expect.element(runway.getByRole("button", { name: "暂停", exact: true })).toBeDisabled();
+  expect(taskLoops.calls.mode).toHaveLength(0);
+  expect(taskLoops.calls.pause).toHaveLength(0);
+});
+
 it("uses the run workspace for the diff when the execution thread is not in the loaded shell", async () => {
   const source = {
     ...chineseThread("task-loop-fallback-source", "分页未载入的执行线程"),

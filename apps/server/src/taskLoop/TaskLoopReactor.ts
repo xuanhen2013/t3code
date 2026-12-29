@@ -64,27 +64,37 @@ const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoo
   const store = yield* TaskLoopStore.TaskLoopStore;
   if (run.phase === "checking" || run.phase === "reviewing" || run.phase === "delivering") {
     const manifest = yield* store.manifest(run.id);
-    const verified =
-      manifest && run.phase === "delivering" && run.deliveryReceipt
-        ? yield* agents.pipeline.verifyReceipt(manifest, run).pipe(Effect.orElseSucceed(() => null))
-        : null;
-    const finished = verified && (verified.target !== "gitee_push" || verified.pushedRemote);
+    if (manifest && run.phase === "delivering" && run.latestSnapshot) {
+      const verify = run.deliveryReceipt
+        ? agents.pipeline.verifyReceipt
+        : agents.pipeline.recoverReceipt;
+      const receipt = yield* verify(manifest, run).pipe(Effect.orElseSucceed(() => null));
+      if (receipt) {
+        const pending = receipt.target === "gitee_push" && !receipt.pushedRemote;
+        const next = yield* transition(
+          { ...run, deliveryReceipt: receipt },
+          pending ? "awaiting_decision" : "completed",
+          pending
+            ? "push_failed"
+            : receipt.target === "gitee_push"
+              ? "delivered_gitee"
+              : receipt.target === "pull_request"
+                ? "ready_for_pr"
+                : "delivered_local",
+        );
+        yield* store.save(next, run.revision);
+        return;
+      }
+    }
     const consistent =
-      verified ||
       !manifest ||
       !run.latestSnapshot ||
       (yield* agents.pipeline.snapshots.verify(manifest, run).pipe(Effect.isSuccess));
-    const next = finished
-      ? yield* transition(
-          run,
-          "completed",
-          verified.target === "gitee_push"
-            ? "delivered_gitee"
-            : verified.target === "pull_request"
-              ? "ready_for_pr"
-              : "delivered_local",
-        )
-      : yield* transition(run, "paused", consistent ? "restart_interrupted" : "workspace_changed");
+    const next = yield* transition(
+      run,
+      "paused",
+      consistent ? "restart_interrupted" : "workspace_changed",
+    );
     yield* store.save(next, run.revision);
     return;
   }

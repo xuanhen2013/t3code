@@ -35,7 +35,11 @@ interface SaveOptions {
   readonly baseline?: WorkspaceBaseline;
   readonly candidateDiff?: string;
   readonly repair?: string;
-  readonly authorization?: { paths: readonly string[]; note?: string };
+  readonly authorization?: {
+    paths: readonly string[];
+    entries: readonly { path: string; entry: string | null }[];
+    note?: string;
+  };
   readonly rememberRecipe?: boolean;
   readonly baseCard?: TaskCardContent;
 }
@@ -54,6 +58,7 @@ export class TaskLoopStore extends Context.Service<
     readonly challengeDraft: (id: string) => Result<string | undefined>;
     readonly repair: (id: string) => Result<string | undefined>;
     readonly manifest: (id: string) => Result<ProtectionManifest | null>;
+    readonly approvedTests: (id: string) => Result<ReadonlyMap<string, string | null>>;
     readonly workspace: (id: string) => Result<string | null>;
     readonly recoveryCandidates: Result<readonly TaskLoopRun[]>;
     readonly isProtected: (id: ThreadId) => boolean;
@@ -93,6 +98,15 @@ const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeRun = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopRun));
 const decodeManifest = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ manifest: Schema.optionalKey(ProtectionManifest) })),
+);
+const decodeAuthorization = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      entries: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ path: Schema.String, entry: Schema.NullOr(Schema.String) })),
+      ),
+    }),
+  ),
 );
 const decodeRecipe = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopProjectRecipe));
 const decodeCard = Schema.decodeUnknownSync(Schema.fromJsonString(TaskCardContent));
@@ -393,6 +407,21 @@ const make = Effect.gen(function* () {
           )
           .get(id);
         return row ? (decodeManifest(row.payload).manifest ?? null) : null;
+      }),
+    ),
+    approvedTests: Effect.fn("TaskLoopStore.approvedTests")((id: string) =>
+      read(() => {
+        const approved = new Map<string, string | null>();
+        const rows = db
+          ?.prepare(
+            "SELECT payload FROM snapshots WHERE run_id=? AND kind='authorization' ORDER BY revision",
+          )
+          .all(id);
+        for (const row of rows ?? []) {
+          for (const { path, entry } of decodeAuthorization(row.payload).entries ?? [])
+            approved.set(path, entry);
+        }
+        return approved;
       }),
     ),
     workspace: Effect.fn("TaskLoopStore.workspace")((id: string) =>

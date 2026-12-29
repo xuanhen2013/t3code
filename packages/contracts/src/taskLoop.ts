@@ -137,6 +137,7 @@ const FailureCode = Schema.Literals([
   "project_unavailable",
   "workspace_unavailable",
   "workspace_changed",
+  "gitee_remote_unavailable",
   "preset_missing",
   "provider_unavailable",
   "model_unavailable",

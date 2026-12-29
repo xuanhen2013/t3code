@@ -452,8 +452,36 @@ const make = Effect.gen(function* () {
     return yield* decodeOutput(reply).pipe(Effect.mapError(TaskLoopError.redact("invalid_output")));
   }, Effect.scoped);
 
-  const runDiffReview = Effect.fn("TaskLoopAgents.runDiffReview")(function* (
+  const resolveReviewer = Effect.fn("TaskLoopAgents.resolveReviewer")(function* (
     context: Source,
+    run: TaskLoopRun,
+  ) {
+    const canRebind = !run.reviewerSelection || !run.findings?.length;
+    // Keep an available automatic selection. An explicit preset may be repaired in settings,
+    // but never send its diff to an unrelated provider as a fallback.
+    if (canRebind && run.reviewerSelection && !run.config.reviewerPresetId) {
+      const pinned = yield* resolve(context, run.config, true, run).pipe(Effect.option);
+      if (
+        Option.isSome(pinned) &&
+        modelName(run.reviewerSelection.model) !== modelName(pinned.value.developerSelection.model)
+      )
+        return run.reviewerSelection;
+    }
+    const { reviewerSelection, developerSelection } = yield* resolve(
+      context,
+      run.config,
+      true,
+      canRebind ? { ...run, reviewerSelection: null } : run,
+    );
+    if (
+      !reviewerSelection ||
+      modelName(reviewerSelection.model) === modelName(developerSelection.model)
+    )
+      return yield* new TaskLoopError({ code: "isolation_unavailable" });
+    return reviewerSelection;
+  });
+
+  const runDiffReview = Effect.fn("TaskLoopAgents.runDiffReview")(function* (
     run: TaskLoopRun,
     candidate: Effect.Success<ReturnType<typeof pipeline.snapshots.capture>>,
   ) {
@@ -472,7 +500,6 @@ const make = Effect.gen(function* () {
       modelName(selection.model) === modelName(run.developerSelection.model)
     )
       return yield* new TaskLoopError({ code: "isolation_unavailable" });
-    yield* resolve(context, run.config, true, run);
     const instance = yield* registry.getInstance(selection.instanceId);
     const generate = instance?.textGeneration.generateTaskLoopChallenge;
     if (!instance?.enabled || !generate)
@@ -674,6 +701,7 @@ const make = Effect.gen(function* () {
     resolve,
     conversation,
     runChallenge,
+    resolveReviewer,
     runDiffReview,
     pipeline,
     launchExecutionThread,
