@@ -4774,6 +4774,7 @@ it.effect("routes task-loop RPCs through the service and enforces read and opera
       WS_METHODS.taskLoopSubscribe,
       WS_METHODS.taskLoopGetByThread,
       WS_METHODS.taskLoopChallenge,
+      WS_METHODS.taskLoopResolveDecision,
     ]);
     const sourceThreadId = ThreadId.make("task-loop-source");
     const executionThreadId = ThreadId.make("task-loop-execution");
@@ -4804,6 +4805,12 @@ it.effect("routes task-loop RPCs through the service and enforces read and opera
       updateCard: unexpected,
       launch: unexpected,
       setReviewMode: unexpected,
+      resolveDecision: (input) =>
+        Effect.sync(() => {
+          calls.push(input.kind);
+          return run;
+        }),
+      advanceAfterDevelopment: unexpected,
       pause: unexpected,
       resume: unexpected,
       cancel: unexpected,
@@ -4858,6 +4865,18 @@ it.effect("routes task-loop RPCs through the service and enforces read and opera
       requiredPermission: AuthOrchestrationOperateScope,
     });
     assert.notInclude(calls, "challenge");
+    const decision = {
+      runId: run.id,
+      expectedRevision: run.revision,
+      kind: "confirm_delivery",
+      action: "commit_now",
+    } as const;
+    assert.include(yield* Effect.flip(reader[WS_METHODS.taskLoopResolveDecision](decision)), {
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    assert.notInclude(calls, "confirm_delivery");
+    assert.deepEqual(yield* operator[WS_METHODS.taskLoopResolveDecision](decision), run);
     assert.include(yield* Effect.flip(operator[WS_METHODS.taskLoopChallenge](challenge)), {
       _tag: "TaskLoopError",
       code: "source_unavailable",
@@ -4868,6 +4887,7 @@ it.effect("routes task-loop RPCs through the service and enforces read and opera
       `get:${sourceThreadId}`,
       `get:${executionThreadId}`,
       "get:unknown",
+      "confirm_delivery",
       "challenge",
     ]);
   }).pipe(Effect.scoped),

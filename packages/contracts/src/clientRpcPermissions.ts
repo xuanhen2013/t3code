@@ -100,6 +100,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.taskLoopUpdateCard]: AuthOrchestrationOperateScope,
   [WS_METHODS.taskLoopLaunch]: AuthOrchestrationOperateScope,
   [WS_METHODS.taskLoopSetReviewMode]: AuthOrchestrationOperateScope,
+  [WS_METHODS.taskLoopResolveDecision]: AuthOrchestrationOperateScope,
   [WS_METHODS.taskLoopPause]: AuthOrchestrationOperateScope,
   [WS_METHODS.taskLoopResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.taskLoopCancel]: AuthOrchestrationOperateScope,

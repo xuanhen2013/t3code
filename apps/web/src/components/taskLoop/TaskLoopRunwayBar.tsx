@@ -52,18 +52,7 @@ export function TaskLoopRunwayBar({
     phase === "developing"
       ? presetName(recipe, "developerPresetId", run.developerSelection?.model ?? "")
       : "";
-  const status =
-    phase === "completed"
-      ? m(taskLoopReason.development_completed)
-      : phase === "checking"
-        ? gt`Running checks`
-        : phase === "reviewing"
-          ? gt`Reviewing changes`
-          : phase === "awaiting_decision"
-            ? gt`Needs a decision`
-            : phase === "delivering"
-              ? gt`Delivering changes`
-              : m(taskLoopReason[run.statusReason.code]);
+  const status = m(taskLoopReason[run.statusReason.code]);
   const branch = phase === "developing" && run.config.useWorktree ? gt`Separate branch` : "";
   const mode = m(modeLabel[recipe.config.reviewMode]);
   const planLabel = gt`Task plan`;

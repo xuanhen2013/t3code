@@ -17,9 +17,11 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { ProtectionManifest } from "./TaskLoopSnapshot.ts";
 import * as ServerConfig from "../config.ts";
 
 export interface WorkspaceBaseline {
+  readonly manifest?: ProtectionManifest;
   readonly head: string | null;
   readonly branch: string | null;
   readonly staged: readonly string[];
@@ -31,6 +33,9 @@ interface SaveOptions {
   readonly challengeDraft?: string;
   readonly workspace?: string;
   readonly baseline?: WorkspaceBaseline;
+  readonly candidateDiff?: string;
+  readonly repair?: string;
+  readonly authorization?: { paths: readonly string[]; note?: string };
   readonly rememberRecipe?: boolean;
   readonly baseCard?: TaskCardContent;
 }
@@ -47,6 +52,8 @@ export class TaskLoopStore extends Context.Service<
     readonly recipe: (projectId: ProjectId) => Result<TaskLoopProjectRecipe | null>;
     readonly baseCard: (id: string) => Result<TaskCardContent | null>;
     readonly challengeDraft: (id: string) => Result<string | undefined>;
+    readonly repair: (id: string) => Result<string | undefined>;
+    readonly manifest: (id: string) => Result<ProtectionManifest | null>;
     readonly workspace: (id: string) => Result<string | null>;
     readonly recoveryCandidates: Result<readonly TaskLoopRun[]>;
     readonly isProtected: (id: ThreadId) => boolean;
@@ -84,6 +91,9 @@ const schema = `
 
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeRun = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopRun));
+const decodeManifest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ manifest: Schema.optionalKey(ProtectionManifest) })),
+);
 const decodeRecipe = Schema.decodeUnknownSync(Schema.fromJsonString(TaskLoopProjectRecipe));
 const decodeCard = Schema.decodeUnknownSync(Schema.fromJsonString(TaskCardContent));
 const isTaskLoopError = Schema.is(TaskLoopError);
@@ -220,7 +230,13 @@ const make = Effect.gen(function* () {
             throw new TaskLoopError({ code: "invalid_phase" });
           const root = preparing ? null : (workspace ?? old?.workspace ?? null);
           const lease =
-            phase === "developing" || phase === "checking" || phase === "delivering" ? root : null;
+            phase === "developing" ||
+            phase === "checking" ||
+            phase === "reviewing" ||
+            phase === "delivering" ||
+            phase === "awaiting_decision"
+              ? root
+              : null;
           if (phase === "developing" && !lease && !preparing)
             throw new TaskLoopError({ code: "workspace_unavailable" });
           if (
@@ -286,6 +302,20 @@ const make = Effect.gen(function* () {
             connection
               .prepare("INSERT INTO snapshots VALUES (?,?,'baseline',?)")
               .run(id, revision, encode(options.baseline));
+          if (options.repair)
+            connection
+              .prepare("INSERT INTO snapshots VALUES (?,?,'repair',?)")
+              .run(id, revision, options.repair);
+          if (terminal)
+            connection.prepare("DELETE FROM snapshots WHERE run_id=? AND kind='repair'").run(id);
+          if (options.candidateDiff !== undefined && run.latestSnapshot)
+            connection
+              .prepare("INSERT INTO snapshots VALUES (?,?,'candidate',?)")
+              .run(id, revision, encode({ ...run.latestSnapshot, diff: options.candidateDiff }));
+          if (options.authorization)
+            connection
+              .prepare("INSERT INTO snapshots VALUES (?,?,'authorization',?)")
+              .run(id, revision, encode(options.authorization));
           if (projectRecipe)
             connection
               .prepare(
@@ -345,6 +375,26 @@ const make = Effect.gen(function* () {
         return typeof text === "string" ? text : undefined;
       }),
     ),
+    repair: Effect.fn("TaskLoopStore.repair")((id: string) =>
+      read(() => {
+        const value = db
+          ?.prepare(
+            "SELECT payload FROM snapshots WHERE run_id=? AND kind='repair' ORDER BY revision DESC LIMIT 1",
+          )
+          .get(id)?.payload;
+        return typeof value === "string" ? value : undefined;
+      }),
+    ),
+    manifest: Effect.fn("TaskLoopStore.manifest")((id: string) =>
+      read(() => {
+        const row = db
+          ?.prepare(
+            "SELECT payload FROM snapshots WHERE run_id=? AND kind='baseline' ORDER BY revision LIMIT 1",
+          )
+          .get(id);
+        return row ? (decodeManifest(row.payload).manifest ?? null) : null;
+      }),
+    ),
     workspace: Effect.fn("TaskLoopStore.workspace")((id: string) =>
       read(() => {
         const root = db?.prepare("SELECT workspace FROM runs WHERE id=?").get(id)?.workspace;
@@ -368,7 +418,9 @@ const make = Effect.gen(function* () {
     recoveryCandidates: read(
       () =>
         db
-          ?.prepare("SELECT payload FROM runs WHERE phase IN ('challenging','developing')")
+          ?.prepare(
+            "SELECT payload FROM runs WHERE phase IN ('challenging','developing','checking','reviewing','delivering')",
+          )
           .all()
           .map((row) => decodeRun(row.payload)) ?? [],
     ),

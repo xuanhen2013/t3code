@@ -130,6 +130,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.taskLoopUpdateCard,
       WS_METHODS.taskLoopLaunch,
       WS_METHODS.taskLoopSetReviewMode,
+      WS_METHODS.taskLoopResolveDecision,
       WS_METHODS.taskLoopPause,
       WS_METHODS.taskLoopResume,
       WS_METHODS.taskLoopCancel,

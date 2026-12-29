@@ -3,8 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { TaskLoopError, type TaskLoopDeliveryTarget } from "@t3tools/contracts/taskLoop";
-import * as Schema from "effect/Schema";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import type { WorkspaceBaseline } from "./TaskLoopStore.ts";
 
@@ -16,12 +18,26 @@ const decodePackage = Schema.decodeEffect(
   ),
 );
 
-const safeText = (text: string) =>
+export const safeText = (text: string) =>
   text
-    .replace(/(https?:\/\/)[^\s/]+@/gi, "$1")
-    .replace(/(?:gh[pousr]_|github_pat_|sk-|glpat-|npm_)[\w-]{12,}/gi, "[redacted]")
     .replace(
-      /((?:api[_-]?key|token|password|secret|authorization)["']?\s*[:=]\s*)[^\r\n]+/gi,
+      /-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/g,
+      "[redacted]",
+    )
+    .replace(
+      /(--(?:api[-_]?key|token|password|secret|authorization)\s+)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      "$1[redacted]",
+    )
+    .replace(/\b(?:Bearer|Basic)\s+[^\s"']+/gi, "[redacted]")
+    .replace(/(\b[a-z][a-z\d+.-]*:\/\/)[^\s/]+@/gi, "$1")
+    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s"\x60<>]*/gi, "$1[redacted]")
+    .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]")
+    .replace(
+      /(?:gh[pousr]_|github_pat_|sk-|sk_live_|pk_live_|rk_live_|glpat-|xox[abprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA)[\w-]{8,}/gi,
+      "[redacted]",
+    )
+    .replace(
+      /((?:api[_-]?key|token|password|passwd|secret|authorization|cookie|access[_-]?key)["']?\s*[:=]\s*)[^\r\n]+/gi,
       "$1[redacted]",
     );
 
@@ -102,34 +118,62 @@ function parseStatus(status: string): WorkspaceBaseline {
   return { head, branch, staged, unstaged, untracked };
 }
 
+interface GitOptions {
+  index?: string;
+  stdin?: string;
+  hooks?: boolean;
+  truncate?: boolean;
+  limit?: number;
+  missing?: boolean;
+  onStdoutChunk?: (chunk: Uint8Array) => void;
+}
 export const makeEvidence = Effect.gen(function* () {
   const processes = yield* ProcessRunner.ProcessRunner;
+  const unset = unsetInheritedRepositoryEnv(
+    yield* HostProcess.Environment,
+    yield* HostProcess.Platform,
+  );
   const git = Effect.fn("TaskLoopEvidence.git")(function* (
     cwd: string,
     args: readonly string[],
     limit = 64 * 1024,
+    options: GitOptions = {},
   ) {
     return yield* processes
       .run({
         command: "git",
         cwd,
         shell: false,
-        timeout: "5 seconds",
+        timeout: options.hooks ? "120 seconds" : "30 seconds",
+        stdin: options.stdin,
+        onStdoutChunk: options.onStdoutChunk,
+        outputMode: options.truncate ? "truncate" : "error",
+        truncatedMarker: "",
         maxOutputBytes: limit,
         args: [
           "--no-optional-locks",
           "-c",
           "core.fsmonitor=false",
+          "--literal-pathspecs",
           "-c",
-          "core.hooksPath=/dev/null",
+          "core.untrackedCache=false",
+          "-c",
+          "core.splitIndex=false",
+          "-c",
+          "core.quotePath=false",
+          ...(options.hooks ? [] : ["-c", "core.hooksPath=/dev/null"]),
           ...args,
         ],
         env: {
           LC_ALL: "C",
-          GIT_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_COMMON_DIR: undefined,
-          GIT_INDEX_FILE: undefined,
+          ...unset,
+          GIT_INDEX_FILE: options.index,
+          GIT_CONFIG_PARAMETERS: undefined,
+          GIT_CONFIG: undefined,
+          GIT_NO_REPLACE_OBJECTS: "1",
+          GIT_EXTERNAL_DIFF: undefined,
+          GIT_DIFF_OPTS: undefined,
+          GIT_EDITOR: ":",
           GIT_CONFIG_COUNT: "0",
           GIT_TERMINAL_PROMPT: "0",
           GIT_NO_LAZY_FETCH: "1",
@@ -191,19 +235,13 @@ export const makeEvidence = Effect.gen(function* () {
       return "pull_request";
     return "local_commit";
   });
-  const baseline = Effect.fn("TaskLoopEvidence.baseline")(function* (cwd: string) {
-    const repository = yield* git(cwd, ["rev-parse", "--is-inside-work-tree"]);
-    if (repository.code !== 0) {
-      if (!repository.stderr.includes("not a git repository"))
-        return yield* new TaskLoopError({ code: "workspace_unavailable" });
-      return parseStatus("");
-    }
+  const filterOverrides = Effect.fn("TaskLoopEvidence.filterOverrides")(function* (cwd: string) {
     // Even a read-only status can start a clean/process filter selected by .gitattributes.
     const filters = yield* git(cwd, [
       "config",
       "--name-only",
       "--get-regexp",
-      "^filter\\..*\\.(clean|process|required)$",
+      "^filter\\..*\\.(clean|smudge|process|required)$",
     ]);
     if (
       filters.stdoutTruncated ||
@@ -213,10 +251,40 @@ export const makeEvidence = Effect.gen(function* () {
       return yield* new TaskLoopError({ code: "workspace_unavailable" });
     const overrides: string[] = [];
     for (const key of filters.stdout.split("\n").filter(Boolean)) {
-      if (!/^filter\.[a-z0-9._-]+\.(clean|process|required)$/i.test(key))
+      if (!/^filter\.[a-z0-9._-]+\.(clean|smudge|process|required)$/i.test(key))
         return yield* new TaskLoopError({ code: "workspace_unavailable" });
       overrides.push("-c", key + "=" + (key.endsWith(".required") ? "false" : ""));
     }
+    return overrides;
+  });
+  const gitAt = Effect.fn("TaskLoopEvidence.gitAt")(function* (cwd: string) {
+    const overrides = yield* filterOverrides(cwd);
+    return Effect.fn("TaskLoopEvidence.checkedGit")(function* (
+      args: readonly string[],
+      options: GitOptions = {},
+    ) {
+      const result = yield* git(
+        cwd,
+        [...overrides, ...args],
+        options.limit ?? 8 * 1024 * 1024,
+        options,
+      );
+      if (
+        (result.code !== 0 && !(options.missing && result.code === 1)) ||
+        (!options.truncate && (result.stdoutTruncated || result.stdoutInvalidUtf8))
+      )
+        return yield* new TaskLoopError({ code: "workspace_unavailable" });
+      return result;
+    });
+  });
+  const baseline = Effect.fn("TaskLoopEvidence.baseline")(function* (cwd: string) {
+    const repository = yield* git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+    if (repository.code !== 0) {
+      if (!repository.stderr.includes("not a git repository"))
+        return yield* new TaskLoopError({ code: "workspace_unavailable" });
+      return parseStatus("");
+    }
+    const overrides = yield* filterOverrides(cwd);
     const result = yield* git(
       cwd,
       [
@@ -279,5 +347,5 @@ export const makeEvidence = Effect.gen(function* () {
       excerpts,
     };
   });
-  return { baseline, delivery, collect, ownsWorktree, worktrees, canUseWorktree };
+  return { gitAt, baseline, delivery, collect, ownsWorktree, worktrees, canUseWorktree };
 });

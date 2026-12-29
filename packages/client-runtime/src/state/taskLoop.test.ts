@@ -350,9 +350,11 @@ describe("task-loop environment atoms", () => {
       const failedHistoryApplied = yield* Deferred.make<void>();
       const successfulRetryApplied = yield* Deferred.make<void>();
       const reusedExecutionApplied = yield* Deferred.make<void>();
+      const stages = yield* Queue.unbounded<TaskLoopRun>();
       const unsubActive = registry.subscribe(
         activeRuns,
         (runs) => {
+          if (runs[0]?.id === "delivery") Queue.offerUnsafe(stages, runs[0]);
           if (runs.some((entry) => entry.id === "a" && entry.revision === 1)) {
             Deferred.doneUnsafe(snapshotApplied, Exit.void);
           }
@@ -541,6 +543,38 @@ describe("task-loop environment atoms", () => {
           }),
         ),
       ).toEqual(reusedExecutionSource);
+      let revision = 0;
+      for (const [phase, code, color] of [
+        ["checking", "checking", "violet"],
+        ["reviewing", "reviewing", "blue"],
+        ["awaiting_decision", "manual_review", "amber"],
+        ["delivering", "delivering", "blue"],
+        ["completed", "delivered_local", "green"],
+      ] as const) {
+        const step = run({
+          id: "delivery",
+          revision: ++revision,
+          executionThreadId: otherExecutionThread,
+          phase,
+          statusReason: { code },
+          badge: { round: 2, maxRounds: 2, color, needsAttention: color === "amber" },
+          autoFixCounts: { review: 1, check: 0, total: 1 },
+          findings: [],
+          protectionViolations: [],
+          localChecks: [],
+        });
+        yield* Queue.offer(activeEvents, { type: "snapshot", runs: [step], projectRecipes: [] });
+        expect(yield* Queue.take(stages)).toEqual(step);
+        for (const threadId of [sourceThread, otherExecutionThread])
+          expect(
+            registry.get(
+              atoms.taskLoopByThreadAtom({ environmentId: activeEnvironment, threadId }),
+            ),
+          ).toEqual(step);
+        expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(
+          color === "amber" ? 1 : 0,
+        );
+      }
     }),
   );
 });

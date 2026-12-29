@@ -146,9 +146,7 @@ export function TaskLoopMarker({ run }: { run: TaskLoopRun }) {
   const gt = useGT();
   const m = useMessages();
   const color = taskLoopColor(run);
-  const reason = m(
-    taskLoopReason[run.phase === "completed" ? "development_completed" : run.statusReason.code],
-  );
+  const reason = m(taskLoopReason[run.statusReason.code]);
   const label =
     color === "amber"
       ? gt`Needs a decision`

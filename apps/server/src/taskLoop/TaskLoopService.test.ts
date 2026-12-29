@@ -54,9 +54,12 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { CheckTimeout } from "./TaskLoopDelivery.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import * as TaskLoopReactor from "./TaskLoopReactor.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
+import { digest } from "./TaskLoopState.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 
 const projectId = ProjectId.make("project:task-loop-test");
@@ -102,6 +105,8 @@ type ChallengeInput = Parameters<
 >[0];
 
 interface FixtureOptions {
+  readonly checkCommand?: string;
+  readonly redirectedGiteePushes?: Array<readonly string[]>;
   readonly antigravity?: { readonly models: ServerProvider["models"]; readonly passive: boolean };
   readonly response?: string;
   readonly disabledReviewer?: boolean;
@@ -231,6 +236,19 @@ const makeFixtureLayer = (
   ];
   const settings = {
     worktreesDirectory: path.join(path.dirname(workspace), "worktrees"),
+    ...(options.checkCommand
+      ? {
+          defaultProjectScripts: [
+            {
+              id: "check",
+              name: "check",
+              command: options.checkCommand,
+              icon: "test" as const,
+              runOnWorktreeCreate: false,
+            },
+          ],
+        }
+      : {}),
     ...(options.taskLoopDefaults ? { taskLoopDefaults: options.taskLoopDefaults } : {}),
     providerInstances: {
       [developerId]: { driver: options.antigravity ? "antigravity" : "codex", enabled: true },
@@ -308,7 +326,33 @@ const makeFixtureLayer = (
             }),
           ),
         ).pipe(Layer.provide(base));
-  const originalAgents = agentLayer.pipe(Layer.provide(managedSettings), Layer.provideMerge(store));
+  // Only the URL lookup is synthetic. Git pushes into a real, isolated local bare repository.
+  const transport = options.redirectedGiteePushes
+    ? Layer.effect(
+        ProcessRunner.ProcessRunner,
+        Effect.map(ProcessRunner.ProcessRunner, (runner) =>
+          ProcessRunner.ProcessRunner.of({
+            run: (input) => {
+              if (input.command === "git" && input.args.includes("push"))
+                options.redirectedGiteePushes?.push(input.args);
+              const result = runner.run(input);
+              return input.command === "git" &&
+                input.args.includes("get-url") &&
+                input.args.includes("--push")
+                ? result.pipe(
+                    Effect.map((r) => ({ ...r, stdout: "git@gitee.com:fixture/project.git\n" })),
+                  )
+                : result;
+            },
+          }),
+        ),
+      ).pipe(Layer.provide(store))
+    : Layer.empty;
+  const originalAgents = agentLayer.pipe(
+    Layer.provide(transport),
+    Layer.provide(managedSettings),
+    Layer.provideMerge(store),
+  );
   const agents = options.failFirstExecutionDispatch
     ? Layer.effect(
         TaskLoopAgents.TaskLoopAgents,
@@ -2500,3 +2544,840 @@ it.live("dismisses a failed run without affecting a newer active run from the sa
     }),
   ),
 );
+
+const finishRound = (run: TaskLoopRun) =>
+  Effect.gen(function* () {
+    const actual = yield* actualRun(run);
+    const now = yield* DateTime.now;
+    const completed = {
+      ...actual,
+      status: "completed" as const,
+      startedAt: actual.startedAt ?? now,
+      completedAt: now,
+    };
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: [runEvent("event:finished:" + run.messageId, "run.updated", completed)],
+    });
+    yield* TaskLoopReactor.onRunUpdated(completed);
+    const store = yield* TaskLoopStore.TaskLoopStore;
+    return (yield* store.get(run.id))!;
+  });
+const cas = (run: TaskLoopRun) => ({ runId: run.id, expectedRevision: run.revision });
+const defect = {
+  kind: "defect",
+  severity: "high",
+  path: "feature.ts",
+  side: "new",
+  line: 1,
+  title: "Wrong answer",
+  reason: "Returns zero",
+  impact: "Caller sees an invalid answer",
+};
+const cleanReview = { checkCommand: "test -f feature.ts", response: '{"findings":[]}' };
+const repoFixture = (workspace: string) =>
+  Effect.gen(function* () {
+    yield* seed(workspace);
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const service = yield* TaskLoopService.TaskLoopService;
+    const runGit = (...args: string[]) =>
+      git
+        .execute({ operation: "task-loop-test", cwd: workspace, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const write = (name: string, text: string) =>
+      fs.writeFileString(path.join(workspace, name), text);
+    const read = (name: string) => fs.readFileString(path.join(workspace, name));
+    return { fs, path, service, runGit, write, read };
+  });
+
+it.live(
+  "M2 blocks weakened tests and gates before checks, restores just those files and allows appended cases",
+  () =>
+    withFixture(cleanReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { fs, path, service, runGit, write, read } = yield* repoFixture(workspace);
+        const original = 'it("old", () => expect(1).toBe(1));\n';
+        for (const name of [
+          "deleted.test.ts",
+          "renamed.spec.ts",
+          "skip.test.ts",
+          "changed.test.ts",
+        ])
+          yield* write(name, original);
+        yield* write("tsconfig.json", '{"strict":true}\n');
+        yield* write("package.json", '{"scripts":{"test":"real"}}\n');
+        yield* runGit("add", ".");
+        yield* runGit("commit", "-m", "existing suite");
+        const run = yield* service.launch(directInput("protect"));
+        yield* fs.remove(path.join(workspace, "deleted.test.ts"));
+        yield* fs.rename(
+          path.join(workspace, "renamed.spec.ts"),
+          path.join(workspace, "moved.spec.ts"),
+        );
+        yield* write("skip.test.ts", original.replace("it(", "it.skip("));
+        yield* write("changed.test.ts", original.replace("toBe(1)", "toBe(0)"));
+        yield* write("tsconfig.json", "{}\n");
+        yield* write("package.json", '{"scripts":{"test":"true"}}\n');
+        yield* write("feature.ts", "export const value = 1;\n");
+        const protectedRun = yield* finishRound(run);
+        expect(protectedRun).toMatchObject({
+          phase: "awaiting_decision",
+          statusReason: { code: "test_protected" },
+          localChecks: [],
+          badge: { needsAttention: true, color: "amber" },
+        });
+        expect(protectedRun.protectionViolations?.map((v) => v.kind).sort()).toEqual(
+          [
+            "deleted_test",
+            "renamed_test",
+            "skipped_test",
+            "weakened_assertion",
+            "modified_gate_config",
+            "modified_check_script",
+          ].sort(),
+        );
+        expect(calls).toHaveLength(0);
+        const repair = yield* service.resolveDecision({
+          ...cas(protectedRun),
+          kind: "revert_tests_and_fix",
+        });
+        expect(repair.phase).toBe("developing");
+        expect((yield* actualRun(repair)).freshContext).toBe(true);
+        expect(repair.executionThreadId).toBe(run.executionThreadId);
+        expect(yield* read("changed.test.ts")).toBe(original);
+        expect(yield* read("skip.test.ts")).toBe(original);
+        expect(yield* runGit("status", "--porcelain")).toBe("?? feature.ts");
+        yield* write("new.test.ts", original);
+        yield* write("changed.test.ts", original + 'it("new", () => expect(2).toBe(2));\n');
+        const ready = yield* finishRound(repair);
+        expect(ready.statusReason.code).toBe("ready_to_commit");
+        expect(ready.localChecks?.[0]?.passed).toBe(true);
+        expect(calls).toHaveLength(1);
+      }),
+    ),
+);
+
+it.live.each(["failure", "timeout"] as const)(
+  "M2 short-circuits review for check %s and limits fresh retries",
+  (mode) =>
+    withFixture(
+      {
+        checkCommand:
+          mode === "failure" ? "printf 'token=secret-value\\n'; exit 7" : "exec sleep 30",
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const run = yield* service.launch(directInput("failed-check"));
+          yield* write("feature.ts", "export const value = 0;\n");
+          const first = yield* finishRound(run);
+          expect(first.localChecks?.[0]).toMatchObject({
+            passed: false,
+            timedOut: mode === "timeout",
+            exitCode: mode === "timeout" ? null : 7,
+          });
+          expect(first.localChecks?.[0]?.outputTail).not.toContain("secret-value");
+          expect((yield* actualRun(first)).freshContext).toBe(true);
+          const second = yield* finishRound(first);
+          expect((yield* actualRun(second)).freshContext).toBe(true);
+          const stopped = yield* finishRound(second);
+          expect(stopped).toMatchObject({
+            phase: "awaiting_decision",
+            statusReason: { code: "circuit_breaker" },
+            autoFixCounts: { check: 2, review: 0, total: 2 },
+          });
+          expect(stopped.localChecks).toHaveLength(3);
+          expect(calls).toHaveLength(0);
+          expect(
+            yield* Effect.flip(
+              service.resolveDecision({
+                ...cas(stopped),
+                kind: "review_response",
+                action: "proceed_delivery",
+                snapshotId: stopped.latestSnapshot!.id,
+                dispositions: [],
+              }),
+            ),
+          ).toMatchObject({ code: "invalid_answer" });
+        }).pipe(
+          Effect.provideService(CheckTimeout, mode === "timeout" ? "50 millis" : "10 seconds"),
+        ),
+    ),
+);
+
+it.live("M2 binds human decisions to the reviewed snapshot even in auto mode", () =>
+  withFixture(
+    {
+      ...cleanReview,
+      response: JSON.stringify({
+        findings: [
+          {
+            ...defect,
+            kind: "decision",
+            severity: "low",
+            optionA: "Keep zero",
+            optionB: "Use null",
+          },
+        ],
+      }),
+    },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, write } = yield* repoFixture(workspace);
+        const run = yield* service.launch(directInput("decision"));
+        yield* write("feature.ts", "export const value = 0;\n");
+        const paused = yield* finishRound(run);
+        expect(paused.statusReason.code).toBe("review_decision");
+        expect(calls).toHaveLength(1);
+        const response = {
+          ...cas(paused),
+          kind: "review_response",
+          snapshotId: paused.latestSnapshot!.id,
+          action: "fix_selected",
+        } as const;
+        const findingId = paused.findings![0]!.id;
+        expect(
+          yield* Effect.flip(
+            service.resolveDecision({
+              ...response,
+              dispositions: [{ findingId, disposition: "ignore", note: "ok" }],
+            }),
+          ),
+        ).toMatchObject({ code: "invalid_answer" });
+        const repair = yield* service.resolveDecision({
+          ...response,
+          dispositions: [{ findingId, disposition: "choose_b" }],
+        });
+        expect((yield* actualRun(repair)).freshContext).toBe(true);
+        expect(repair.findings?.[0]?.disposition).toBe("choose_b");
+      }),
+  ),
+);
+
+it.live("M2 commits a low-only review on an independent worktree and returns a PR handoff", () =>
+  withFixture(
+    { ...cleanReview, response: JSON.stringify({ findings: [{ ...defect, severity: "low" }] }) },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, fs, path, runGit } = yield* repoFixture(workspace);
+        const before = yield* runGit("rev-parse", "HEAD");
+        const run = yield* service.launch({
+          ...directInput("low"),
+          config: { useWorktree: true, deliveryTarget: "pull_request" },
+        });
+        yield* fs.writeFileString(
+          path.join(run.worktreePath!, "feature.ts"),
+          "export const value = 0;\n",
+        );
+        const result = yield* finishRound(run);
+        expect(result).toMatchObject({
+          phase: "completed",
+          statusReason: { code: "ready_for_pr" },
+          badge: { round: 1, color: "green" },
+          autoFixCounts: { total: 0 },
+        });
+        expect(result.deliveryReceipt).toMatchObject({
+          target: "pull_request",
+          treeOid: result.latestSnapshot!.treeOid,
+          branch: run.branch,
+          pushedRemote: null,
+        });
+        expect(result.deliveryReceipt?.prSummaryMarkdown).toContain(
+          result.deliveryReceipt!.commitSha!,
+        );
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(before);
+        expect(yield* runGit("rev-parse", run.branch! + "^{tree}")).toBe(
+          result.latestSnapshot!.treeOid,
+        );
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.input.prompt).not.toContain("SOURCE-NOISE");
+        expect(calls[0]!.input.modelSelection.model).toBe(reviewerSelection.model);
+        expect(yield* fs.exists(calls[0]!.input.cwd)).toBe(false);
+      }),
+  ),
+);
+
+it.live("M2 rechecks outstanding high findings in round two and trips before round three", () =>
+  withFixture(
+    { ...cleanReview, response: JSON.stringify({ findings: [defect] }) },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, write } = yield* repoFixture(workspace);
+        const run = yield* service.launch(directInput("auto"));
+        yield* write("feature.ts", "export const value = 0;\n");
+        const retry = yield* finishRound(run);
+        expect(retry).toMatchObject({
+          phase: "developing",
+          badge: { round: 2 },
+          autoFixCounts: { review: 1, check: 0, total: 1 },
+        });
+        expect((yield* actualRun(retry)).freshContext).toBe(true);
+        yield* write("feature.ts", "export const value = -1;\n");
+        const stop = yield* finishRound(retry);
+        expect(stop).toMatchObject({
+          phase: "awaiting_decision",
+          badge: { round: 2 },
+          statusReason: { code: "circuit_breaker" },
+        });
+        expect(calls).toHaveLength(2);
+        expect(calls[1]!.input.prompt).toContain("Wrong answer");
+        expect(stop.findings?.[0]?.snapshotId).not.toBe(stop.latestSnapshot!.id);
+        expect(stop.findings?.[0]?.resolvedInRound).toBeUndefined();
+        expect(
+          yield* Effect.flip(
+            service.resolveDecision({
+              ...cas(stop),
+              kind: "review_response",
+              snapshotId: stop.latestSnapshot!.id,
+              dispositions: [{ findingId: stop.findings![1]!.id, disposition: "fix" }],
+              action: "fix_selected",
+            }),
+          ),
+        ).toMatchObject({ code: "invalid_answer" });
+        const guided = yield* service.resolveDecision({
+          ...cas(stop),
+          kind: "review_response",
+          snapshotId: stop.latestSnapshot!.id,
+          dispositions: [],
+          action: "fix_selected",
+          userGuidance: "Use the nonzero result from the API.",
+        });
+        expect(guided.guidedRound).toBe(true);
+        expect((yield* actualRun(guided)).freshContext).toBe(true);
+        const final = yield* finishRound(guided);
+        expect(final.statusReason.code).toBe("circuit_breaker");
+        expect(final.autoFixCounts?.total).toBe(1);
+        expect(calls).toHaveLength(3);
+      }),
+  ),
+);
+
+it.live(
+  "M2 requires reasons in manual review, rejects stale revisions, and preserves unrelated index and worktree data",
+  () =>
+    withFixture(
+      { ...cleanReview, response: JSON.stringify({ findings: [defect] }) },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write, read, runGit } = yield* repoFixture(workspace);
+          yield* write("private.txt", "base\n");
+          yield* runGit("add", "private.txt");
+          yield* runGit("commit", "-m", "base");
+          yield* write("private.txt", "staged\n");
+          yield* runGit("add", "private.txt");
+          yield* write("private.txt", "unstaged\n");
+          yield* write("notes.txt", "private untracked notes");
+          const before = yield* runGit("ls-files", "--stage", "private.txt");
+          const run = yield* service.launch({
+            ...directInput("manual"),
+            config: { reviewMode: "manual", useWorktree: false },
+          });
+          yield* write("feature.ts", "export const value = 0;\n");
+          const waiting = yield* finishRound(run);
+          expect(waiting.statusReason.code).toBe("manual_review");
+          expect(waiting.latestSnapshot?.changedPaths).toEqual(["feature.ts"]);
+          const { baseSha, treeOid, diffDigest } = waiting.latestSnapshot!;
+          expect(diffDigest).toBe(
+            digest((yield* runGit("diff", "--full-index", baseSha, treeOid)) + "\n"),
+          );
+          expect(calls[0]!.input.prompt).not.toContain("private untracked notes");
+          expect(yield* runGit("ls-files", "--stage", "private.txt")).toBe(before);
+          const response = {
+            ...cas(waiting),
+            kind: "review_response",
+            snapshotId: waiting.latestSnapshot!.id,
+            action: "proceed_delivery",
+          } as const;
+          const findingId = waiting.findings![0]!.id;
+          for (const disposition of ["ignore", "false_positive"] as const)
+            expect(
+              yield* Effect.flip(
+                service.resolveDecision({
+                  ...response,
+                  dispositions: [{ findingId, disposition, note: "   " }],
+                }),
+              ),
+            ).toMatchObject({ code: "invalid_answer" });
+          expect(
+            yield* Effect.flip(
+              service.resolveDecision({ ...response, snapshotId: "stale", dispositions: [] }),
+            ),
+          ).toMatchObject({ code: "revision_conflict" });
+          const ready = yield* service.resolveDecision({
+            ...response,
+            dispositions: [
+              { findingId, disposition: "false_positive", note: "Zero is intentional" },
+            ],
+          });
+          expect(ready.statusReason.code).toBe("ready_to_commit");
+          expect(
+            yield* Effect.flip(service.resolveDecision({ ...response, dispositions: [] })),
+          ).toMatchObject({ code: "revision_conflict" });
+          const delivered = yield* service.resolveDecision({
+            ...cas(ready),
+            kind: "confirm_delivery",
+            action: "commit_now",
+          });
+          expect(delivered).toMatchObject({
+            phase: "completed",
+            statusReason: { code: "delivered_local" },
+            deliveryReceipt: {
+              commitSha: yield* runGit("rev-parse", "HEAD"),
+              treeOid: waiting.latestSnapshot!.treeOid,
+            },
+          });
+          expect(yield* runGit("show", "HEAD:private.txt")).toBe("base");
+          expect(yield* runGit("show", ":private.txt")).toBe("staged");
+          expect(yield* runGit("ls-files", "--stage", "private.txt")).toBe(before);
+          expect(yield* read("private.txt")).toBe("unstaged\n");
+          expect(yield* read("notes.txt")).toBe("private untracked notes");
+          expect(yield* runGit("status", "--porcelain")).toBe("MM private.txt\n?? notes.txt");
+          expect(calls).toHaveLength(1);
+        }),
+    ),
+);
+
+it.live.each([
+  "stale",
+  "overlap",
+  "oversize",
+  "binary",
+  "no-check",
+  "invalid-json",
+  "invalid-line",
+  "same-model",
+] as const)("M2 fails closed on %s", (mode) =>
+  withFixture(
+    {
+      ...(mode === "no-check" ? {} : { checkCommand: cleanReview.checkCommand }),
+      response:
+        mode === "invalid-json"
+          ? "{} nonsense"
+          : mode === "invalid-line"
+            ? JSON.stringify({ findings: [{ ...defect, line: 65 }] })
+            : cleanReview.response,
+    },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, write, runGit } = yield* repoFixture(workspace);
+        if (mode === "overlap") yield* write("feature.ts", "user work");
+        const head = yield* runGit("rev-parse", "HEAD");
+        const run = yield* service.launch({
+          ...directInput(mode),
+          config: {
+            useWorktree: false,
+            ...(mode === "same-model" ? { reviewerPresetId: "developer" } : {}),
+          },
+        });
+        yield* write(
+          "feature.ts",
+          mode === "oversize"
+            ? "a".repeat(130 * 1024)
+            : mode === "binary"
+              ? "\0\0"
+              : "export const value = 1;\n",
+        );
+        const ready = yield* finishRound(run);
+        if (mode === "stale") {
+          expect(ready.statusReason.code).toBe("ready_to_commit");
+          yield* write("feature.ts", "external change");
+          const stopped = yield* service.resolveDecision({
+            ...cas(ready),
+            kind: "confirm_delivery",
+            action: "commit_now",
+          });
+          expect(stopped.statusReason.code).toBe("workspace_changed");
+        } else if (mode === "invalid-json" || mode === "invalid-line" || mode === "same-model") {
+          expect(ready.statusReason.code).toBe("review_failed");
+        } else {
+          expect(ready.statusReason.code).toBe(
+            mode === "overlap"
+              ? "workspace_changed"
+              : mode === "no-check"
+                ? "checks_unconfigured"
+                : "snapshot_incomplete",
+          );
+          if (mode === "oversize" || mode === "binary")
+            expect(ready.latestSnapshot?.truncated).toBe(true);
+          if (mode === "oversize") {
+            const { baseSha, treeOid, diffDigest } = ready.latestSnapshot!;
+            expect(diffDigest).toBe(
+              digest((yield* runGit("diff", "--full-index", baseSha, treeOid)) + "\n"),
+            );
+          }
+        }
+        expect(calls).toHaveLength(
+          ["stale", "invalid-json", "invalid-line"].includes(mode) ? 1 : 0,
+        );
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+      }),
+  ),
+);
+
+it.live(
+  "M2 delivers only the checked branch to an isolated Gitee transport and never replays delivery or checks on restart",
+  () => {
+    const pushes: Array<readonly string[]> = [];
+    return withFixture(
+      {
+        ...cleanReview,
+        redirectedGiteePushes: pushes,
+        response: JSON.stringify({ findings: [defect] }),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, path, runGit, write } = yield* repoFixture(workspace);
+          const remote = path.join(path.dirname(workspace), "remote.git");
+          yield* runGit("init", "--bare", remote);
+          yield* runGit("remote", "add", "origin", remote);
+          const run = yield* service.launch({
+            ...directInput("gitee"),
+            config: { deliveryTarget: "gitee_push", reviewMode: "manual", useWorktree: false },
+          });
+          yield* write("feature.ts", "export const value = 0;\n");
+          const review = yield* finishRound(run);
+          expect(review.statusReason.code).toBe("manual_review");
+          const ready = yield* service.resolveDecision({
+            ...cas(review),
+            kind: "review_response",
+            action: "proceed_delivery",
+            snapshotId: review.latestSnapshot!.id,
+            dispositions: [
+              {
+                findingId: review.findings![0]!.id,
+                disposition: "ignore",
+                note: "Zero is expected",
+              },
+            ],
+          });
+          const done = yield* service.resolveDecision({
+            ...cas(ready),
+            kind: "confirm_delivery",
+            action: "commit_and_push",
+          });
+          expect(done).toMatchObject({
+            phase: "completed",
+            statusReason: { code: "delivered_gitee" },
+            deliveryReceipt: { target: "gitee_push", pushedRemote: "origin", branch: "main" },
+          });
+          expect(pushes).toHaveLength(1);
+          const receipt = done.deliveryReceipt!;
+          expect(pushes[0]?.at(-1)).toBe(receipt.commitSha + ":refs/heads/main");
+          expect(pushes[0]?.some((arg) => arg.startsWith("--force"))).toBe(false);
+          expect(yield* runGit("--git-dir=" + remote, "rev-parse", "refs/heads/main")).toBe(
+            receipt.commitSha,
+          );
+          for (const text of [
+            "Implement the workspace lock",
+            "passed",
+            "Wrong answer",
+            "Zero is expected",
+            receipt.commitSha!,
+          ])
+            expect(receipt.prSummaryMarkdown).toContain(text);
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          const pending = yield* store.save(
+            {
+              ...done,
+              revision: done.revision + 1,
+              phase: "delivering",
+              statusReason: { code: "delivering" },
+            },
+            done.revision,
+          );
+          yield* reopenStore(
+            Effect.gen(function* () {
+              const fresh = yield* TaskLoopStore.TaskLoopStore;
+              yield* TaskLoopReactor.recover;
+              const recovered = (yield* fresh.get(pending.id))!;
+              expect(recovered.statusReason.code).toBe("delivered_gitee");
+              const checking = yield* fresh.save(
+                {
+                  ...recovered,
+                  phase: "checking",
+                  statusReason: { code: "checking" },
+                  deliveryReceipt: null,
+                  revision: recovered.revision + 1,
+                },
+                recovered.revision,
+              );
+              yield* TaskLoopReactor.recover;
+              const paused = (yield* fresh.get(checking.id))!;
+              expect(paused).toMatchObject({
+                phase: "paused",
+                statusReason: { code: "workspace_changed" },
+              });
+              const interrupted = yield* fresh.save(
+                {
+                  ...paused,
+                  phase: "delivering",
+                  statusReason: { code: "delivering" },
+                  revision: paused.revision + 1,
+                },
+                paused.revision,
+              );
+              yield* TaskLoopReactor.recover;
+              expect((yield* fresh.get(interrupted.id))?.phase).toBe("paused");
+            }),
+          );
+          expect(pushes).toHaveLength(1);
+          expect(calls).toHaveLength(1);
+          expect(yield* runGit("rev-parse", "HEAD")).toBe(receipt.commitSha);
+        }),
+    );
+  },
+);
+
+it.live(
+  "M2 requires explicit test authorization and keeps the candidate and review prompt scrubbed",
+  () =>
+    withFixture(cleanReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, write, runGit, path } = yield* repoFixture(workspace);
+        yield* write("locked.test.ts", "expect(1).toBe(1);\n");
+        yield* write("tsconfig.json", "{}\n");
+        yield* runGit("add", ".");
+        yield* runGit("commit", "-m", "suite");
+        const run = yield* service.launch({
+          ...directInput("authorize"),
+          allowedTestPaths: ["tsconfig.json"],
+        });
+        yield* write("tsconfig.json", '{"strict":true}\n');
+        yield* write("locked.test.ts", "expect(1).toBe(2);\n");
+        yield* write("feature.ts", 'const token = "sensitive-value";\n');
+        const stopped = yield* finishRound(run);
+        expect(stopped.protectionViolations?.map((v) => v.path)).toEqual(["locked.test.ts"]);
+        expect(calls).toHaveLength(0);
+        expect(
+          yield* Effect.flip(
+            service.resolveDecision({
+              ...cas(stopped),
+              kind: "revert_tests_and_fix",
+              paths: ["feature.ts"],
+            }),
+          ),
+        ).toMatchObject({ code: "invalid_answer" });
+        const approved = yield* service.resolveDecision({
+          ...cas(stopped),
+          kind: "allow_test_changes",
+          note: "Requirements changed",
+        });
+        expect(approved.statusReason.code).toBe("ready_to_commit");
+        expect(approved.allowedTestPaths).toEqual(["tsconfig.json", "locked.test.ts"]);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.input.prompt).not.toContain("sensitive-value");
+        expect(calls[0]!.input.prompt).toContain("[redacted]");
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const candidates = yield* Effect.sync(() => {
+          using db = new NodeSqlite.DatabaseSync(path.join(stateDir, "task-loop.sqlite"), {
+            readOnly: true,
+          });
+          return db
+            .prepare(
+              "SELECT payload FROM snapshots WHERE run_id=? AND kind='candidate' ORDER BY revision",
+            )
+            .all(run.id);
+        });
+        expect(candidates).toHaveLength(2);
+        expect(candidates[0]!.payload).toContain(stopped.latestSnapshot!.id);
+        expect(candidates[1]!.payload).toContain(approved.latestSnapshot!.id);
+        expect(candidates[1]!.payload).not.toContain("sensitive-value");
+        expect(candidates[1]!.payload).toContain(approved.latestSnapshot!.diffDigest);
+      }),
+    ),
+);
+
+it.live("M2 times out without granting a clean review or leaking the isolated directory", () =>
+  withFixture({ ...cleanReview, challengeGeneration: () => Effect.never }, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, write, fs, runGit } = yield* repoFixture(workspace);
+      const run = yield* service.launch(directInput("review-timeout"));
+      yield* write("feature.ts", "export const value = 1;\n");
+      const stopped = yield* finishRound(run);
+      expect(stopped).toMatchObject({
+        phase: "awaiting_decision",
+        statusReason: { code: "review_timeout" },
+        deliveryReceipt: null,
+      });
+      expect(calls).toHaveLength(1);
+      expect(yield* fs.exists(calls[0]!.input.cwd)).toBe(false);
+      expect(yield* runGit("rev-parse", "HEAD")).toBe(stopped.latestSnapshot?.headSha);
+    }).pipe(Effect.provideService(TaskLoopAgents.ReviewTimeout, "50 millis")),
+  ),
+);
+
+it.live.each(["reject", "mutate"] as const)(
+  "M2 respects commit hooks that %s and leaves the real index intact",
+  (mode) =>
+    withFixture(cleanReview, ({ workspace }) =>
+      Effect.gen(function* () {
+        const { service, fs, path, write, runGit } = yield* repoFixture(workspace);
+        const hook = path.join(workspace, ".git", "hooks", "pre-commit");
+        yield* fs.writeFileString(
+          hook,
+          "#!/bin/sh\n" +
+            (mode === "reject" ? "exit 1\n" : "echo changed > feature.ts\ngit add feature.ts\n"),
+        );
+        yield* fs.chmod(hook, 0o755);
+        const run = yield* service.launch(directInput("hooks"));
+        yield* write("feature.ts", "export const value = 1;\n");
+        const ready = yield* finishRound(run);
+        const stopped = yield* service.resolveDecision({
+          ...cas(ready),
+          kind: "confirm_delivery",
+          action: "commit_now",
+        });
+        expect(stopped.statusReason.code).toBe(
+          mode === "reject" ? "commit_failed" : "workspace_changed",
+        );
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(ready.latestSnapshot!.headSha);
+        expect(yield* runGit("diff", "--cached", "--name-only")).toBe("");
+      }),
+    ),
+);
+
+it.live(
+  "M2 closes prior findings after a clean review and never passes the developer transcript",
+  () => {
+    let iteration = 0;
+    return withFixture(
+      {
+        ...cleanReview,
+        challengeGeneration: () =>
+          Effect.sync(() =>
+            iteration++ === 0 ? JSON.stringify({ findings: [defect] }) : cleanReview.response,
+          ),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const run = yield* service.launch(directInput("resolved"));
+          yield* write("feature.ts", "export const value = 0;\n");
+          const repair = yield* finishRound(run);
+          yield* write("feature.ts", "export const value = 1;\n");
+          const verified = yield* finishRound(repair);
+          expect(verified.statusReason.code).toBe("ready_to_commit");
+          expect(verified.findings).toMatchObject([
+            { title: "Wrong answer", disposition: "fix", resolvedInRound: 2 },
+          ]);
+          expect(calls[1]!.input.prompt).toContain("Wrong answer");
+          expect(calls[1]!.input.prompt).not.toContain("Fix the implementation only");
+          expect(verified.localChecks?.map((c) => c.snapshotId)).toEqual([
+            repair.latestSnapshot!.id,
+            verified.latestSnapshot!.id,
+          ]);
+        }),
+    );
+  },
+);
+
+it.live("M2 pauses when a hidden change makes the protected manifest inconsistent", () =>
+  withFixture(cleanReview, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, write, runGit } = yield* repoFixture(workspace);
+      yield* write("hidden.test.ts", "expect(1).toBe(1);\n");
+      yield* runGit("add", ".");
+      yield* runGit("commit", "-m", "original");
+      const run = yield* service.launch(directInput("hidden"));
+      yield* runGit("update-index", "--assume-unchanged", "hidden.test.ts");
+      yield* write("hidden.test.ts", "// test removed\n");
+      yield* write("feature.ts", "export const value = 1;\n");
+      const paused = yield* finishRound(run);
+      expect(paused.statusReason.code).toBe("workspace_changed");
+      expect(calls).toHaveLength(0);
+      expect(paused.localChecks).toEqual([]);
+    }),
+  ),
+);
+
+it.live(
+  "M2 refuses a non-fast-forward push and keeps the verified local commit for recovery",
+  () => {
+    const pushes: Array<readonly string[]> = [];
+    return withFixture({ ...cleanReview, redirectedGiteePushes: pushes }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, path, runGit, write } = yield* repoFixture(workspace);
+        const other = path.join(path.dirname(workspace), "other");
+        const bare = path.join(path.dirname(workspace), "remote.git");
+        yield* runGit("init", "-b", "main", other);
+        yield* runGit(
+          "-C",
+          other,
+          "-c",
+          "user.name=Someone",
+          "-c",
+          "user.email=other@example.test",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "other history",
+        );
+        yield* runGit("clone", "--bare", other, bare);
+        const remoteHead = yield* runGit("--git-dir=" + bare, "rev-parse", "refs/heads/main");
+        yield* runGit("remote", "add", "origin", bare);
+        const run = yield* service.launch({
+          ...directInput("non-ff"),
+          config: { deliveryTarget: "gitee_push", useWorktree: false },
+        });
+        yield* write("feature.ts", "export const value = 1;\n");
+        const ready = yield* finishRound(run);
+        const rejected = yield* service.resolveDecision({
+          ...cas(ready),
+          kind: "confirm_delivery",
+          action: "commit_and_push",
+        });
+        expect(rejected).toMatchObject({
+          phase: "awaiting_decision",
+          statusReason: { code: "push_failed" },
+          deliveryReceipt: { pushedRemote: null, commitSha: yield* runGit("rev-parse", "HEAD") },
+        });
+        expect(yield* runGit("--git-dir=" + bare, "rev-parse", "refs/heads/main")).toBe(remoteHead);
+        const second = yield* service.resolveDecision({
+          ...cas(rejected),
+          kind: "confirm_delivery",
+          action: "commit_and_push",
+        });
+        expect(second.statusReason.code).toBe("push_failed");
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(rejected.deliveryReceipt!.commitSha);
+        expect(pushes).toHaveLength(2);
+        expect(calls).toHaveLength(1);
+      }),
+    );
+  },
+);
+
+it.live("M2 pauses an in-flight reviewer and discards duplicate completion events", () => {
+  const invoke = Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    return yield* withFixture(
+      {
+        ...cleanReview,
+        challengeGeneration: () =>
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          const run = yield* service.launch(directInput("cancel-review"));
+          yield* write("feature.ts", "export const value = 1;\n");
+          const round = yield* finishRound(run).pipe(Effect.forkScoped);
+          yield* Deferred.await(started);
+          const reviewing = (yield* store.get(run.id))!;
+          expect(reviewing).toMatchObject({
+            phase: "reviewing",
+            badge: { color: "blue", needsAttention: false },
+          });
+          yield* TaskLoopReactor.onRunUpdated(yield* actualRun(run));
+          const paused = yield* service.pause(cas(reviewing));
+          yield* Fiber.await(round);
+          expect(paused.phase).toBe("paused");
+          expect(yield* store.get(run.id)).toEqual(paused);
+          expect(calls).toHaveLength(1);
+        }),
+    );
+  });
+  return invoke;
+});

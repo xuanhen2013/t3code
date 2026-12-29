@@ -5,6 +5,7 @@ import {
   IsoDateTime,
   MessageId,
   NonBlankString,
+  NonNegativeInt,
   PositiveInt,
   ProjectId,
   ThreadId,
@@ -17,8 +18,12 @@ export const TASK_CARD_DETAILS_MAX_LENGTH = 24_000;
 const Id = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 const Line = TrimmedNonEmptyString.check(Schema.isMaxLength(640));
 const Lines = Schema.Array(Line).check(Schema.isMaxLength(32));
-const DeliveryTarget = Schema.Literals(["local_commit", "gitee_push", "pull_request"]);
-export type TaskLoopDeliveryTarget = typeof DeliveryTarget.Type;
+export const TaskLoopDeliveryTarget = Schema.Literals([
+  "local_commit",
+  "gitee_push",
+  "pull_request",
+]);
+export type TaskLoopDeliveryTarget = typeof TaskLoopDeliveryTarget.Type;
 const ReviewMode = Schema.Literals(["auto", "manual"]);
 export type TaskLoopReviewMode = typeof ReviewMode.Type;
 const cardFields = {
@@ -35,7 +40,7 @@ const cardFields = {
     }),
   ).check(Schema.isMaxLength(24)),
   acceptance: Lines.check(Schema.isMinLength(1)),
-  deliveryTarget: DeliveryTarget,
+  deliveryTarget: TaskLoopDeliveryTarget,
 };
 
 export const TaskCardContent = Schema.Struct(cardFields);
@@ -54,7 +59,7 @@ const CardPatch = Schema.Struct({
   nonGoals: Schema.optionalKey(cardFields.nonGoals),
   codeAnchors: Schema.optionalKey(cardFields.codeAnchors),
   acceptance: Schema.optionalKey(cardFields.acceptance),
-  deliveryTarget: Schema.optionalKey(DeliveryTarget),
+  deliveryTarget: Schema.optionalKey(TaskLoopDeliveryTarget),
 });
 export type TaskCardPatch = typeof CardPatch.Type;
 const uniqueIds = Schema.makeFilter(
@@ -93,7 +98,7 @@ export const TaskLoopConfig = Schema.Struct({
   developerPresetId: Schema.NullOr(Id),
   reviewerPresetId: Schema.NullOr(Id),
   reviewMode: ReviewMode,
-  deliveryTarget: DeliveryTarget,
+  deliveryTarget: TaskLoopDeliveryTarget,
   useWorktree: Schema.Boolean,
 });
 export type TaskLoopConfig = typeof TaskLoopConfig.Type;
@@ -101,7 +106,7 @@ const ConfigPatch = Schema.Struct({
   developerPresetId: Schema.optionalKey(Schema.NullOr(Id)),
   reviewerPresetId: Schema.optionalKey(Schema.NullOr(Id)),
   reviewMode: Schema.optionalKey(ReviewMode),
-  deliveryTarget: Schema.optionalKey(DeliveryTarget),
+  deliveryTarget: Schema.optionalKey(TaskLoopDeliveryTarget),
   useWorktree: Schema.optionalKey(Schema.Boolean),
 });
 export type TaskLoopConfigPatch = typeof ConfigPatch.Type;
@@ -154,7 +159,7 @@ export class TaskLoopError extends Schema.TaggedError<TaskLoopError>()("TaskLoop
     return () => new TaskLoopError({ code });
   }
 }
-const StatusReason = Schema.Struct({
+export const TaskLoopStatusReason = Schema.Struct({
   code: Schema.Union([
     FailureCode,
     Schema.Literals([
@@ -169,6 +174,24 @@ const StatusReason = Schema.Struct({
       "user_cancelled",
       "execution_cancelled",
       "development_completed",
+      "checking",
+      "reviewing",
+      "delivering",
+      "test_protected",
+      "checks_failed",
+      "checks_unconfigured",
+      "review_decision",
+      "manual_review",
+      "circuit_breaker",
+      "review_failed",
+      "review_timeout",
+      "snapshot_incomplete",
+      "ready_to_commit",
+      "commit_failed",
+      "push_failed",
+      "delivered_local",
+      "delivered_gitee",
+      "ready_for_pr",
     ]),
   ]),
 });
@@ -179,6 +202,104 @@ export const TaskLoopBadge = Schema.Struct({
   maxRounds: PositiveInt,
 });
 export type TaskLoopBadge = typeof TaskLoopBadge.Type;
+
+const FilePath = NonBlankString.check(Schema.isMaxLength(4096));
+const Note = TrimmedNonEmptyString.check(Schema.isMaxLength(2048));
+const Oid = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const TaskLoopCandidateSnapshot = Schema.Struct({
+  id: Id,
+  round: PositiveInt,
+  baseSha: Oid,
+  headSha: Oid,
+  treeOid: Oid,
+  diffDigest: TaskCard.fields.cardDigest,
+  changedPaths: Schema.Array(FilePath),
+  truncated: Schema.Boolean,
+  incompleteReason: Schema.optionalKey(Schema.NullOr(Line)),
+  createdAt: IsoDateTime,
+});
+export type TaskLoopCandidateSnapshot = typeof TaskLoopCandidateSnapshot.Type;
+
+export const TaskLoopTestProtectionViolation = Schema.Struct({
+  id: Id,
+  path: FilePath,
+  kind: Schema.Literals([
+    "deleted_test",
+    "renamed_test",
+    "skipped_test",
+    "weakened_assertion",
+    "modified_existing_test",
+    "modified_gate_config",
+    "modified_check_script",
+  ]),
+  summary: Line,
+  line: Schema.optionalKey(PositiveInt),
+  revertible: Schema.Boolean,
+});
+export type TaskLoopTestProtectionViolation = typeof TaskLoopTestProtectionViolation.Type;
+
+export const TaskLoopLocalCheckResult = Schema.Struct({
+  id: Id,
+  name: Line,
+  command: Schema.String.check(Schema.isMaxLength(2048)),
+  snapshotId: Id,
+  round: PositiveInt,
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.Boolean,
+  passed: Schema.Boolean,
+  durationMs: NonNegativeInt,
+  outputTail: Schema.String.check(Schema.isMaxLength(4096)),
+});
+export type TaskLoopLocalCheckResult = typeof TaskLoopLocalCheckResult.Type;
+
+const findingFields = {
+  kind: Schema.Literals(["defect", "drift", "decision"]),
+  severity: Schema.Literals(["high", "medium", "low"]),
+  path: FilePath,
+  side: Schema.Literals(["old", "new"]),
+  line: PositiveInt,
+  endLine: Schema.optionalKey(PositiveInt),
+  title: Line,
+  reason: Note,
+  impact: Note,
+  taskAnchor: Schema.optionalKey(Line),
+  optionA: Schema.optionalKey(Line),
+  optionB: Schema.optionalKey(Line),
+};
+export const TaskLoopReviewOutput = Schema.Struct({
+  findings: Schema.Array(Schema.Struct(findingFields)).check(Schema.isMaxLength(32)),
+});
+const UserDisposition = Schema.Literals([
+  "fix",
+  "ignore",
+  "false_positive",
+  "choose_a",
+  "choose_b",
+]);
+export const TaskLoopReviewFinding = Schema.Struct({
+  ...findingFields,
+  id: Id,
+  round: PositiveInt,
+  snapshotId: Id,
+  cardRevision: PositiveInt,
+  reviewerSelection: ModelSelection,
+  disposition: Schema.Union([UserDisposition, Schema.Literals(["open", "resolved"])]),
+  dispositionNote: Schema.optionalKey(Schema.NullOr(Note)),
+  resolvedInRound: Schema.optionalKey(Schema.NullOr(PositiveInt)),
+});
+export type TaskLoopReviewFinding = typeof TaskLoopReviewFinding.Type;
+
+export const TaskLoopDeliveryReceipt = Schema.Struct({
+  target: TaskLoopDeliveryTarget,
+  snapshotId: Id,
+  commitSha: Schema.NullOr(Oid),
+  treeOid: Schema.NullOr(Oid),
+  branch: Schema.NullOr(GitRefName),
+  pushedRemote: Schema.NullOr(Line),
+  prSummaryMarkdown: Schema.NullOr(Schema.String),
+  completedAt: IsoDateTime,
+});
+export type TaskLoopDeliveryReceipt = typeof TaskLoopDeliveryReceipt.Type;
 
 export const TaskLoopRun = Schema.Struct({
   id: Id,
@@ -192,8 +313,22 @@ export const TaskLoopRun = Schema.Struct({
   commandId: Schema.NullOr(CommandId),
   messageId: Schema.NullOr(MessageId),
   phase: TaskLoopPhase,
-  statusReason: StatusReason,
+  statusReason: TaskLoopStatusReason,
   badge: TaskLoopBadge,
+  latestSnapshot: Schema.optionalKey(Schema.NullOr(TaskLoopCandidateSnapshot)),
+  protectionViolations: Schema.optionalKey(Schema.Array(TaskLoopTestProtectionViolation)),
+  localChecks: Schema.optionalKey(Schema.Array(TaskLoopLocalCheckResult)),
+  findings: Schema.optionalKey(Schema.Array(TaskLoopReviewFinding)),
+  deliveryReceipt: Schema.optionalKey(Schema.NullOr(TaskLoopDeliveryReceipt)),
+  guidedRound: Schema.optionalKey(Schema.Boolean),
+  autoFixCounts: Schema.optionalKey(
+    Schema.Struct({
+      check: NonNegativeInt,
+      review: NonNegativeInt,
+      total: NonNegativeInt,
+    }),
+  ),
+  allowedTestPaths: Schema.optionalKey(Schema.Array(FilePath)),
   config: TaskLoopConfig,
   developerSelection: Schema.NullOr(ModelSelection),
   reviewerSelection: Schema.NullOr(ModelSelection),
@@ -209,7 +344,7 @@ export const TaskLoopStep = Schema.Struct({
   runId: Id,
   revision: PositiveInt,
   phase: TaskLoopPhase,
-  statusReason: StatusReason,
+  statusReason: TaskLoopStatusReason,
   commandId: Schema.NullOr(CommandId),
   messageId: Schema.NullOr(MessageId),
   cardDigest: Schema.NullOr(TaskCard.fields.cardDigest),
@@ -253,6 +388,7 @@ export const TaskLoopMutationInput = Schema.Struct({ runId: Id, expectedRevision
 export const TaskLoopUpdateCardInput = Schema.Struct({
   ...TaskLoopMutationInput.fields,
   card: Schema.optionalKey(CardPatch),
+  allowedTestPaths: Schema.optionalKey(Schema.Array(FilePath).check(Schema.isMaxLength(128))),
   answers: Schema.optionalKey(
     Schema.Array(Schema.Struct({ id: Id, ...answerFields })).check(
       Schema.isMaxLength(4),
@@ -266,6 +402,7 @@ export const TaskLoopLaunchInput = Schema.Union([
   Schema.Struct({
     ...startFields,
     requirement: cardFields.goal,
+    allowedTestPaths: Schema.optionalKey(Schema.Array(FilePath).check(Schema.isMaxLength(128))),
     title: Schema.optionalKey(cardFields.title),
   }),
 ]);
@@ -273,3 +410,36 @@ export const TaskLoopSetReviewModeInput = Schema.Struct({
   ...TaskLoopMutationInput.fields,
   reviewMode: ReviewMode,
 });
+
+export const TaskLoopResolveDecisionInput = Schema.Union([
+  Schema.Struct({
+    ...TaskLoopMutationInput.fields,
+    kind: Schema.Literal("revert_tests_and_fix"),
+    paths: Schema.optionalKey(Schema.Array(FilePath).check(Schema.isMinLength(1))),
+  }),
+  Schema.Struct({
+    ...TaskLoopMutationInput.fields,
+    kind: Schema.Literal("allow_test_changes"),
+    note: Schema.optionalKey(Note),
+  }),
+  Schema.Struct({
+    ...TaskLoopMutationInput.fields,
+    kind: Schema.Literal("review_response"),
+    snapshotId: Id,
+    action: Schema.Literals(["fix_selected", "proceed_delivery", "stop_here"]),
+    dispositions: Schema.Array(
+      Schema.Struct({
+        findingId: Id,
+        disposition: UserDisposition,
+        note: Schema.optionalKey(Note),
+      }),
+    ).check(Schema.isMaxLength(32)),
+    userGuidance: Schema.optionalKey(Note),
+  }),
+  Schema.Struct({
+    ...TaskLoopMutationInput.fields,
+    kind: Schema.Literal("confirm_delivery"),
+    action: Schema.Literals(["commit_now", "commit_and_push", "stop_here"]),
+  }),
+]);
+export type TaskLoopResolveDecisionInput = typeof TaskLoopResolveDecisionInput.Type;

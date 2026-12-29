@@ -133,6 +133,10 @@ export function createTaskLoopAtoms<R, E>(
       label: "task-loop:set-review-mode",
       tag: WS_METHODS.taskLoopSetReviewMode,
     }),
+    resolveTaskLoopDecision: createEnvironmentRpcCommand(runtime, {
+      label: "task-loop:resolve-decision",
+      tag: WS_METHODS.taskLoopResolveDecision,
+    }),
     pauseTaskLoop: createEnvironmentRpcCommand(runtime, {
       label: "task-loop:pause",
       tag: WS_METHODS.taskLoopPause,

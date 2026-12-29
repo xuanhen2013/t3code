@@ -132,6 +132,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.taskLoopUpdateCard]: "taskLoop",
   [WS_METHODS.taskLoopLaunch]: "taskLoop",
   [WS_METHODS.taskLoopSetReviewMode]: "taskLoop",
+  [WS_METHODS.taskLoopResolveDecision]: "taskLoop",
   [WS_METHODS.taskLoopPause]: "taskLoop",
   [WS_METHODS.taskLoopResume]: "taskLoop",
   [WS_METHODS.taskLoopCancel]: "taskLoop",

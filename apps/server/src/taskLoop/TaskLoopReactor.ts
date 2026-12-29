@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
+import * as TaskLoopService from "./TaskLoopService.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 import { transition } from "./TaskLoopState.ts";
 
@@ -22,7 +23,6 @@ function terminal(run: TaskLoopRun, status: OrchestrationV2Run["status"]) {
     return transition(run, "cancelled", "user_cancelled");
   if (run.statusReason.code === "pause_requested") return transition(run, "paused", "user_paused");
   switch (status) {
-    // M2 starts checking here, after the developer's own turn has ended.
     case "completed":
       return transition(run, "completed", "development_completed");
     case "failed":
@@ -42,6 +42,15 @@ export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
     const run = yield* store.getByExecution(event.threadId);
     if (!run || run.phase !== "developing" || run.messageId !== event.userMessageId) return;
     const next = terminal(run, event.status);
+    if (
+      next &&
+      event.status === "completed" &&
+      !["cancel_requested", "pause_requested"].includes(run.statusReason.code)
+    ) {
+      const service = yield* TaskLoopService.TaskLoopService;
+      yield* service.advanceAfterDevelopment(run);
+      return;
+    }
     if (next)
       yield* store.save(yield* next, run.revision, {
         rememberRecipe: run.statusReason.code === "dispatch_pending",
@@ -53,6 +62,32 @@ export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
 const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoopRun) {
   const agents = yield* TaskLoopAgents.TaskLoopAgents;
   const store = yield* TaskLoopStore.TaskLoopStore;
+  if (run.phase === "checking" || run.phase === "reviewing" || run.phase === "delivering") {
+    const manifest = yield* store.manifest(run.id);
+    const verified =
+      manifest && run.phase === "delivering" && run.deliveryReceipt
+        ? yield* agents.pipeline.verifyReceipt(manifest, run).pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const finished = verified && (verified.target !== "gitee_push" || verified.pushedRemote);
+    const consistent =
+      verified ||
+      !manifest ||
+      !run.latestSnapshot ||
+      (yield* agents.pipeline.snapshots.verify(manifest, run).pipe(Effect.isSuccess));
+    const next = finished
+      ? yield* transition(
+          run,
+          "completed",
+          verified.target === "gitee_push"
+            ? "delivered_gitee"
+            : verified.target === "pull_request"
+              ? "ready_for_pr"
+              : "delivered_local",
+        )
+      : yield* transition(run, "paused", consistent ? "restart_interrupted" : "workspace_changed");
+    yield* store.save(next, run.revision);
+    return;
+  }
   const accepted = run.commandId !== null && (yield* agents.hasAcceptedReceipt(run.commandId));
   const actual = yield* agents.execution(run);
   if (!actual) {
@@ -65,6 +100,21 @@ const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoo
   }
   const next = terminal(run, actual.status);
   if (next) {
+    if (
+      actual.status === "completed" &&
+      !["cancel_requested", "pause_requested"].includes(run.statusReason.code)
+    ) {
+      const manifest = yield* store.manifest(run.id);
+      const candidate = manifest
+        ? yield* agents.pipeline.snapshots
+            .capture(manifest, run)
+            .pipe(Effect.orElseSucceed(() => null))
+        : null;
+      if (!candidate || candidate.snapshot.truncated || candidate.snapshot.changedPaths.length) {
+        yield* store.save(yield* transition(run, "paused", "restart_interrupted"), run.revision);
+        return;
+      }
+    }
     yield* store.save(yield* next, run.revision, {
       rememberRecipe: run.statusReason.code === "dispatch_pending",
     });
@@ -99,6 +149,7 @@ export const recover = Effect.gen(function* () {
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const scope = yield* Effect.scope;
     const store = yield* TaskLoopStore.TaskLoopStore;
     yield* forkParked(
       orchestrator.streamReactorEvents("lifecycle").pipe(
@@ -108,6 +159,7 @@ export const layer = Layer.effectDiscard(
                 Effect.catch((error) =>
                   Effect.logWarning("Task loop update failed", { code: error.code }),
                 ),
+                Effect.forkIn(scope),
               )
             : Effect.void,
         ),

@@ -722,6 +722,7 @@ export const WS_METHODS = {
   taskLoopUpdateCard: "taskLoop.updateCard",
   taskLoopLaunch: "taskLoop.launch",
   taskLoopSetReviewMode: "taskLoop.setReviewMode",
+  taskLoopResolveDecision: "taskLoop.resolveDecision",
   taskLoopPause: "taskLoop.pause",
   taskLoopResume: "taskLoop.resume",
   taskLoopCancel: "taskLoop.cancel",
@@ -2697,6 +2698,11 @@ const taskLoopRpcs = [
   }),
   Rpc.make(WS_METHODS.taskLoopSetReviewMode, {
     payload: TaskLoop.TaskLoopSetReviewModeInput,
+    success: TaskLoop.TaskLoopRun,
+    error: taskLoopRpcError,
+  }),
+  Rpc.make(WS_METHODS.taskLoopResolveDecision, {
+    payload: TaskLoop.TaskLoopResolveDecisionInput,
     success: TaskLoop.TaskLoopRun,
     error: taskLoopRpcError,
   }),
