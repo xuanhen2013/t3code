@@ -126,6 +126,9 @@ const richPlanGoal = [
   "回到「全部」时，所有可见任务都能找到原始对话。",
 ].join("\n");
 
+const carbonPreset = { ...reviewerPreset, id: "carbon", alias: "Carbon", model: "carbon-test" };
+const carbon = { instanceId: carbonPreset.providerInstanceId, model: carbonPreset.model };
+const opus = { instanceId: reviewerPreset.providerInstanceId, model: reviewerPreset.model };
 const reviewPath = "src/task-filter.ts";
 const protectedPath = "src/task-filter.test.ts";
 const candidate = {
@@ -387,7 +390,7 @@ async function mount(options: {
         ...(extra
           ? { providerInstances: { [extra.instanceId]: { driver: extra.driver, enabled: true } } }
           : {}),
-        modelPresets: [developerPreset, reviewerPreset],
+        modelPresets: [developerPreset, reviewerPreset, carbonPreset],
         taskLoopDefaults: {
           developerPresetId: developerPreset.id,
           reviewerPresetId: reviewerPreset.id,
@@ -444,7 +447,7 @@ async function mount(options: {
   await vi.waitFor(() =>
     expect(
       appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.settings.modelPresets,
-    ).toEqual([developerPreset, reviewerPreset]),
+    ).toEqual([developerPreset, reviewerPreset, carbonPreset]),
   );
   if (taskLoopV1) {
     await vi.waitFor(() =>
@@ -1246,7 +1249,9 @@ it("passes popover recipe edits to a direct launch", async () => {
   await typeDraft("实现项目筛选");
   await page.getByRole("button", { name: "调整任务设置" }).click();
   await page.getByRole("combobox", { name: "审查搭档" }).click();
+  await page.getByRole("option", { name: /@Review/ }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
+  await userEvent.keyboard("{Escape}");
   await page.getByRole("combobox", { name: "审查模式" }).click();
   await page.getByRole("option", { name: "每轮先停" }).click();
   await page.getByRole("switch", { name: "独立分支" }).click();
@@ -1265,6 +1270,133 @@ it("passes popover recipe edits to a direct launch", async () => {
   });
 });
 
+it.each(["challenging", "reviewing"] as const)(
+  "shows parallel %s reviewers in just one compact progress row",
+  async (phase) => {
+    const thread = chineseThread("task-loop-progress-" + phase, "交叉审查");
+    const run = taskLoopRun(thread.id, {
+      phase,
+      statusReason: { code: phase === "challenging" ? "challenge_started" : "reviewing" },
+      config: {
+        ...taskLoopRun(thread.id).config,
+        reviewerPresetId: carbonPreset.id,
+        reviewerPresetIds: [carbonPreset.id, reviewerPreset.id],
+      },
+      card: null,
+      questions: [],
+      reviewerSelection: carbon,
+      reviewerSelections: [carbon, opus],
+    });
+    const { app } = await mount({
+      path: `/${ENVIRONMENT_ID}/${thread.id}`,
+      threads: [thread],
+      runs: [run],
+    });
+    await using _app = app;
+    const progress = page.getByTestId("task-loop-progress");
+    await expect
+      .element(progress.getByRole("status"))
+      .toHaveTextContent(
+        phase === "challenging"
+          ? "正在交叉检查方案 · Carbon · Review"
+          : "正在交叉审查改动（Carbon · Review）",
+      );
+    expectCompactProgress(progress.element());
+    expect(page.getByText(/Carbon · Review/).elements()).toHaveLength(1);
+  },
+);
+
+it("names the available reviewer when the first preset cannot start the challenge", async () => {
+  const thread = chineseThread("task-loop-panel-preflight", "计划审查");
+  const run = taskLoopRun(thread.id, {
+    phase: "challenging",
+    statusReason: { code: "challenge_started" },
+    config: {
+      ...taskLoopRun(thread.id).config,
+      reviewerPresetIds: [reviewerPreset.id, carbonPreset.id],
+    },
+    card: null,
+    questions: [],
+    reviewerSelection: carbon,
+    reviewerSelections: [carbon],
+  });
+  const { app } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    runs: [run],
+  });
+  await using _app = app;
+  await expect.element(page.getByRole("status").getByText("Carbon", { exact: true })).toBeVisible();
+  await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+});
+
+it("keeps the ordered panel behind the plan gear and sends both reviewer fields", async () => {
+  const thread = chineseThread("task-loop-panel", "调整交叉审查");
+  const initial = taskLoopRun(thread.id);
+  const run = {
+    ...initial,
+    questions: initial.questions.map((q) => ({ ...q, consensusCount: 2 })),
+    reviewPanel: [
+      { stage: "challenge", selection: opus, status: "succeeded" },
+      { stage: "challenge", selection: carbon, status: "succeeded" },
+      { stage: "challenge", selection: { ...opus, model: "offline-test" }, status: "failed" },
+    ] as const,
+  };
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    runs: [run],
+  });
+  await using _app = app;
+  const card = page.getByTestId("task-loop-plan-card");
+  await expect.element(card.getByText("2 位共识")).toBeVisible();
+  await expect.element(card.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  await card.getByText("查看详情").click();
+  await expect.element(card.getByText("offline-test")).toBeVisible();
+  await card.getByText("查看详情").click();
+  const picker = page.getByRole("combobox", { name: "审查搭档" });
+  await expect.element(picker).not.toBeInTheDocument();
+  await card.getByRole("button", { name: "高级设置" }).click();
+  await picker.click();
+  await page.getByRole("option", { name: /@Carbon/ }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(picker).toHaveTextContent("@Review · @Carbon");
+  await page.getByRole("button", { name: "上移 @Carbon" }).click();
+  await expect.element(picker).toHaveTextContent("@Carbon · @Review");
+  await userEvent.keyboard("{Escape}");
+  await card.getByRole("radio", { name: /保留并组合已有筛选/ }).click();
+  await card.getByTestId("task-loop-confirm").click();
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.update[0]?.config).toMatchObject({
+      reviewerPresetId: carbonPreset.id,
+      reviewerPresetIds: [carbonPreset.id, reviewerPreset.id],
+    }),
+  );
+});
+
+it("shows consensus and partial review failures without expanding review details", async () => {
+  const { app } = await mountReview("review-panel", {
+    reviewerSelections: [carbon, opus],
+    reviewPanel: [
+      { stage: "challenge", selection: opus, status: "failed" },
+      { stage: "review", selection: carbon, status: "succeeded" },
+      { stage: "review", selection: opus, status: "succeeded" },
+      { stage: "review", selection: { ...opus, model: "offline-test" }, status: "timed_out" },
+    ],
+    findings: [reviewFinding({ reviewers: [carbon, opus] })],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review.getByText("2 位共识")).toBeVisible();
+  await expect.element(review.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  expectSlimReview(review.element());
+  await review.getByText("查看详情").click();
+  await expect.element(review.getByText("offline-test")).toBeVisible();
+  await expect.element(review.getByText("已超时")).toBeVisible();
+  await expect.element(review.getByText("carbon-test", { exact: true })).toBeVisible();
+  expect(review.getByText("成功", { exact: true }).elements()).toHaveLength(2);
+});
+
 it("disables policy-locked recipe choices", async () => {
   const thread = chineseThread("task-loop-managed", "组织管理的任务");
   const { app } = await mount({
@@ -1272,7 +1404,7 @@ it("disables policy-locked recipe choices", async () => {
     threads: [thread],
     managedPolicy: {
       organization: "测试组织",
-      lockedSettings: ["taskLoopDefaults.reviewerPresetId", "taskLoopDefaults.reviewMode"],
+      lockedSettings: ["taskLoopDefaults.reviewerPresetIds", "taskLoopDefaults.reviewMode"],
     },
   });
   await using _app = app;
@@ -2255,7 +2387,9 @@ it("shows a paused model error and saves the corrected reviewer before resuming"
   await expect.element(progress.getByRole("status")).toHaveTextContent("请选择可用的模型。");
   await progress.getByRole("button", { name: "调整预设" }).click();
   await page.getByRole("combobox", { name: "审查搭档" }).click();
+  await page.getByRole("option", { name: /@Review/ }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
+  await userEvent.keyboard("{Escape}");
   await page.getByRole("button", { name: "保存并恢复" }).click();
   await vi.waitFor(() => expect(taskLoops.calls.resume).toHaveLength(1));
   expect(taskLoops.calls.update).toMatchObject([
@@ -2644,7 +2778,9 @@ it("keeps one split control below the full-width mobile prompt", async () => {
   expectWithinViewport(page.getByTestId("task-loop-launch").element());
   await expect.element(page.getByRole("combobox", { name: "审查搭档" })).toBeVisible();
   await page.getByRole("combobox", { name: "审查搭档" }).click();
+  await page.getByRole("option", { name: /@Review/ }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
+  await userEvent.keyboard("{Escape}");
   await expect
     .element(page.getByRole("combobox", { name: "审查搭档" }))
     .toHaveTextContent("@Astra");

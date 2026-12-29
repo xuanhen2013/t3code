@@ -1,3 +1,4 @@
+import { TaskLoopReviewerPresetIds } from "./taskLoop.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -1565,6 +1566,7 @@ const ReviewMode = Schema.Literals(["auto", "manual"]);
 const TaskLoopDefaults = Schema.Struct({
   developerPresetId: PresetReference.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   reviewerPresetId: PresetReference.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  reviewerPresetIds: Schema.optionalKey(TaskLoopReviewerPresetIds),
   reviewMode: ReviewMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto" as const))),
 });
 
@@ -2368,6 +2370,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({
       developerPresetId: Schema.optionalKey(PresetReference),
       reviewerPresetId: Schema.optionalKey(PresetReference),
+      reviewerPresetIds: Schema.optionalKey(TaskLoopReviewerPresetIds),
       reviewMode: Schema.optionalKey(ReviewMode),
     }),
   ),

@@ -93,6 +93,13 @@ describe("model preset settings", () => {
       decodeServerSettingsPatch({ taskLoopDefaults: { reviewMode: "unlimited" } }),
     ).toThrow();
 
+    for (const reviewerPresetIds of [["x", "x"], ["a", "b", "c", "d"], [""], ["x".repeat(129)]]) {
+      expect(() =>
+        decodeServerSettingsPatch({ taskLoopDefaults: { reviewerPresetIds } }),
+      ).toThrow();
+      expect(() => decodeServerSettings({ taskLoopDefaults: { reviewerPresetIds } })).toThrow();
+    }
+
     expectTypeOf<TaskLoopReviewMode>().toEqualTypeOf<TaskLoopRun["config"]["reviewMode"]>();
     expectTypeOf<TaskLoopDeliveryTarget>().toEqualTypeOf<TaskLoopRun["config"]["deliveryTarget"]>();
     expectTypeOf<TaskLoopConfigPatch>().toMatchTypeOf<Partial<TaskLoopRun["config"]>>();

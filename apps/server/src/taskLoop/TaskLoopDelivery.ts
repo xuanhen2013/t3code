@@ -32,6 +32,11 @@ const changed = () => new TaskLoopError({ code: "workspace_changed" });
 
 function summary(run: TaskLoopRun, sha: string) {
   const current = run.latestSnapshot!;
+  const reviewers =
+    run.reviewPanel
+      ?.filter((entry) => entry.stage === "review" && entry.status === "succeeded")
+      .map((entry) => entry.selection.model)
+      .join(" · ") || run.reviewerSelection!.model;
   const checks = (run.localChecks ?? []).map((check) => {
     const result = check.timedOut ? "timed out" : check.passed ? "passed" : "failed";
     return `- ${check.name} (R${check.round}): ${result} (exit ${check.exitCode})`;
@@ -48,7 +53,7 @@ function summary(run: TaskLoopRun, sha: string) {
       "Commit: " + sha,
       "## Local checks",
       checks.join("\n"),
-      "## Diff review · " + run.reviewerSelection!.model + " · R" + current.round,
+      "## Diff review · " + reviewers + " · R" + current.round,
       current.changedPaths.join(", "),
       findings.join("\n") || "No findings.",
     ].join("\n\n"),

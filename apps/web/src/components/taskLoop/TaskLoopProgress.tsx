@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { taskLoopIsRunning } from "@t3tools/client-runtime/state/taskLoopPresentation";
+import {
+  taskLoopIsRunning,
+  taskLoopReviewers,
+} from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT, useMessages } from "gt-react";
 import { use } from "react";
 import { cn } from "~/lib/utils";
@@ -10,6 +13,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
 import { ManagePresets, RecipePopover } from "./TaskLoopRecipe";
+import { ReviewPanel } from "./ReviewPanel";
 import { taskLoopReason } from "./taskLoopCopy";
 
 function ViewChanges({ plan }: { plan: TaskPlan }) {
@@ -43,7 +47,9 @@ export function TaskLoopProgress() {
     statusReason: { code },
   } = run;
   const stopped = phase === "paused" || phase === "failed";
-  if (!stopped && !taskLoopIsRunning(run)) return null;
+  const multiple = (run.reviewerSelections?.length ?? 0) > 1;
+  const challenging = phase === "challenging" && multiple;
+  if (!stopped && !challenging && !taskLoopIsRunning(run)) return null;
   const stopping = code === "pause_requested" || code === "cancel_requested";
   const adjust = [
     "preset_missing",
@@ -65,9 +71,20 @@ export function TaskLoopProgress() {
           ]
             .filter(Boolean)
             .join(" · ")
-        : phase === "reviewing" && reviewer && reviewer !== run.developerSelection?.model
-          ? gt`Reviewing changes with ${{ reviewer }}`
-          : m(taskLoopReason[phase === "checking" || phase === "reviewing" ? phase : "delivering"]);
+        : challenging
+          ? [
+              gt`Cross-checking the plan`,
+              taskLoopReviewers(run, recipe.presets, "challenge").names,
+            ].join(" · ")
+          : phase === "reviewing" && multiple
+            ? gt`Cross-checking changes (${{ reviewers: taskLoopReviewers(run, recipe.presets, "review").names }})`
+            : phase === "reviewing" && reviewer && reviewer !== run.developerSelection?.model
+              ? gt`Reviewing changes with ${{ reviewer }}`
+              : m(
+                  taskLoopReason[
+                    phase === "checking" || phase === "reviewing" ? phase : "delivering"
+                  ],
+                );
   const resume = () =>
     void act(phase === "failed" ? "retry" : plan.editable && run.card ? "save" : "resume");
   return (
@@ -85,7 +102,14 @@ export function TaskLoopProgress() {
         >
           {status}
         </SharedTooltipTrigger>
-        {stopped ? (
+        {challenging ? (
+          <Button
+            size="compact"
+            variant="ghost-muted"
+            disabled={busy}
+            onClick={() => void act("cancel")}
+          >{gt`Cancel`}</Button>
+        ) : stopped ? (
           <>
             {adjust && plan.editable ? (
               <RecipePopover recipe={recipe} disabled={busy} onResume={resume} />
@@ -121,6 +145,7 @@ export function TaskLoopProgress() {
           </>
         )}
       </div>
+      {stopped && !run.card && <ReviewPanel plan={plan} stage="challenge" />}
     </div>
   );
 }

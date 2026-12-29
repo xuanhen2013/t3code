@@ -1,0 +1,59 @@
+import { taskLoopReviewers } from "@t3tools/client-runtime/state/taskLoopPresentation";
+import { useGT } from "gt-react";
+import type { TaskPlan } from "./TaskLoopPlanState";
+
+export function Consensus({ count }: { count: number | undefined }) {
+  const gt = useGT();
+  if (!count || count < 2) return null;
+  return (
+    <span className="text-2xs font-normal text-muted-foreground">{gt`Reviewers in agreement: ${{ count }}`}</span>
+  );
+}
+
+export function ReviewPanel({
+  plan,
+  stage,
+  details = false,
+}: {
+  plan: TaskPlan;
+  stage: "challenge" | "review";
+  details?: boolean;
+}) {
+  const gt = useGT();
+  const { entries, successful, missing } = taskLoopReviewers(plan.run, plan.recipe.presets, stage);
+  if (!entries.length || (stage === "challenge" && entries.length < 2)) return null;
+  const note =
+    missing && successful ? (
+      <p className="text-xs text-muted-foreground">
+        {gt`Unavailable reviewers: ${{ count: missing }}. Results from ${{ reviewers: successful }}.`}
+      </p>
+    ) : null;
+  if (!details && stage === "review") return note;
+  const list = (
+    <ul className="space-y-0.5 text-xs text-muted-foreground">
+      {entries.map(({ selection, name, status }) => (
+        <li key={JSON.stringify(selection)} className="flex flex-wrap gap-x-2">
+          <bdi>{name}</bdi>
+          {name !== selection.model && <bdi>{selection.model}</bdi>}
+          <span>
+            {status === "timed_out"
+              ? gt`Timed out`
+              : status === "succeeded"
+                ? gt`Succeeded`
+                : gt`Failed`}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  if (details) return list;
+  return (
+    <div className="space-y-1 text-xs text-muted-foreground">
+      {note}
+      <details>
+        <summary className="cursor-pointer hover:text-foreground">{gt`View details`}</summary>
+        {list}
+      </details>
+    </div>
+  );
+}

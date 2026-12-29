@@ -10,6 +10,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import type { TaskPlan } from "./TaskLoopPlanState";
+import { Consensus } from "./ReviewPanel";
 
 const dispositions = {
   fix: msg("Fix"),
@@ -68,6 +69,7 @@ export function Finding({
         <h4 className="font-medium" dir={textDirection(title)}>
           {title}
         </h4>
+        <Consensus count={finding.reviewers?.length} />
         <ReviewPath plan={plan} target={{ path, side, line, ...(endLine ? { endLine } : {}) }} />
       </div>
       <SharedTooltipTrigger

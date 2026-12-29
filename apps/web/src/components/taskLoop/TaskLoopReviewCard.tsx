@@ -14,6 +14,7 @@ import { Button } from "../ui/button";
 import { DeliveryActions, DeliveryDetails } from "./TaskLoopDelivery";
 import { Finding, ReviewPath, TaskLoopFindings } from "./TaskLoopFindings";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
+import { ReviewPanel } from "./ReviewPanel";
 import { ManagePresets } from "./TaskLoopRecipe";
 import { taskLoopReason } from "./taskLoopCopy";
 
@@ -141,6 +142,7 @@ function ReviewDetails({ plan, review }: { plan: TaskPlan; review: Review }) {
       <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{gt`View details`}</summary>
       {open && (
         <div className="mt-2 space-y-2">
+          <ReviewPanel plan={plan} stage="review" details />
           {run.latestSnapshot && run.phase !== "completed" && (
             <div className="flex flex-wrap gap-x-2 text-muted-foreground">
               <code>{run.branch}</code>
@@ -228,6 +230,7 @@ export function TaskLoopReviewCard() {
           <Icon className={cn("mt-0.5 size-4 shrink-0", protection && "text-warning-foreground")} />
           <span>{interactive ? <DecisionTitle plan={plan} review={review} /> : reason}</span>
         </h3>
+        <ReviewPanel plan={plan} stage="review" />
         {done ? (
           <DeliveryDetails run={run} review={review} />
         ) : protection ? (

@@ -84,7 +84,11 @@ const answerFields = {
   selectedOptionId: Schema.NullOr(Id),
   customNote: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))),
 };
-export const ChallengeQuestion = Schema.Struct({ ...questionFields, ...answerFields });
+export const ChallengeQuestion = Schema.Struct({
+  ...questionFields,
+  ...answerFields,
+  consensusCount: Schema.optionalKey(PositiveInt),
+});
 export type ChallengeQuestion = typeof ChallengeQuestion.Type;
 
 // Answers, revisions and digests are owned by the service, never the model.
@@ -94,9 +98,35 @@ export const TaskLoopChallengeOutput = Schema.Struct({
 });
 export type TaskLoopChallengeOutput = typeof TaskLoopChallengeOutput.Type;
 
+export const TaskLoopReviewerPresetIds = Schema.Array(Id).check(
+  Schema.isMaxLength(3),
+  Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+);
+
+type ReviewerPresets = {
+  readonly reviewerPresetIds?: readonly string[];
+  readonly reviewerPresetId?: string | null;
+};
+
+// Resolve the patch before merging it. An old client setting only the single ID must
+// replace the entire panel, including when it switches back to automatic selection.
+export function reviewerPresets(input?: ReviewerPresets, fallback?: ReviewerPresets) {
+  const source =
+    input?.reviewerPresetIds !== undefined || input?.reviewerPresetId !== undefined
+      ? input
+      : fallback;
+  const reviewerPresetIds = source?.reviewerPresetIds?.length
+    ? [...new Set(source.reviewerPresetIds)].slice(0, 3)
+    : source?.reviewerPresetId
+      ? [source.reviewerPresetId]
+      : [];
+  return { reviewerPresetIds, reviewerPresetId: reviewerPresetIds[0] ?? null };
+}
+
 export const TaskLoopConfig = Schema.Struct({
   developerPresetId: Schema.NullOr(Id),
   reviewerPresetId: Schema.NullOr(Id),
+  reviewerPresetIds: Schema.optionalKey(TaskLoopReviewerPresetIds),
   reviewMode: ReviewMode,
   deliveryTarget: TaskLoopDeliveryTarget,
   useWorktree: Schema.Boolean,
@@ -105,6 +135,7 @@ export type TaskLoopConfig = typeof TaskLoopConfig.Type;
 const ConfigPatch = Schema.Struct({
   developerPresetId: Schema.optionalKey(Schema.NullOr(Id)),
   reviewerPresetId: Schema.optionalKey(Schema.NullOr(Id)),
+  reviewerPresetIds: Schema.optionalKey(TaskLoopReviewerPresetIds),
   reviewMode: Schema.optionalKey(ReviewMode),
   deliveryTarget: Schema.optionalKey(TaskLoopDeliveryTarget),
   useWorktree: Schema.optionalKey(Schema.Boolean),
@@ -284,6 +315,7 @@ export const TaskLoopReviewFinding = Schema.Struct({
   snapshotId: Id,
   cardRevision: PositiveInt,
   reviewerSelection: ModelSelection,
+  reviewers: Schema.optionalKey(Schema.Array(ModelSelection)),
   disposition: Schema.Union([UserDisposition, Schema.Literals(["open", "resolved"])]),
   dispositionNote: Schema.optionalKey(Schema.NullOr(Note)),
   resolvedInRound: Schema.optionalKey(Schema.NullOr(PositiveInt)),
@@ -301,6 +333,13 @@ export const TaskLoopDeliveryReceipt = Schema.Struct({
   completedAt: IsoDateTime,
 });
 export type TaskLoopDeliveryReceipt = typeof TaskLoopDeliveryReceipt.Type;
+
+const ReviewReceipt = Schema.Struct({
+  selection: ModelSelection,
+  stage: Schema.Literals(["challenge", "review"]),
+  status: Schema.Literals(["succeeded", "failed", "timed_out"]),
+});
+export type TaskLoopReviewReceipt = typeof ReviewReceipt.Type;
 
 export const TaskLoopRun = Schema.Struct({
   id: Id,
@@ -333,6 +372,8 @@ export const TaskLoopRun = Schema.Struct({
   config: TaskLoopConfig,
   developerSelection: Schema.NullOr(ModelSelection),
   reviewerSelection: Schema.NullOr(ModelSelection),
+  reviewerSelections: Schema.optionalKey(Schema.Array(ModelSelection)),
+  reviewPanel: Schema.optionalKey(Schema.Array(ReviewReceipt)),
   runtimeMode: RuntimeMode,
   card: Schema.NullOr(TaskCard),
   questions: Schema.Array(ChallengeQuestion).check(Schema.isMaxLength(4), uniqueIds),
@@ -434,7 +475,7 @@ export const TaskLoopResolveDecisionInput = Schema.Union([
         disposition: UserDisposition,
         note: Schema.optionalKey(Note),
       }),
-    ).check(Schema.isMaxLength(32)),
+    ).check(Schema.isMaxLength(3 * 32)),
     userGuidance: Schema.optionalKey(Note),
   }),
   Schema.Struct({

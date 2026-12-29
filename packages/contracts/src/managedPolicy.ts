@@ -194,8 +194,16 @@ export function isManagedSettingPath(
   path: string,
 ): boolean {
   if (summary === undefined) return false;
+  const reviewer =
+    path === "taskLoopDefaults.reviewerPresetId" || path === "taskLoopDefaults.reviewerPresetIds";
   return summary.lockedSettings.some(
-    (locked) => locked === path || locked.startsWith(`${path}.`) || path.startsWith(`${locked}.`),
+    (locked) =>
+      locked === path ||
+      locked.startsWith(`${path}.`) ||
+      path.startsWith(`${locked}.`) ||
+      (reviewer &&
+        (locked === "taskLoopDefaults.reviewerPresetId" ||
+          locked === "taskLoopDefaults.reviewerPresetIds")),
   );
 }
 

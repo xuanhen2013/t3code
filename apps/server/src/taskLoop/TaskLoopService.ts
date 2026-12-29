@@ -3,7 +3,9 @@ import {
   TASK_CARD_DETAILS_MAX_LENGTH,
   TaskLoopError,
   type TaskLoopChallengeInput,
+  reviewerPresets,
   type TaskLoopChallengeOutput,
+  type TaskLoopReviewReceipt,
   type TaskLoopConfigPatch,
   type TaskLoopLaunchInput,
   type TaskLoopMutationInput,
@@ -107,8 +109,21 @@ const make = Effect.gen(function* () {
     { settings }: Source,
     config: TaskLoopConfigPatch,
   ) {
+    const defaults = {
+      ...settings.taskLoopDefaults,
+      ...reviewerPresets(settings.taskLoopDefaults),
+    };
     for (const key of agents.lockedDefaults) {
-      if (config[key] !== undefined && config[key] !== settings.taskLoopDefaults[key])
+      if (key === "reviewerPresetIds") {
+        if (config.reviewerPresetIds === undefined && config.reviewerPresetId === undefined)
+          continue;
+        const ids = reviewerPresets(config).reviewerPresetIds;
+        if (
+          ids.length !== defaults.reviewerPresetIds.length ||
+          ids.some((id, index) => id !== defaults.reviewerPresetIds[index])
+        )
+          return yield* new TaskLoopError({ code: "permission_denied" });
+      } else if (config[key] !== undefined && config[key] !== defaults[key])
         return yield* new TaskLoopError({ code: "permission_denied" });
     }
   });
@@ -131,14 +146,16 @@ const make = Effect.gen(function* () {
     const context = yield* agents.source(input.sourceThreadId);
     const { thread, settings, cwd } = context;
     const recipe = (yield* store.recipe(thread.projectId))?.config;
-    const defaults = settings.taskLoopDefaults;
-    const rememberedPreset = (key: "developerPresetId" | "reviewerPresetId") => {
-      const id = recipe?.[key];
-      return id === null ||
-        (id !== undefined && settings.modelPresets.some((preset) => preset.id === id))
-        ? id
-        : defaults[key];
+    const defaults = {
+      ...settings.taskLoopDefaults,
+      ...reviewerPresets(settings.taskLoopDefaults),
     };
+    const known = (id: string) => settings.modelPresets.some((preset) => preset.id === id);
+    const developer = recipe?.developerPresetId;
+    const remembered = reviewerPresets(recipe ?? defaults).reviewerPresetIds;
+    const available = remembered.filter(known);
+    const reviewers =
+      remembered.length && !available.length ? defaults : { reviewerPresetIds: available };
     if ("requirement" in input && input.config) yield* checkDefaults(context, input.config);
     const requested =
       input.config?.useWorktree ?? recipe?.useWorktree ?? thread.worktreePath !== null;
@@ -146,12 +163,15 @@ const make = Effect.gen(function* () {
     if (input.config?.useWorktree && !useWorktree)
       return yield* new TaskLoopError({ code: "workspace_unavailable" });
     const config = {
-      developerPresetId: rememberedPreset("developerPresetId"),
-      reviewerPresetId: rememberedPreset("reviewerPresetId"),
+      developerPresetId:
+        developer === null || (developer && known(developer))
+          ? developer
+          : defaults.developerPresetId,
       reviewMode: recipe?.reviewMode ?? defaults.reviewMode,
       deliveryTarget:
         input.config?.deliveryTarget ?? recipe?.deliveryTarget ?? (yield* agents.delivery(cwd)),
       ...input.config,
+      ...reviewerPresets(input.config, reviewers),
       useWorktree,
     };
     for (const key of agents.lockedDefaults) Object.assign(config, { [key]: defaults[key] });
@@ -209,12 +229,13 @@ const make = Effect.gen(function* () {
   const finishChallenge = Effect.fn("TaskLoopService.finishChallenge")(function* (
     started: TaskLoopRun,
     result: Result.Result<TaskLoopChallengeOutput, TaskLoopError>,
+    reviewPanel: readonly TaskLoopReviewReceipt[],
   ) {
     const latest = yield* store.get(started.id);
     if (latest?.phase !== "challenging" || latest.throughMessageId !== started.throughMessageId)
       return;
     if (Result.isFailure(result)) {
-      yield* store.save(yield* transition(latest, "failed", result.failure.code), latest.revision);
+      yield* suspend({ ...latest, reviewPanel }, result.failure);
       return;
     }
     const baseCard = { ...result.success.card, deliveryTarget: latest.config.deliveryTarget };
@@ -224,7 +245,7 @@ const make = Effect.gen(function* () {
       customNote: null,
     }));
     const ready = yield* transition(
-      { ...latest, card: sealCard(baseCard), questions },
+      { ...latest, reviewPanel, card: sealCard(baseCard), questions },
       "awaiting_card",
       "card_ready",
     );
@@ -250,7 +271,9 @@ const make = Effect.gen(function* () {
       run.revision > 0,
     );
     const options = draft ? { challengeDraft: draft } : {};
-    const resolved = yield* Effect.result(agents.resolve(context, run.config, true));
+    const resolved = yield* Effect.result(
+      agents.resolveReviewers(context, run.config, "challenge"),
+    );
     if (Result.isFailure(resolved))
       return yield* store.save(
         yield* transition(
@@ -261,12 +284,28 @@ const make = Effect.gen(function* () {
         run.revision,
         options,
       );
+    const { selections, panel } = resolved.success;
+    if (!selections.reviewerSelection) {
+      const reviewPanel = panel.map(
+        ({ selection }) => ({ selection, stage: "challenge", status: "failed" }) as const,
+      );
+      return yield* store.save(
+        yield* transition(
+          { ...run, ...selections, reviewPanel, throughMessageId: conversation.throughMessageId },
+          "paused",
+          panel[0]?.error?.code ?? "isolation_unavailable",
+        ),
+        run.revision,
+        options,
+      );
+    }
     return yield* Effect.gen(function* () {
       const started = yield* store.save(
         yield* transition(
           {
             ...run,
-            ...resolved.success,
+            ...selections,
+            reviewPanel: [],
             throughMessageId: conversation.throughMessageId,
           },
           "challenging",
@@ -276,11 +315,13 @@ const make = Effect.gen(function* () {
         { workspace: context.cwd, ...options },
       );
       const job = Effect.gen(function* () {
-        const result = yield* agents.runChallenge(context, started, conversation.text).pipe(
+        const result = yield* agents.runChallenge(context, started, conversation.text, panel).pipe(
           Effect.catchDefect(() => Effect.fail(new TaskLoopError({ code: "challenge_failed" }))),
           Effect.result,
         );
-        yield* finishChallenge(started, result);
+        if (Result.isFailure(result))
+          yield* finishChallenge(started, Result.fail(result.failure), []);
+        else yield* finishChallenge(started, result.success.result, result.success.receipts);
       }).pipe(
         Effect.interruptible,
         Effect.catch((error) =>
@@ -310,7 +351,14 @@ const make = Effect.gen(function* () {
         return yield* new TaskLoopError({ code: "invalid_phase" });
       return yield* store.save(
         yield* transition(
-          { ...run, config: { ...run.config, ...input.config } },
+          {
+            ...run,
+            config: {
+              ...run.config,
+              ...input.config,
+              ...reviewerPresets(input.config, run.config),
+            },
+          },
           run.phase,
           run.statusReason.code,
         ),
@@ -353,7 +401,12 @@ const make = Effect.gen(function* () {
       Object.entries(draft).filter(([key]) => changedFields.has(key)),
     );
     const card = sealCard({ ...run.card, ...patch, ...edits }, run.card);
-    const config = { ...run.config, ...input.config, deliveryTarget: card.deliveryTarget };
+    const config = {
+      ...run.config,
+      ...input.config,
+      ...reviewerPresets(input.config, run.config),
+      deliveryTarget: card.deliveryTarget,
+    };
     const ready = yield* transition(
       {
         ...run,
@@ -400,7 +453,7 @@ const make = Effect.gen(function* () {
       return yield* new TaskLoopError({ code: "workspace_changed" });
     const target = { ...context, cwd };
     const resolved = yield* Effect.result(
-      agents.resolve(target, run.config, false, run.executionThreadId ? run : undefined),
+      agents.resolve(target, run.config, run.executionThreadId ? run : undefined),
     );
     if (Result.isFailure(resolved)) return yield* suspend(run, resolved.failure);
     const executionThreadId =
@@ -436,7 +489,7 @@ const make = Effect.gen(function* () {
       const prepared = yield* Effect.gen(function* () {
         const path = yield* agents.prepareWorktree(context, preparing, action === "retry");
         const checkout = { ...context, cwd: path };
-        const selection = yield* agents.resolve(checkout, preparing.config, false, preparing);
+        const selection = yield* agents.resolve(checkout, preparing.config, preparing);
         const baseline = yield* agents.baseline(path);
         return { checkout, selection, baseline };
       }).pipe(Effect.result);
@@ -552,7 +605,7 @@ const make = Effect.gen(function* () {
     automaticReview?: readonly TaskLoopReviewFinding[],
   ) {
     const context = yield* environment(run);
-    const selection = yield* Effect.result(agents.resolve(context, run.config, false, run));
+    const selection = yield* Effect.result(agents.resolve(context, run.config, run));
     const token = yield* random.uuidV4();
     return yield* advance(run, (latest) => {
       if (automaticReview && latest.config.reviewMode === "manual")
@@ -648,7 +701,7 @@ const make = Effect.gen(function* () {
       if (
         latest.phase === "reviewing" &&
         latest.config.reviewMode === "manual" &&
-        latest.findings?.some((f) => f.snapshotId === snapshot.id && f.disposition === "open")
+        latest.findings?.some((f) => f.snapshotId === snapshot.id && blocking(f))
       )
         return park(latest, "manual_review");
       if (!validRemote) return park(latest, "gitee_remote_unavailable");
@@ -720,28 +773,44 @@ const make = Effect.gen(function* () {
       );
     }
     yield* snapshots.verify(manifest, checked);
-    const selection = yield* Effect.result(
-      agents.resolveReviewer(yield* environment(checked), checked),
+    const resolved = yield* Effect.result(
+      agents.resolveReviewers(yield* environment(checked), checked.config, "review", checked),
     );
+    if (Result.isFailure(resolved)) return yield* parkCandidate(checked, "review_failed");
+    const { selections, panel } = resolved.success;
     const reviewing = yield* advance(checked, (latest) => {
-      if (Result.isFailure(selection)) return park(latest, "review_failed");
-      return saveStage(
-        { ...latest, reviewerSelection: selection.success },
-        "reviewing",
-        "reviewing",
-      );
+      const selected = { ...latest, ...selections };
+      if (!selections.reviewerSelection)
+        return park(
+          {
+            ...selected,
+            reviewPanel: [
+              ...(latest.reviewPanel ?? []),
+              ...panel.map(
+                ({ selection }) => ({ selection, stage: "review", status: "failed" }) as const,
+              ),
+            ],
+          },
+          "review_failed",
+        );
+      return saveStage(selected, "reviewing", "reviewing");
     });
     if (reviewing.phase !== "reviewing") return reviewing;
-    const result = yield* agents.runDiffReview(reviewing, candidate).pipe(
-      Effect.catchDefect(() => Effect.fail(new TaskLoopError({ code: "invalid_output" }))),
-      Effect.result,
-    );
+    const outcome = yield* agents
+      .runDiffReview(reviewing, candidate, panel)
+      .pipe(Effect.catchDefect(() => Effect.fail(new TaskLoopError({ code: "invalid_output" }))));
+    const withReceipts = {
+      ...reviewing,
+      reviewPanel: [...(reviewing.reviewPanel ?? []), ...outcome.receipts],
+    };
+    const result = outcome.result;
     if (Result.isFailure(result))
       return yield* parkCandidate(
-        reviewing,
+        withReceipts,
         result.failure.code === "challenge_timeout" ? "review_timeout" : "review_failed",
       );
     const fresh = result.success;
+    const needsDecision = fresh.some((f) => f.kind === "decision");
     // A repeated review of the same tree cannot silently discard an outstanding fix request.
     if (started.latestSnapshot?.treeOid === snapshot.treeOid) {
       for (const previous of reviewing.findings ?? []) {
@@ -763,12 +832,15 @@ const make = Effect.gen(function* () {
           id: digest(snapshot.id + ":" + previous.id),
           round: snapshot.round,
           snapshotId: snapshot.id,
-          disposition: "open",
-          dispositionNote: null,
+          // A pending choice already forces a stop. Retain previously requested fixes
+          // without making the user submit them again alongside up to 96 new choices.
+          disposition: needsDecision ? "fix" : "open",
+          dispositionNote: needsDecision ? (previous.dispositionNote ?? null) : null,
         });
       }
     }
-    if (fresh.length > 32) return yield* parkCandidate(reviewing, "review_failed");
+    if (!needsDecision && fresh.length > 3 * 32)
+      return yield* parkCandidate(withReceipts, "review_failed");
     const history = (reviewing.findings ?? []).map((f) => {
       if (
         f.resolvedInRound ||
@@ -789,9 +861,9 @@ const make = Effect.gen(function* () {
     });
     const blockers = fresh.filter(blocking);
     const reviewed = yield* advance(
-      { ...reviewing, findings: [...history, ...fresh] },
+      { ...withReceipts, findings: [...history, ...fresh] },
       (latest) => {
-        if (fresh.some((f) => f.kind === "decision")) return park(latest, "review_decision");
+        if (needsDecision) return park(latest, "review_decision");
         if (blockers.length) {
           if (latest.config.reviewMode === "manual") return park(latest, "manual_review");
           if (
@@ -815,7 +887,15 @@ const make = Effect.gen(function* () {
     options?: Parameters<typeof store.save>[2],
   ) {
     const worker = yield* Effect.gen(function* () {
-      const started = yield* saveStage(run, "checking", "checking", options);
+      const started = yield* saveStage(
+        {
+          ...run,
+          reviewPanel: run.reviewPanel?.filter((entry) => entry.stage === "challenge") ?? [],
+        },
+        "checking",
+        "checking",
+        options,
+      );
       const job = processCandidate(started).pipe(
         Effect.catchDefect(() => Effect.fail(new TaskLoopError({ code: "workspace_unavailable" }))),
         Effect.catch(

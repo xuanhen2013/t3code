@@ -231,6 +231,7 @@ describe("task loop recipe", () => {
     expect(taskLoopRecipe(input)).toEqual({
       developerPresetId: "default-dev",
       reviewerPresetId: "default-review",
+      reviewerPresetIds: ["default-review"],
       reviewMode: "auto",
       useWorktree: true,
       deliveryTarget: "pull_request",
@@ -239,11 +240,23 @@ describe("task loop recipe", () => {
     const remembered: TaskLoopConfig = {
       developerPresetId: "remembered",
       reviewerPresetId: "remembered",
+      reviewerPresetIds: ["remembered"],
       reviewMode: "manual",
       useWorktree: true,
       deliveryTarget: "local_commit",
     };
     expect(taskLoopRecipe({ ...input, remembered })).toEqual(remembered);
+    const overrides = { reviewerPresetIds: ["override", "removed", "remembered"] };
+    expect(taskLoopRecipe({ ...input, remembered, overrides })).toMatchObject({
+      reviewerPresetId: "override",
+      reviewerPresetIds: ["override", "remembered"],
+    });
+    expect(
+      taskLoopRecipe({ ...input, remembered, overrides, locked: new Set(["reviewerPresetIds"]) }),
+    ).toMatchObject({
+      reviewerPresetId: "default-review",
+      reviewerPresetIds: ["default-review"],
+    });
     expect(
       taskLoopRecipe({
         ...input,
@@ -259,6 +272,7 @@ describe("task loop recipe", () => {
     ).toEqual({
       developerPresetId: "override",
       reviewerPresetId: null,
+      reviewerPresetIds: [],
       reviewMode: "auto",
       useWorktree: false,
       deliveryTarget: "pull_request",
@@ -293,6 +307,7 @@ describe("task loop recipe", () => {
     ).toEqual({
       developerPresetId: "default-dev",
       reviewerPresetId: "default-review",
+      reviewerPresetIds: ["default-review"],
       reviewMode: "auto",
       useWorktree: false,
       deliveryTarget: "local_commit",

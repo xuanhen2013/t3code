@@ -25,6 +25,8 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Textarea } from "../ui/textarea";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
 import { RecipePopover, presetName } from "./TaskLoopRecipe";
+import { Consensus, ReviewPanel } from "./ReviewPanel";
+import { taskLoopReviewers } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { TaskPlanMarkdown } from "./TaskPlanMarkdown";
 import { cardLabel, taskLoopReason } from "./taskLoopCopy";
 
@@ -60,7 +62,7 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
         questions.map((q) => (
           <fieldset key={q.id} disabled={plan.busy} className="min-w-0 space-y-1.5 wrap-anywhere">
             <legend className="font-medium" dir={textDirection(q.question)}>
-              {q.question}
+              {q.question} <Consensus count={q.consensusCount} />
             </legend>
             <p className="text-2xs leading-relaxed text-muted-foreground">
               {q.evidence} · {q.impact}
@@ -265,6 +267,7 @@ function PlanReader({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
 export function PlanBody({ plan, panel = false }: { plan: TaskPlan; panel?: boolean }) {
   return (
     <div className="min-w-0 space-y-3 px-3 pb-3 @[480px]/desk:px-4">
+      <ReviewPanel plan={plan} stage="challenge" />
       {plan.editable && !!plan.draft?.questions.length && (
         <div className="rounded-xl bg-muted/45 px-3 py-2.5">
           <PlanQuestions plan={plan} panel={panel} />
@@ -346,18 +349,17 @@ export function PlanAnalysis({ plan }: { plan: TaskPlan }) {
   const m = useMessages();
   const gt = useGT();
   const { run, recipe, busy } = plan;
-  const reviewer = presetName(
-    recipe,
-    "reviewerPresetId",
-    run.reviewerSelection?.model ?? gt`Reviewer`,
-  );
+  const crossReview = (run.reviewerSelections?.length ?? 0) > 1;
+  const reviewer =
+    taskLoopReviewers(run, recipe.presets, "challenge").names ||
+    presetName(recipe, "reviewerPresetId", run.reviewerSelection?.model ?? gt`Reviewer`);
   return (
     <div
       className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card/70 px-3 py-2 text-xs"
       role="status"
     >
       <ScanSearchIcon className="size-4 shrink-0 text-task-loop" />
-      <span>{m(taskLoopReason.challenge_started)}</span>
+      <span>{crossReview ? gt`Cross-checking the plan` : m(taskLoopReason.challenge_started)}</span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">{reviewer}</span>
       <Button
         size="compact"
@@ -374,6 +376,7 @@ export function TaskLoopPlanCard() {
   const gt = useGT();
   if (!plan) return null;
   if (plan.run.phase === "challenging") {
+    if ((plan.run.reviewerSelections?.length ?? 0) > 1) return null;
     return (
       <div className="chat-content-lane py-2">
         <PlanAnalysis plan={plan} />

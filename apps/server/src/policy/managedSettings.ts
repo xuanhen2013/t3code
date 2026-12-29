@@ -8,6 +8,7 @@ import {
   ServerSettings,
   withIdleCompaction,
 } from "@t3tools/contracts/settings";
+import { reviewerPresets } from "@t3tools/contracts/taskLoop";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -477,12 +478,54 @@ export function makeManagedSettings(
     (tree, entry) => setPath(tree, entry.segments, entry.value),
     {},
   );
-  const lockEntries: ReadonlyArray<Lock> = locks.map((entry) => ({
-    ...entry,
-    value: getPath(roundTrip, entry.segments),
-    decodedValue: getPath(decoded.value, entry.segments),
-  }));
   const lockedPaths = locks.map((entry) => entry.path);
+  // Both spellings select the same panel. Overlay and restore both leaves, even when
+  // an old policy or an old client only knows about the single reviewer.
+  const reviewerLock = locks.find((entry) =>
+    ["taskLoopDefaults.reviewerPresetId", "taskLoopDefaults.reviewerPresetIds"].includes(
+      entry.path,
+    ),
+  );
+  const taskDefaults = decoded.value.taskLoopDefaults;
+  const whole = locks.findIndex((entry) => entry.path === "taskLoopDefaults");
+  if (whole >= 0 && (taskDefaults.reviewerPresetId || taskDefaults.reviewerPresetIds)) {
+    locks[whole] = {
+      ...locks[whole]!,
+      value: { ...taskDefaults, ...reviewerPresets(taskDefaults) },
+    };
+  }
+  if (reviewerLock) {
+    const panel = reviewerPresets({
+      ...(lockedPaths.includes("taskLoopDefaults.reviewerPresetId")
+        ? { reviewerPresetId: taskDefaults.reviewerPresetId }
+        : {}),
+      ...(lockedPaths.includes("taskLoopDefaults.reviewerPresetIds")
+        ? { reviewerPresetIds: taskDefaults.reviewerPresetIds }
+        : {}),
+    });
+    for (const field of ["reviewerPresetId", "reviewerPresetIds"] as const) {
+      const path = `taskLoopDefaults.${field}`;
+      if (lockedPaths.includes(path)) {
+        if (!jsonEqual(panel[field], decoded.value.taskLoopDefaults[field]))
+          return { _tag: "Invalid", reason: "Conflicting task loop reviewer locks" };
+      } else {
+        locks.push({
+          path: reviewerLock.path,
+          segments: ["taskLoopDefaults", field],
+          value: panel[field],
+        });
+      }
+    }
+  }
+  const lockEntries: ReadonlyArray<Lock> = locks.map((entry) => {
+    if (entry.path === "taskLoopDefaults" || entry.segments.join(".") !== entry.path)
+      return { ...entry, decodedValue: entry.value };
+    return {
+      ...entry,
+      value: getPath(roundTrip, entry.segments),
+      decodedValue: getPath(decoded.value, entry.segments),
+    };
+  });
   const idleCompactionLocked = lockedPaths.includes("idleCompaction");
   const startupLocked = lockedPaths.includes("eagerMcpServers");
   const lockCache = new WeakMap<ServerSettings, ServerSettings>();

@@ -8,7 +8,7 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import type { TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
+import { reviewerPresets, type TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
 import { useGT, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
@@ -28,6 +28,7 @@ import { Button } from "../ui/button";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { ReviewerPicker } from "./ReviewerPicker";
 import { modeLabel, targetLabel } from "./taskLoopCopy";
 
 export function useTaskLoopRecipe(input: {
@@ -42,8 +43,8 @@ export function useTaskLoopRecipe(input: {
   const policy = useManagedPolicy(environmentId);
   const targets = taskLoopTargets(repository, isGit);
   const locked = new Set(
-    (["developerPresetId", "reviewerPresetId", "reviewMode"] as const).filter((field) =>
-      isManagedSettingPath(policy, `taskLoopDefaults.${field}`),
+    (["developerPresetId", "reviewerPresetId", "reviewerPresetIds", "reviewMode"] as const).filter(
+      (field) => isManagedSettingPath(policy, `taskLoopDefaults.${field}`),
     ),
   );
   const remembered = useAtomValue(
@@ -107,43 +108,50 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
     useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const instances = useEnvironmentSettings(environmentId, (settings) => settings.providerInstances);
   const developer = presets.find((p) => p.id === config.developerPresetId);
-  const reviewer = presets.find((p) => p.id === config.reviewerPresetId);
+  const { reviewerPresetIds } = reviewerPresets(config);
   const same =
-    developer && reviewer && presetsShareModelOrProvider(developer, reviewer, providers, instances);
+    developer &&
+    presets.some(
+      (p) =>
+        reviewerPresetIds.includes(p.id) &&
+        presetsShareModelOrProvider(developer, p, providers, instances),
+    );
+  const label = gt`Developer`;
+  const automatic = gt`Auto (current chat model)`;
   return (
     <div className="grid min-w-0 gap-2.5 text-xs">
-      {(
-        [
-          ["developerPresetId", gt`Developer`, gt`Auto (current chat model)`],
-          ["reviewerPresetId", gt`Reviewer`, gt`Auto (prefer a different model family)`],
-        ] as const
-      ).map(([key, label, automatic]) => (
-        <div key={key} className="grid min-w-0 gap-1">
-          <span className="flex items-center gap-1">
-            {label}
-            {locked.has(key) && <LockKeyholeIcon className="size-3" />}
-          </span>
-          <Select
-            value={config[key] ?? ""}
-            disabled={locked.has(key)}
-            onValueChange={(id) => {
-              if (id !== null) change({ [key]: id || null });
-            }}
-          >
-            <SelectTrigger size="sm" aria-label={label}>
-              <SelectValue>{presetName(recipe, key, automatic)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup {...composerFloatingLayerProps}>
-              <SelectItem value="">{automatic}</SelectItem>
-              {presets.map((p) => (
-                <SelectItem key={p.id} value={p.id} label={p.alias}>
-                  <bdi>@{p.alias}</bdi> <span className="text-muted-foreground">{p.model}</span>
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      ))}
+      <div className="grid min-w-0 gap-1">
+        <span className="flex items-center gap-1">
+          {label}
+          {locked.has("developerPresetId") && <LockKeyholeIcon className="size-3" />}
+        </span>
+        <Select
+          value={config.developerPresetId ?? ""}
+          disabled={locked.has("developerPresetId")}
+          onValueChange={(id) => {
+            if (id !== null) change({ developerPresetId: id || null });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={label}>
+            <SelectValue>{presetName(recipe, "developerPresetId", automatic)}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup {...composerFloatingLayerProps}>
+            <SelectItem value="">{automatic}</SelectItem>
+            {presets.map((p) => (
+              <SelectItem key={p.id} value={p.id} label={p.alias}>
+                <bdi>@{p.alias}</bdi> <span className="text-muted-foreground">{p.model}</span>
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
+      <ReviewerPicker
+        composer
+        presets={presets}
+        config={config}
+        locked={locked.has("reviewerPresetIds")}
+        onChange={change}
+      />
       {same && (
         <p
           role="status"

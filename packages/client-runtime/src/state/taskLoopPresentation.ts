@@ -1,5 +1,8 @@
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import { reviewerPresets } from "@t3tools/contracts/taskLoop";
 import type {
   ChallengeQuestion,
   TaskCardContent,
@@ -38,17 +41,28 @@ export function taskLoopRecipe(input: {
 }): TaskLoopConfig {
   const { remembered, settings, locked, overrides, targets } = input;
   const defaults = settings.taskLoopDefaults;
-  const preset = (key: "developerPresetId" | "reviewerPresetId") => {
-    if (locked.has(key)) return defaults[key];
-    const id = overrides[key] === undefined ? remembered?.[key] : overrides[key];
-    return id === null || (id && settings.modelPresets.some((p) => p.id === id))
-      ? id
-      : defaults[key];
-  };
+  const known = (id: string) => settings.modelPresets.some((p) => p.id === id);
+  const developer =
+    overrides.developerPresetId === undefined
+      ? remembered?.developerPresetId
+      : overrides.developerPresetId;
+  const reviewers = reviewerPresets(overrides, remembered ?? defaults);
+  const available = reviewers.reviewerPresetIds.filter(known);
   const requested = overrides.deliveryTarget ?? remembered?.deliveryTarget;
   return {
-    developerPresetId: preset("developerPresetId"),
-    reviewerPresetId: preset("reviewerPresetId"),
+    developerPresetId:
+      locked.has("developerPresetId") ||
+      developer === undefined ||
+      (developer !== null && !known(developer))
+        ? defaults.developerPresetId
+        : developer,
+    ...reviewerPresets(
+      locked.has("reviewerPresetId") ||
+        locked.has("reviewerPresetIds") ||
+        (reviewers.reviewerPresetIds.length && !available.length)
+        ? defaults
+        : { reviewerPresetIds: available },
+    ),
     reviewMode: locked.has("reviewMode")
       ? defaults.reviewMode
       : (overrides.reviewMode ?? remembered?.reviewMode ?? defaults.reviewMode),
@@ -56,6 +70,38 @@ export function taskLoopRecipe(input: {
       input.isGit && (overrides.useWorktree ?? remembered?.useWorktree ?? input.useWorktree),
     deliveryTarget:
       requested && targets.includes(requested) ? requested : (targets.at(-1) ?? "local_commit"),
+  };
+}
+
+export function taskLoopReviewers(
+  run: TaskLoopRun,
+  presets: ServerSettings["modelPresets"],
+  stage: "challenge" | "review",
+) {
+  const ordered = reviewerPresets(run.config).reviewerPresetIds.map((id) =>
+    presets.find((preset) => preset.id === id),
+  );
+  const name = (selection: ModelSelection) => {
+    const preset = ordered.find(
+      (p) =>
+        p &&
+        modelSelectionsEqual(selection, {
+          instanceId: p.providerInstanceId,
+          model: p.model,
+          options: p.options,
+        }),
+    );
+    return preset?.alias ?? selection.model;
+  };
+  const entries = (run.reviewPanel ?? [])
+    .filter((entry) => entry.stage === stage)
+    .map((entry) => ({ ...entry, name: name(entry.selection) }));
+  const succeeded = entries.filter((entry) => entry.status === "succeeded");
+  return {
+    names: (run.reviewerSelections ?? []).map(name).join(" · "),
+    entries,
+    successful: succeeded.map((entry) => entry.name).join(" · "),
+    missing: entries.length - succeeded.length,
   };
 }
 

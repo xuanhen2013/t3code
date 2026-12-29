@@ -1758,26 +1758,36 @@ it("ModelPresetsSettings saves independent partners, allows related models and r
   await expect.element(hint).not.toBeInTheDocument();
   await reviewer.click();
   await page.getByRole("option", { name: /@Beta/ }).click();
+  await userEvent.keyboard("{Escape}");
   await expect.element(hint).toBeVisible();
   await manual.click();
   await expect.element(manual).toBeChecked();
   expect(app.partnerWrites).toEqual([
     { developerPresetId: savedPreset.id },
-    { reviewerPresetId: other.id },
+    { reviewerPresetId: other.id, reviewerPresetIds: [other.id] },
     { reviewMode: "manual" },
   ]);
   await reviewer.click();
   await page.getByRole("option", { name: /@Other/ }).click();
-  await expect.element(hint).not.toBeInTheDocument();
-  await reviewer.click();
   await page.getByRole("option", { name: /@Mirror/ }).click();
-  await expect.element(hint).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /@Astra/ })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("button", { name: "Move @Other up" }).click();
+  await expect.element(reviewer).toHaveTextContent("@Other · @Beta · @Mirror");
+  expect(app.partnerWrites.at(-1)).toEqual({
+    reviewerPresetId: different.id,
+    reviewerPresetIds: [different.id, other.id, sameModel.id],
+  });
   await reviewer.click();
+  await page.getByRole("option", { name: /@Beta/ }).click();
+  await expect.element(hint).toBeVisible();
+  await page.getByRole("option", { name: /@Mirror/ }).click();
+  await expect.element(hint).not.toBeInTheDocument();
   await page.getByRole("option", { name: /Auto \(prefer/ }).click();
   await expect.element(hint).not.toBeInTheDocument();
-  expect(app.partnerWrites.at(-1)).toEqual({ reviewerPresetId: null });
-  await reviewer.click();
+  expect(app.partnerWrites.at(-1)).toEqual({ reviewerPresetId: null, reviewerPresetIds: [] });
   await page.getByRole("option", { name: /@Astra/ }).click();
+  await userEvent.keyboard("{Escape}");
   await expect.element(hint).toBeVisible();
   await page.getByRole("button", { name: "Delete preset" }).first().click();
   await expect.element(developer).toHaveTextContent("Auto (current chat model)");

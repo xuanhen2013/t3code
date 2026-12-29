@@ -5,6 +5,8 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { isValidPresetAlias, type ModelPreset } from "@t3tools/contracts/settings";
+import { reviewerPresets } from "@t3tools/contracts/taskLoop";
+import { ReviewerPicker } from "../taskLoop/ReviewerPicker";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { normalizePresetAlias } from "@t3tools/shared/modelPresets";
 import { useGT } from "gt-react";
@@ -65,51 +67,54 @@ function DefaultPartners({ environmentId }: { environmentId: EnvironmentId }) {
   const locked = (field: keyof typeof taskLoopDefaults) =>
     !canWrite || isManagedSettingPath(policy, `taskLoopDefaults.${field}`);
   const developer = modelPresets.find((preset) => preset.id === taskLoopDefaults.developerPresetId);
-  const reviewer = modelPresets.find((preset) => preset.id === taskLoopDefaults.reviewerPresetId);
+  const { reviewerPresetIds } = reviewerPresets(taskLoopDefaults);
+  const same =
+    developer &&
+    modelPresets.some(
+      (p) =>
+        reviewerPresetIds.includes(p.id) &&
+        presetsShareModelOrProvider(developer, p, providers, providerInstances),
+    );
   const reviewLabel = gt`Review mode`;
-  const partners = [
-    {
-      field: "developerPresetId",
-      label: gt`Developer`,
-      automatic: gt`Auto (current chat model)`,
-      selected: developer,
-    },
-    {
-      field: "reviewerPresetId",
-      label: gt`Reviewer`,
-      automatic: gt`Auto (prefer a different model family)`,
-      selected: reviewer,
-    },
-  ] as const;
+  const automatic = gt`Auto (current chat model)`;
+  const developerLabel = gt`Developer`;
   return (
     <SettingsSection id="default-partners" title={gt`Default development and review partners`}>
       <div className="@container space-y-3 px-3 py-3 sm:px-4">
         <div className="grid min-w-0 gap-3 @[500px]:grid-cols-2 @[720px]:grid-cols-3">
-          {partners.map(({ field, label, automatic, selected }) => (
-            <div key={field} className="min-w-0 space-y-1.5">
-              <div className="text-xs font-medium">{label}</div>
-              <Select
-                value={selected?.id ?? ""}
-                disabled={locked(field) || modelPresets.length === 0}
-                onValueChange={(id) => {
-                  if (id !== null) update({ taskLoopDefaults: { [field]: id || null } });
-                }}
+          <div className="min-w-0 space-y-1.5">
+            <div className="text-xs font-medium">{developerLabel}</div>
+            <Select
+              value={developer?.id ?? ""}
+              disabled={locked("developerPresetId") || modelPresets.length === 0}
+              onValueChange={(id) => {
+                if (id !== null) update({ taskLoopDefaults: { developerPresetId: id || null } });
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label={developerLabel}
+                title={developer?.model ?? automatic}
               >
-                <SelectTrigger size="sm" aria-label={label} title={selected?.model ?? automatic}>
-                  <SelectValue>{selected ? `@${selected.alias}` : automatic}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value="">{automatic}</SelectItem>
-                  {modelPresets.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id} label={preset.alias}>
-                      <span className="font-medium">@{preset.alias}</span>
-                      <span className="ms-2 text-xs text-muted-foreground">{preset.model}</span>
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          ))}
+                <SelectValue>{developer ? `@${developer.alias}` : automatic}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="">{automatic}</SelectItem>
+                {modelPresets.map((preset) => (
+                  <SelectItem key={preset.id} value={preset.id} label={preset.alias}>
+                    <span className="font-medium">@{preset.alias}</span>
+                    <span className="ms-2 text-xs text-muted-foreground">{preset.model}</span>
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <ReviewerPicker
+            presets={modelPresets}
+            config={taskLoopDefaults}
+            locked={locked("reviewerPresetIds")}
+            onChange={(patch) => update({ taskLoopDefaults: patch })}
+          />
           <div className="min-w-0 space-y-1.5 @[500px]:col-span-2 @[720px]:col-span-1">
             <div className="text-xs font-medium">{reviewLabel}</div>
             <RadioGroup
@@ -136,9 +141,7 @@ function DefaultPartners({ environmentId }: { environmentId: EnvironmentId }) {
         </div>
         {modelPresets.length === 0 ? (
           <p className="text-xs text-muted-foreground">{gt`Add a preset below to choose a development or review partner.`}</p>
-        ) : developer &&
-          reviewer &&
-          presetsShareModelOrProvider(developer, reviewer, providers, providerInstances) ? (
+        ) : same ? (
           <p
             role="status"
             className="text-xs text-muted-foreground"

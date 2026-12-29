@@ -31,6 +31,7 @@ import {
   ServerSettings,
   withIdleCompaction,
 } from "@t3tools/contracts/settings";
+import { reviewerPresets } from "@t3tools/contracts/taskLoop";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -571,6 +572,14 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    taskLoopDefaults:
+      patch.taskLoopDefaults?.reviewerPresetId !== undefined ||
+      patch.taskLoopDefaults?.reviewerPresetIds !== undefined
+        ? {
+            ...next.taskLoopDefaults,
+            ...reviewerPresets(patch.taskLoopDefaults, current.taskLoopDefaults),
+          }
+        : next.taskLoopDefaults,
     disabledAgentMcpServers: setAgentMcpServerOff
       ? setMembership(
           next.disabledAgentMcpServers,

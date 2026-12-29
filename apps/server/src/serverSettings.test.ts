@@ -167,6 +167,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(loaded.taskLoopDefaults, {
           developerPresetId: legacy.id,
           reviewerPresetId: null,
+          reviewerPresetIds: [],
           reviewMode: "manual",
         });
         assert.equal(yield* fs.readFileString(config.settingsPath), raw);
@@ -215,8 +216,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(paired.taskLoopDefaults, {
           developerPresetId: first.id,
           reviewerPresetId: other.id,
+          reviewerPresetIds: [other.id],
           reviewMode: "manual",
         });
+        const ordered = yield* service.updateSettings({
+          taskLoopDefaults: { reviewerPresetIds: [first.id, other.id] },
+        });
+        assert.equal(ordered.taskLoopDefaults.reviewerPresetId, first.id);
+        assert.deepEqual(ordered.taskLoopDefaults.reviewerPresetIds, [first.id, other.id]);
+        const single = yield* service.updateSettings({
+          taskLoopDefaults: { reviewerPresetId: other.id },
+        });
+        assert.deepEqual(single.taskLoopDefaults.reviewerPresetIds, [other.id]);
         yield* service.updateSettings({ modelPresets: [renamed] });
         yield* service.updateSettings({
           providerInstances: {
@@ -232,6 +243,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(saved.taskLoopDefaults, {
           developerPresetId: first.id,
           reviewerPresetId: null,
+          reviewerPresetIds: [],
           reviewMode: "manual",
         });
 
@@ -251,6 +263,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(reloaded.taskLoopDefaults, {
           developerPresetId: null,
           reviewerPresetId: null,
+          reviewerPresetIds: [],
           reviewMode: "manual",
         });
         const stale = yield* service.updateSettings({
@@ -297,6 +310,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   const savedDefaults = {
     developerPresetId: savedDeveloperPreset.id,
     reviewerPresetId: savedReviewerPreset.id,
+    reviewerPresetIds: [savedReviewerPreset.id, savedDeveloperPreset.id],
     reviewMode: "manual" as const,
   };
   const managedPreset = {
@@ -307,12 +321,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   const managedDefaults = {
     developerPresetId: managedPreset.id,
     reviewerPresetId: managedPreset.id,
+    reviewerPresetIds: [managedPreset.id],
     reviewMode: "auto" as const,
   };
   const hiddenDefaults = {
     ...savedDefaults,
     developerPresetId: null,
     reviewerPresetId: null,
+    reviewerPresetIds: [],
   };
 
   it.effect.each([
@@ -327,6 +343,20 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       presets: [],
       lockedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
       expectedDefaults: DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
+    },
+    {
+      name: "an unavailable locked reviewer panel",
+      presets: [managedPreset],
+      lockedDefaults: {
+        ...managedDefaults,
+        reviewerPresetId: null,
+        reviewerPresetIds: ["offline", managedPreset.id],
+      },
+      expectedDefaults: {
+        ...managedDefaults,
+        reviewerPresetId: "offline",
+        reviewerPresetIds: ["offline", managedPreset.id],
+      },
     },
     {
       name: "locked presets without locked task loop defaults",

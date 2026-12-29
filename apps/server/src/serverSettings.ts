@@ -1,6 +1,6 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
@@ -27,6 +27,7 @@ import {
   withIdleCompaction,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
+import { reviewerPresets } from "@t3tools/contracts/taskLoop";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -168,18 +169,35 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
 function withValidPresetReferences(
   settings: ServerSettings,
   presets = settings.modelPresets,
+  preserveReviewers = false,
 ): ServerSettings {
   const defaults = settings.taskLoopDefaults;
   const resolve = (id: string | null) =>
     id !== null && presets.some((preset) => preset.id === id) ? id : null;
   const developerPresetId = resolve(defaults.developerPresetId);
-  const reviewerPresetId = resolve(defaults.reviewerPresetId);
+  const reviewerPresetIds = reviewerPresets(defaults).reviewerPresetIds.filter(
+    (id) => preserveReviewers || resolve(id) !== null,
+  );
+  const reviewerPresetId = reviewerPresetIds[0] ?? null;
   if (
     developerPresetId === defaults.developerPresetId &&
-    reviewerPresetId === defaults.reviewerPresetId
+    reviewerPresetId === defaults.reviewerPresetId &&
+    (defaults.reviewerPresetIds ?? []).length === reviewerPresetIds.length
   )
     return settings;
-  return { ...settings, taskLoopDefaults: { ...defaults, developerPresetId, reviewerPresetId } };
+  return {
+    ...settings,
+    taskLoopDefaults: { ...defaults, developerPresetId, reviewerPresetId, reviewerPresetIds },
+  };
+}
+
+// Never turn a locked, temporarily missing preset into automatic selection.
+function effectivePresetReferences(settings: ServerSettings, policy?: ManagedPolicySummary) {
+  return withValidPresetReferences(
+    settings,
+    settings.modelPresets,
+    isManagedSettingPath(policy, "taskLoopDefaults.reviewerPresetIds"),
+  );
 }
 
 const normalizeServerSettings = (
@@ -488,7 +506,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(
-    withValidPresetReferences(initialSettings),
+    effectivePresetReferences(initialSettings, managedPolicy),
   );
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
@@ -504,7 +522,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         if (guard && !guard(current)) return resolveTextGenerationProvider(current);
         return yield* update(current).pipe(
           Effect.flatMap(normalizeServerSettings),
-          Effect.map(withValidPresetReferences),
+          Effect.map((settings) => effectivePresetReferences(settings, managedPolicy)),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
@@ -599,7 +617,7 @@ const decodeProviderInstanceIdExit = Schema.decodeUnknownExit(ProviderInstanceId
 export const readServerSettingsFromDisk = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
-  const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
+  const { settings: managed, summary } = yield* ManagedPolicy.ManagedPolicy;
   const settings = yield* fs.readFileString(settingsPath).pipe(
     Effect.map((raw) => decodeSettingsFile(raw, managed).settings),
     Effect.catch((error) =>
@@ -608,7 +626,7 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
       ),
     ),
   );
-  return withValidPresetReferences(managed.applyLocks(settings));
+  return effectivePresetReferences(managed.applyLocks(settings), summary);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
@@ -1284,14 +1302,17 @@ const make = Effect.gen(function* () {
   } = yield* ManagedPolicy.ManagedPolicy;
   // A lock can hide user presets or supply its own. Keep references to either on disk.
   const normalizeStoredPresets = (settings: ServerSettings) =>
-    withValidPresetReferences(settings, [
-      ...settings.modelPresets,
-      ...managed.applyLocks(settings).modelPresets,
-    ]);
+    withValidPresetReferences(
+      settings,
+      [...settings.modelPresets, ...managed.applyLocks(settings).modelPresets],
+      managed.lockedPaths.includes("modelPresets"),
+    );
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(withValidPresetReferences(managed.applyLocks(settings))),
+      managedProviders.applyLimits(
+        effectivePresetReferences(managed.applyLocks(settings), managedPolicy),
+      ),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);

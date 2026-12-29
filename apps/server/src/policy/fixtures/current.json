@@ -64,7 +64,12 @@
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
     "taskLoopDefaults": {
-      "value": { "developerPresetId": null, "reviewerPresetId": null, "reviewMode": "auto" },
+      "value": {
+        "developerPresetId": null,
+        "reviewerPresetId": null,
+        "reviewerPresetIds": [],
+        "reviewMode": "auto"
+      },
       "locked": true
     },
     "modelPresets": { "value": [], "locked": true },

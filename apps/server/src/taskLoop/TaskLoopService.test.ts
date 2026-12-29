@@ -61,6 +61,7 @@ import * as TaskLoopReactor from "./TaskLoopReactor.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
 import { giteeRemote } from "./TaskLoopEvidence.ts";
 import { digest } from "./TaskLoopState.ts";
+import { mergeChallenges, mergeFindings } from "./TaskLoopReview.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 
 const projectId = ProjectId.make("project:task-loop-test");
@@ -69,6 +70,9 @@ const developerId = ProviderInstanceId.make("codex");
 const reviewerId = ProviderInstanceId.make("claude");
 const developerSelection = { instanceId: developerId, model: "gpt-5.4" } as const;
 const reviewerSelection = { instanceId: reviewerId, model: "claude-test" } as const;
+const secondSelection = { instanceId: developerId, model: "gemini-test" } as const;
+const thirdSelection = { instanceId: developerId, model: "opus-test" } as const;
+const panelIds = ["reviewer", "second", "third"] as const;
 const at = "2026-10-01T00:00:00.000Z";
 const decodeBaseline = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -106,6 +110,7 @@ type ChallengeInput = Parameters<
 >[0];
 
 interface FixtureOptions {
+  readonly panel?: boolean;
   readonly checkCommand?: string;
   readonly redirectedGiteePushes?: Array<readonly string[]>;
   readonly antigravity?: { readonly models: ServerProvider["models"]; readonly passive: boolean };
@@ -118,10 +123,12 @@ interface FixtureOptions {
   readonly challengeGeneration?: NonNullable<ProviderTextGeneration["generateTaskLoopChallenge"]>;
   readonly maxRuntimeMode?: RuntimeMode;
   readonly lockedSettings?: readonly string[];
+  readonly allowedDrivers?: readonly [ProviderDriverKind, ...ProviderDriverKind[]];
   readonly failFirstExecutionDispatch?: boolean;
   readonly taskLoopDefaults?: {
     readonly developerPresetId: string | null;
     readonly reviewerPresetId: string | null;
+    readonly reviewerPresetIds?: readonly string[];
     readonly reviewMode: "auto" | "manual";
   };
   readonly scriptedTurns?: Array<McpToolkitSupport.ScriptedStartedTurn>;
@@ -155,6 +162,14 @@ const makeProvider = (
     checkedAt: at,
     models: antigravity?.models ?? [
       { slug: selection.model, name: selection.model, isCustom: false, capabilities: null },
+      ...(options.panel && selection.instanceId === developerId
+        ? [secondSelection, thirdSelection].map(({ model }) => ({
+            slug: model,
+            name: model,
+            isCustom: false,
+            capabilities: null,
+          }))
+        : []),
     ],
     slashCommands: [],
     skills: [],
@@ -292,6 +307,17 @@ const makeFixtureLayer = (
         model: "claude-test",
         options: [],
       },
+      ...(options.panel
+        ? [secondSelection, thirdSelection, secondSelection].map(
+            ({ instanceId, model }, index) => ({
+              id: ["second", "third", "duplicate"][index]!,
+              alias: ["Second", "Third", "Duplicate"][index]!,
+              providerInstanceId: instanceId,
+              model,
+              options: [],
+            }),
+          )
+        : []),
     ],
   } as const;
   const base = McpToolkitSupport.makeMcpTestBaseLayer({
@@ -332,7 +358,9 @@ const makeFixtureLayer = (
   const store = storeLayer.pipe(Layer.provideMerge(base));
   const agentLayer = TaskLoopAgents.layer.pipe(Layer.provide(registry));
   const managedSettings =
-    options.maxRuntimeMode === undefined && !options.lockedSettings?.length
+    options.maxRuntimeMode === undefined &&
+    !options.lockedSettings?.length &&
+    !options.allowedDrivers
       ? Layer.empty
       : Layer.effect(
           ServerSettings.ServerSettingsService,
@@ -342,9 +370,12 @@ const makeFixtureLayer = (
               managedPolicy: {
                 organization: "Task loop test",
                 lockedSettings: [...(options.lockedSettings ?? [])],
-                ...(options.maxRuntimeMode === undefined
-                  ? {}
-                  : { limits: { maxRuntimeMode: options.maxRuntimeMode } }),
+                limits: {
+                  ...(options.maxRuntimeMode ? { maxRuntimeMode: options.maxRuntimeMode } : {}),
+                  ...(options.allowedDrivers
+                    ? { providers: { allowedDrivers: options.allowedDrivers } }
+                    : {}),
+                },
               },
             }),
           ),
@@ -1126,7 +1157,7 @@ it.live.each([
       questions: [{ ...output.questions[0], selectedOptionId: "canonical" }],
     }),
   },
-])("marks $description failed without creating an execution thread", ({ response }) =>
+])("pauses on $description without creating an execution thread", ({ response }) =>
   withFixture({ response }, ({ workspace, calls }) =>
     Effect.gen(function* () {
       yield* seed(workspace);
@@ -1139,10 +1170,11 @@ it.live.each([
         config: { useWorktree: false },
       });
       const failed = yield* settled(service, started.id);
-      expect(failed.phase).toBe("failed");
+      expect(failed.phase).toBe("paused");
       expect(failed.statusReason.code).toBe("invalid_output");
       expect(failed.executionThreadId).toBeNull();
-      expect(yield* store.challengeDraft(failed.id)).toBeUndefined();
+      expect(yield* store.challengeDraft(failed.id)).toBe("DRAFT-FAILED");
+      expect(failed.reviewPanel).toMatchObject([{ stage: "challenge", status: "failed" }]);
       expect(calls).toHaveLength(1);
     }),
   ),
@@ -1197,11 +1229,11 @@ it.live.each([false, true])(
               },
             },
             config,
-            true,
           );
         const resolved = yield* resolve("unseen", [level("xhigh")]);
         expect(resolved.developerSelection.options).toEqual([level("xhigh")]);
-        expect(resolved.reviewerSelection?.options).toEqual([level("high")]);
+        expect(resolved.reviewerSelection).toBeNull();
+        expect((yield* resolve("plain", [])).reviewerSelection?.options).toEqual([level("high")]);
         for (const invalid of [
           resolve("unseen", [level("low"), level("high")]),
           resolve("unseen", [level("bogus")]),
@@ -1217,7 +1249,7 @@ it.live.each([false, true])(
         const started = yield* service.challenge({
           requestId: "cold-antigravity",
           sourceThreadId: sourceId,
-          config: { ...config, developerPresetId: "developer" },
+          config: { ...config, developerPresetId: "reviewer" },
         });
         expect((yield* settled(service, started.id)).phase).toBe("awaiting_card");
         expect(calls).toMatchObject([
@@ -1411,7 +1443,7 @@ it.live("does not log the challenge prompt on success or a provider failure", ()
         sourceThreadId: sourceId,
       });
       const failed = yield* settled(service, second.id);
-      expect(failed).toMatchObject({ phase: "failed", statusReason: { code: "challenge_failed" } });
+      expect(failed).toMatchObject({ phase: "paused", statusReason: { code: "challenge_failed" } });
       expect(calls).toHaveLength(2);
       expect(calls[0]!.input.prompt).toContain("SOURCE-NOISE-0");
       const printed = logs.join("\n");
@@ -2474,9 +2506,11 @@ it.live(
 );
 
 const managedTaskLoopOptions = {
+  panel: true,
   taskLoopDefaults: {
     developerPresetId: "developer",
     reviewerPresetId: "reviewer",
+    reviewerPresetIds: ["reviewer"],
     reviewMode: "manual",
   },
 } as const;
@@ -2494,6 +2528,12 @@ const managedTaskLoopCases = [
     lockedSettings: ["taskLoopDefaults.reviewerPresetId", "taskLoopDefaults.reviewMode"],
     developerLocked: false,
   },
+  {
+    ...managedTaskLoopOptions,
+    name: "reviewer list and review mode leaves",
+    lockedSettings: ["taskLoopDefaults.reviewerPresetIds", "taskLoopDefaults.reviewMode"],
+    developerLocked: false,
+  },
 ] as const;
 
 it.live.each(managedTaskLoopCases)("uses managed defaults for recipes: $name", (policy) =>
@@ -2508,7 +2548,7 @@ it.live.each(managedTaskLoopCases)("uses managed defaults for recipes: $name", (
       });
       const old = yield* settled(service, seedRun.id);
       const override = {
-        developerPresetId: "reviewer",
+        developerPresetId: "second",
         reviewerPresetId: "developer",
         reviewMode: "auto",
       } as const;
@@ -2540,9 +2580,9 @@ it.live.each(managedTaskLoopCases)("uses managed defaults for recipes: $name", (
           phase: "awaiting_card",
           config: {
             ...managedTaskLoopOptions.taskLoopDefaults,
-            developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+            developerPresetId: policy.developerLocked ? "developer" : "second",
           },
-          developerSelection: policy.developerLocked ? developerSelection : reviewerSelection,
+          developerSelection: policy.developerLocked ? developerSelection : secondSelection,
           reviewerSelection,
         });
         expect(calls.at(-1)).toMatchObject({
@@ -2572,8 +2612,9 @@ it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name",
         config: managedTaskLoopOptions.taskLoopDefaults,
       });
       const forbidden = [
-        ...(policy.developerLocked ? [{ developerPresetId: "reviewer" } as const] : []),
+        ...(policy.developerLocked ? [{ developerPresetId: "second" } as const] : []),
         { reviewerPresetId: "developer" },
+        { reviewerPresetIds: ["reviewer", "third"] },
         { reviewMode: "auto" },
       ] as const;
       for (const config of forbidden) {
@@ -2604,7 +2645,7 @@ it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name",
         card: { title: "Allowed task card edit" },
         config: {
           deliveryTarget: "gitee_push",
-          ...(policy.developerLocked ? {} : { developerPresetId: "reviewer" }),
+          ...(policy.developerLocked ? {} : { developerPresetId: "second" }),
         },
         answers: [{ id: "lock-scope", selectedOptionId: "canonical", customNote: null }],
       });
@@ -2612,7 +2653,7 @@ it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name",
         card: { title: "Allowed task card edit", deliveryTarget: "gitee_push" },
         config: {
           ...managedTaskLoopOptions.taskLoopDefaults,
-          developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+          developerPresetId: policy.developerLocked ? "developer" : "second",
         },
       });
       let prior = updated;
@@ -2633,7 +2674,7 @@ it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name",
         expectedRevision: prior.revision,
         config: {
           ...managedTaskLoopOptions.taskLoopDefaults,
-          developerPresetId: policy.developerLocked ? "developer" : "reviewer",
+          developerPresetId: policy.developerLocked ? "developer" : "second",
         },
       });
       const launched = yield* service.launch({
@@ -2642,7 +2683,7 @@ it.live.each(managedTaskLoopCases)("enforces managed defaults on writes: $name",
       });
       expect(launched).toMatchObject({
         phase: "developing",
-        developerSelection: policy.developerLocked ? developerSelection : reviewerSelection,
+        developerSelection: policy.developerLocked ? developerSelection : secondSelection,
       });
     }),
   ),
@@ -2659,7 +2700,12 @@ it.live("dismisses a failed run without affecting a newer active run from the sa
         sourceThreadId: sourceId,
         config: { useWorktree: false },
       });
-      const failed = yield* settled(service, started.id);
+      const paused = yield* settled(service, started.id);
+      // A pre-panel server stored failed challenges as terminal rows.
+      const failed = yield* store.save(
+        { ...paused, phase: "failed", revision: paused.revision + 1 },
+        paused.revision,
+      );
       expect(failed).toMatchObject({
         phase: "failed",
         badge: { color: "amber", needsAttention: true },
@@ -2732,6 +2778,469 @@ const repoFixture = (workspace: string) =>
     return { fs, path, service, runGit, write, read };
   });
 
+it("merges bounded plan fields and counts distinct voters before cutting the question list", () => {
+  const question = (id: string, text: string) => ({ ...output.questions[0]!, id, question: text });
+  const lines = Array.from({ length: 32 }, (_, i) => "Check " + i);
+  const anchors = Array.from({ length: 24 }, (_, i) => ({
+    path: "src/lock.ts",
+    line: i + 1,
+    note: "Lock",
+  }));
+  const merged = mergeChallenges([
+    {
+      ...output,
+      questions: [
+        question("q1", "Private?"),
+        question("q2", "Who owns it?"),
+        question("q3", "When?"),
+        question("q4", "What else?"),
+      ],
+    },
+    {
+      card: {
+        ...output.card,
+        title: "Secondary",
+        nonGoals: lines,
+        acceptance: lines,
+        codeAnchors: anchors,
+      },
+      questions: [
+        question("q1", "WHO   owns it？"),
+        question("q2", "Why?"),
+        question("q3", "Why!"),
+      ],
+    },
+    { ...output, questions: [question("q1", "Why?"), question("q2", "Who owns it")] },
+  ]);
+  expect(merged.card.title).toBe(output.card.title);
+  expect(merged.card.nonGoals).toEqual([...output.card.nonGoals, ...lines.slice(0, 31)]);
+  expect(merged.card.acceptance).toEqual([...output.card.acceptance, ...lines.slice(0, 31)]);
+  expect(merged.card.codeAnchors).toEqual([...output.card.codeAnchors, ...anchors.slice(0, 23)]);
+  expect(merged.questions).toMatchObject([
+    { question: "Who owns it?", consensusCount: 3 },
+    { question: "Why?", consensusCount: 2 },
+    { question: "Private?" },
+    { question: "When?" },
+  ]);
+  expect(new Set(merged.questions.map((q) => q.id)).size).toBe(4);
+});
+
+it("clusters only nearby findings on the same file side, preserves decisions and ranks consensus first", () => {
+  const base = {
+    ...defect,
+    id: "a",
+    kind: "defect",
+    severity: "medium",
+    side: "new",
+    line: 1,
+    endLine: 5,
+    snapshotId: "tree",
+    round: 1,
+    cardRevision: 1,
+    reviewerSelection,
+    disposition: "open",
+  } as const;
+  const decision = { ...base, kind: "decision", optionA: "A", optionB: "B" } as const;
+  const merged = mergeFindings([
+    [base, { ...base, id: "old", side: "old", severity: "high" }, { ...decision, id: "choice" }],
+    [
+      {
+        ...base,
+        id: "b",
+        reviewerSelection: secondSelection,
+        line: 10,
+        endLine: 11,
+        severity: "low",
+        title: "Same defect",
+      },
+      {
+        ...base,
+        id: "c",
+        reviewerSelection: secondSelection,
+        line: 17,
+        endLine: 18,
+        severity: "high",
+      },
+      { ...base, id: "d", reviewerSelection: secondSelection, path: "other.ts" },
+      { ...decision, id: "different-choice", reviewerSelection: secondSelection, optionB: "C" },
+    ],
+    [
+      {
+        ...base,
+        id: "e",
+        reviewerSelection: thirdSelection,
+        kind: "drift",
+        title: "WRONG ANSWER!",
+      },
+      { ...base, id: "f", reviewerSelection: thirdSelection, kind: "drift", title: "Wrong answer" },
+    ],
+  ]);
+  expect(merged.map((f) => f.id)).toEqual(["a", "old", "c", "choice", "d", "different-choice"]);
+  expect(merged[0]?.reviewers).toEqual([reviewerSelection, secondSelection, thirdSelection]);
+  expect(merged[0]?.severity).toBe("medium");
+});
+
+it.live(
+  "runs isolated challenges concurrently in preset order, deduplicates aliases and preserves receipts in SQLite",
+  () =>
+    Effect.gen(function* () {
+      const secondStarted = yield* Deferred.make<void>();
+      return yield* withFixture(
+        {
+          panel: true,
+          challengeGeneration: (input) =>
+            Effect.gen(function* () {
+              const primary = input.modelSelection.model === reviewerSelection.model;
+              if (primary) yield* Deferred.await(secondStarted);
+              else yield* Deferred.succeed(secondStarted, undefined);
+              return JSON.stringify(
+                primary
+                  ? output
+                  : {
+                      card: {
+                        ...output.card,
+                        title: "Later",
+                        acceptance: [...output.card.acceptance, "Release the lock"],
+                      },
+                      questions: [
+                        { ...output.questions[0], question: "WHAT should the lock cover？" },
+                      ],
+                    },
+              );
+            }),
+        },
+        ({ workspace, calls }) =>
+          Effect.gen(function* () {
+            yield* seed(workspace);
+            const service = yield* TaskLoopService.TaskLoopService;
+            const fs = yield* FileSystem.FileSystem;
+            const started = yield* service.challenge({
+              requestId: "cross-challenge",
+              sourceThreadId: sourceId,
+              config: { reviewerPresetIds: ["reviewer", "second", "duplicate"] },
+            });
+            expect(started.reviewerSelections).toMatchObject([reviewerSelection, secondSelection]);
+            expect(started.config.reviewerPresetId).toBe("reviewer");
+            const ready = yield* settled(service, started.id);
+            expect(ready).toMatchObject({
+              phase: "awaiting_card",
+              reviewerSelection,
+              card: {
+                title: output.card.title,
+                acceptance: [...output.card.acceptance, "Release the lock"],
+              },
+              questions: [{ id: "lock-scope", consensusCount: 2, selectedOptionId: null }],
+              reviewPanel: [
+                { stage: "challenge", selection: reviewerSelection, status: "succeeded" },
+                { stage: "challenge", selection: secondSelection, status: "succeeded" },
+              ],
+            });
+            expect(calls).toHaveLength(2);
+            expect(new Set(calls.map(({ input }) => input.cwd)).size).toBe(2);
+            expect(new Set(calls.map(({ input }) => input.prompt)).size).toBe(1);
+            for (const { input } of calls) expect(yield* fs.exists(input.cwd)).toBe(false);
+            const saved = yield* reopenStore(
+              Effect.flatMap(TaskLoopStore.TaskLoopStore, (store) => store.get(ready.id)),
+            );
+            expect(saved).toEqual(ready);
+            const oldClient = yield* service.updateCard({
+              ...cas(ready),
+              config: { reviewerPresetId: "third" },
+            });
+            expect(oldClient.config.reviewerPresetIds).toEqual(["third"]);
+            const cleared = yield* service.updateCard({
+              ...cas(oldClient),
+              config: { reviewerPresetIds: [] },
+            });
+            expect(cleared.config.reviewerPresetId).toBeNull();
+          }),
+      );
+    }),
+);
+
+it.live("rejects a disallowed panel member before any sibling sees the challenge", () =>
+  withFixture(
+    { panel: true, allowedDrivers: [ProviderDriverKind.make("codex")] },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const rejected = yield* service.challenge({
+          requestId: "forbidden-panel",
+          sourceThreadId: sourceId,
+          config: { reviewerPresetIds: ["second", "reviewer"] },
+        });
+        expect(rejected).toMatchObject({
+          phase: "paused",
+          statusReason: { code: "permission_denied" },
+        });
+        expect(calls).toHaveLength(0);
+        const saved = yield* service.updateCard({
+          ...cas(rejected),
+          config: { reviewerPresetIds: [] },
+        });
+        const ready = yield* settled(service, (yield* service.resume(cas(saved))).id);
+        expect(ready.reviewerSelections).toMatchObject([secondSelection]);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.instanceId).toBe(developerId);
+      }),
+  ),
+);
+
+it.live(
+  "rejects missing presets and excludes the developer and unavailable reviewers without substituting a provider",
+  () =>
+    withFixture({ panel: true, disabledReviewer: true }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const missing = yield* service.challenge({
+          requestId: "missing-reviewer",
+          sourceThreadId: sourceId,
+          config: { reviewerPresetIds: ["second", "missing"] },
+        });
+        expect(missing).toMatchObject({
+          phase: "paused",
+          statusReason: { code: "preset_missing" },
+        });
+        expect(calls).toHaveLength(0);
+        const changed = yield* service.updateCard({
+          ...cas(missing),
+          config: { reviewerPresetIds: ["reviewer", "developer", "second"] },
+        });
+        const ready = yield* settled(service, (yield* service.resume(cas(changed))).id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          reviewerSelection: secondSelection,
+          reviewerSelections: [secondSelection],
+          reviewPanel: [
+            { selection: reviewerSelection, status: "failed" },
+            { selection: developerSelection, status: "failed" },
+            { selection: secondSelection, status: "succeeded" },
+          ],
+        });
+        expect(calls).toHaveLength(1);
+      }),
+    ),
+);
+
+it.live("falls back to the first valid plan and pauses when the whole challenge panel fails", () =>
+  withFixture(
+    {
+      panel: true,
+      challengeGeneration: ({ modelSelection }) =>
+        Effect.succeed(
+          modelSelection.model === secondSelection.model
+            ? JSON.stringify(output)
+            : modelSelection.model === thirdSelection.model
+              ? JSON.stringify({
+                  ...output,
+                  questions: [{ ...output.questions[0], consensusCount: 3 }],
+                })
+              : "bad json",
+        ),
+    },
+    ({ workspace }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const first = yield* service.challenge({
+          requestId: "all-invalid",
+          sourceThreadId: sourceId,
+          config: { reviewerPresetIds: ["reviewer", "third"] },
+        });
+        const failed = yield* settled(service, first.id);
+        expect(failed).toMatchObject({
+          phase: "paused",
+          statusReason: { code: "invalid_output" },
+          card: null,
+          reviewPanel: [{ status: "failed" }, { status: "failed" }],
+        });
+        const saved = yield* service.updateCard({
+          ...cas(failed),
+          config: { reviewerPresetIds: panelIds },
+        });
+        const ready = yield* settled(service, (yield* service.resume(cas(saved))).id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          card: output.card,
+          reviewPanel: [{ status: "failed" }, { status: "succeeded" }, { status: "failed" }],
+        });
+        expect(ready.questions[0]?.consensusCount).toBeUndefined();
+      }),
+  ),
+);
+
+it.live(
+  "keeps both stages' receipts and delivers low-only consensus without rework after a challenge timeout",
+  () =>
+    withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        challengeGeneration: ({ modelSelection, prompt }) => {
+          if (prompt.includes("Review this immutable unified diff"))
+            return Effect.succeed(JSON.stringify({ findings: [{ ...defect, severity: "low" }] }));
+          return modelSelection.model === reviewerSelection.model
+            ? Effect.never
+            : Effect.succeed(JSON.stringify(output));
+        },
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const started = yield* service.challenge({
+            requestId: "cross-stage",
+            sourceThreadId: sourceId,
+            config: { reviewerPresetIds: panelIds, reviewMode: "manual", useWorktree: false },
+          });
+          const ready = yield* settled(service, started.id);
+          expect(ready.questions[0]?.consensusCount).toBe(2);
+          const confirmed = yield* confirmCard(service, ready);
+          const run = yield* service.launch(cas(confirmed));
+          yield* write("feature.ts", "export const value = 0;\n");
+          const result = yield* finishRound(run);
+          expect(result).toMatchObject({
+            phase: "awaiting_decision",
+            statusReason: { code: "ready_to_commit" },
+            autoFixCounts: { total: 0 },
+            findings: [
+              { severity: "low", reviewers: [reviewerSelection, secondSelection, thirdSelection] },
+            ],
+            reviewPanel: [
+              { stage: "challenge", status: "timed_out" },
+              { stage: "challenge", status: "succeeded" },
+              { stage: "challenge", status: "succeeded" },
+              { stage: "review", status: "succeeded" },
+              { stage: "review", status: "succeeded" },
+              { stage: "review", status: "succeeded" },
+            ],
+          });
+          expect(calls).toHaveLength(6);
+        }).pipe(Effect.provideService(TaskLoopAgents.ReviewTimeout, "200 millis")),
+    ),
+);
+
+it.live(
+  "reviews one immutable diff concurrently and keeps a secondary decision and consensus through a mode change",
+  () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let count = 0;
+      return yield* withFixture(
+        {
+          ...cleanReview,
+          panel: true,
+          challengeGeneration: ({ modelSelection }) =>
+            Effect.gen(function* () {
+              count++;
+              if (count === 3) yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+              const findings =
+                modelSelection.model === reviewerSelection.model
+                  ? [{ ...defect, severity: "medium" }]
+                  : modelSelection.model === secondSelection.model
+                    ? [
+                        { ...defect, line: 6, title: "Higher severity" },
+                        {
+                          ...defect,
+                          kind: "decision",
+                          severity: "low",
+                          optionA: "Keep",
+                          optionB: "Remove",
+                        },
+                      ]
+                    : [{ ...defect, line: 99 }];
+              return JSON.stringify({ findings });
+            }),
+        },
+        ({ workspace, calls }) =>
+          Effect.gen(function* () {
+            const { service, write, fs } = yield* repoFixture(workspace);
+            const store = yield* TaskLoopStore.TaskLoopStore;
+            const run = yield* service.launch({
+              ...directInput("parallel-review"),
+              config: { reviewerPresetIds: panelIds },
+            });
+            yield* write("feature.ts", "const value = 0;\n".repeat(6));
+            const worker = yield* finishRound(run).pipe(Effect.forkScoped);
+            yield* Deferred.await(entered);
+            const reviewing = (yield* store.get(run.id))!;
+            expect(reviewing.phase).toBe("reviewing");
+            expect(new Set(calls.map(({ input }) => input.cwd)).size).toBe(3);
+            expect(new Set(calls.map(({ input }) => input.prompt)).size).toBe(1);
+            for (const { input } of calls) {
+              expect(input.prompt).not.toContain("SOURCE-NOISE");
+              expect(input.prompt).toContain("const value = 0;");
+              expect(yield* fs.readDirectory(input.cwd)).toEqual([]);
+            }
+            yield* service.setReviewMode({ ...cas(reviewing), reviewMode: "manual" });
+            yield* Deferred.succeed(release, undefined);
+            const result = yield* Fiber.join(worker);
+            expect(result).toMatchObject({
+              phase: "awaiting_decision",
+              statusReason: { code: "review_decision" },
+              config: { reviewMode: "manual" },
+              findings: [
+                {
+                  severity: "high",
+                  title: "Higher severity",
+                  reviewers: [reviewerSelection, secondSelection],
+                },
+                { kind: "decision", optionA: "Keep", optionB: "Remove" },
+              ],
+              reviewPanel: [{ status: "succeeded" }, { status: "succeeded" }, { status: "failed" }],
+            });
+            expect(new Set(result.findings?.map((f) => f.id)).size).toBe(2);
+            for (const { input } of calls) expect(yield* fs.exists(input.cwd)).toBe(false);
+          }),
+      );
+    }),
+);
+
+it.live.each([false, true])(
+  "isolates invalid JSON and timeouts without granting an unreviewed delivery (one success: %s)",
+  (success) =>
+    withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        challengeGeneration: ({ modelSelection }) =>
+          modelSelection.model === reviewerSelection.model
+            ? Effect.never
+            : Effect.succeed(
+                success && modelSelection.model === thirdSelection.model
+                  ? cleanReview.response
+                  : "not-json",
+              ),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write, fs } = yield* repoFixture(workspace);
+          const run = yield* service.launch({
+            ...directInput("partial-review"),
+            config: { reviewerPresetIds: panelIds },
+          });
+          yield* write("feature.ts", "export const value = 0;\n");
+          const result = yield* finishRound(run);
+          expect(result).toMatchObject({
+            phase: "awaiting_decision",
+            statusReason: { code: success ? "ready_to_commit" : "review_timeout" },
+            deliveryReceipt: null,
+            autoFixCounts: { total: 0 },
+            reviewPanel: [
+              { status: "timed_out" },
+              { status: "failed" },
+              { status: success ? "succeeded" : "failed" },
+            ],
+          });
+          expect(calls).toHaveLength(3);
+          for (const { input } of calls) expect(yield* fs.exists(input.cwd)).toBe(false);
+        }).pipe(Effect.provideService(TaskLoopAgents.ReviewTimeout, "100 millis")),
+    ),
+);
+
 it.live.each([
   "checking-pass",
   "checking-failure",
@@ -2800,7 +3309,9 @@ it.live.each([
           }
           expect(result).toMatchObject({
             phase: "awaiting_decision",
-            statusReason: { code: "manual_review" },
+            statusReason: {
+              code: window === "reviewing-delivery" ? "ready_to_commit" : "manual_review",
+            },
             config: { reviewMode: "manual" },
             findings: [
               {
@@ -2816,6 +3327,118 @@ it.live.each([
         }),
     );
   }),
+);
+
+it.live(
+  "restores the original reviewer after an outage without sending pending fixes to a changed preset",
+  () => {
+    const reviewerAvailable = { current: true };
+    let round = 0;
+    return withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        reviewerAvailable,
+        challengeGeneration: () =>
+          Effect.succeed(round++ ? cleanReview.response : JSON.stringify({ findings: [defect] })),
+      },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const original = yield* settings.getSettings;
+          const run = yield* service.launch({
+            ...directInput("pinned-reviewer"),
+            config: { reviewerPresetIds: ["reviewer"] },
+          });
+          yield* write("feature.ts", "export const value = 0;\n");
+          const repair = yield* finishRound(run);
+          expect(repair.phase).toBe("developing");
+          reviewerAvailable.current = false;
+          yield* write("feature.ts", "export const value = 1;\n");
+          const paused = yield* finishRound(repair);
+          expect(paused.statusReason.code).toBe("review_failed");
+          yield* settings.updateSettings({
+            modelPresets: original.modelPresets.map((p) =>
+              p.id === "reviewer"
+                ? {
+                    ...p,
+                    providerInstanceId: secondSelection.instanceId,
+                    model: secondSelection.model,
+                  }
+                : p,
+            ),
+          });
+          const changed = yield* service.resume(cas(paused));
+          expect(changed.statusReason.code).toBe("review_failed");
+          const stillBlocked = yield* service.resume(cas(changed));
+          expect(stillBlocked.statusReason.code).toBe("review_failed");
+          expect(calls).toHaveLength(1);
+          reviewerAvailable.current = true;
+          yield* settings.updateSettings({ modelPresets: original.modelPresets });
+          const restored = yield* service.resume(cas(stillBlocked));
+          expect(restored.statusReason.code).toBe("ready_to_commit");
+          expect(calls.map((call) => call.instanceId)).toEqual([reviewerId, reviewerId]);
+        }),
+    );
+  },
+);
+
+it.live(
+  "keeps a prior fix actionable when all 96 new findings are decisions on the unchanged diff",
+  () => {
+    let firstRound = true;
+    return withFixture(
+      {
+        ...cleanReview,
+        panel: true,
+        challengeGeneration: ({ modelSelection }) =>
+          Effect.succeed(
+            JSON.stringify({
+              findings: firstRound
+                ? [defect]
+                : Array.from({ length: 32 }, (_, i) => ({
+                    ...defect,
+                    title: modelSelection.model + " choice " + i,
+                    kind: "decision",
+                    optionA: "Keep",
+                    optionB: "Remove",
+                  })),
+            }),
+          ),
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          const { service, write } = yield* repoFixture(workspace);
+          const run = yield* service.launch({
+            ...directInput("many-decisions"),
+            config: { reviewerPresetIds: panelIds },
+          });
+          yield* write("feature.ts", "export const value = 0;\n");
+          const repair = yield* finishRound(run);
+          firstRound = false;
+          const stopped = yield* finishRound(repair);
+          expect(stopped.statusReason.code).toBe("review_decision");
+          const active = stopped.findings!.filter(
+            (item) => item.snapshotId === stopped.latestSnapshot?.id,
+          );
+          const decisions = active.filter((item) => item.kind === "decision");
+          expect(decisions).toHaveLength(96);
+          expect(active.find((item) => item.kind === "defect")?.disposition).toBe("fix");
+          const chosen = yield* service.resolveDecision({
+            ...cas(stopped),
+            kind: "review_response",
+            snapshotId: stopped.latestSnapshot!.id,
+            action: "fix_selected",
+            dispositions: decisions.map((item) => ({
+              findingId: item.id,
+              disposition: "choose_a" as const,
+            })),
+          });
+          expect(chosen.phase).toBe("developing");
+        }),
+    );
+  },
 );
 
 it.live(
@@ -3226,7 +3849,7 @@ it.live.each([
 it.live(
   "M2 blocks weakened tests and gates before checks, restores just those files and allows appended cases",
   () =>
-    withFixture(cleanReview, ({ workspace, calls }) =>
+    withFixture({ ...cleanReview, panel: true }, ({ workspace, calls }) =>
       Effect.gen(function* () {
         const { fs, path, service, runGit, write, read } = yield* repoFixture(workspace);
         const original = 'it("old", () => expect(1).toBe(1));\n';
@@ -3241,7 +3864,10 @@ it.live(
         yield* write("package.json", '{"scripts":{"test":"real"}}\n');
         yield* runGit("add", ".");
         yield* runGit("commit", "-m", "existing suite");
-        const run = yield* service.launch(directInput("protect"));
+        const run = yield* service.launch({
+          ...directInput("protect"),
+          config: { reviewerPresetIds: panelIds },
+        });
         yield* fs.remove(path.join(workspace, "deleted.test.ts"));
         yield* fs.rename(
           path.join(workspace, "renamed.spec.ts"),
@@ -3285,7 +3911,7 @@ it.live(
         const ready = yield* finishRound(repair);
         expect(ready.statusReason.code).toBe("ready_to_commit");
         expect(ready.localChecks?.[0]?.passed).toBe(true);
-        expect(calls).toHaveLength(1);
+        expect(calls).toHaveLength(3);
       }),
     ),
 );
@@ -3295,13 +3921,17 @@ it.live.each(["failure", "timeout"] as const)(
   (mode) =>
     withFixture(
       {
+        panel: true,
         checkCommand:
           mode === "failure" ? "printf 'token=secret-value\\n'; exit 7" : "exec sleep 30",
       },
       ({ workspace, calls }) =>
         Effect.gen(function* () {
           const { service, write } = yield* repoFixture(workspace);
-          const run = yield* service.launch(directInput("failed-check"));
+          const run = yield* service.launch({
+            ...directInput("failed-check"),
+            config: { reviewerPresetIds: panelIds },
+          });
           yield* write("feature.ts", "export const value = 0;\n");
           const first = yield* finishRound(run);
           expect(first.localChecks?.[0]).toMatchObject({

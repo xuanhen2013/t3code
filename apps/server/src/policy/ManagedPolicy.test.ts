@@ -560,6 +560,49 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
       }),
   );
 
+  it.effect.each([
+    { path: "taskLoopDefaults.reviewerPresetIds", value: ["first", "second"] },
+    { path: "taskLoopDefaults.reviewerPresetIds", value: [] },
+    { path: "taskLoopDefaults.reviewerPresetId", value: "first" },
+  ])(
+    "locks both aliases and restores the saved reviewer panel for $path ($value)",
+    ({ path, value }) =>
+      Effect.gen(function* () {
+        const policy = yield* ManagedPolicy.fromDocument("/test/policy.json", {
+          schemaVersion: 1,
+          organization: "Example Corp",
+          settings: { [path]: { value, locked: true } },
+        });
+        const saved = {
+          ...DEFAULT_SERVER_SETTINGS,
+          taskLoopDefaults: {
+            ...DEFAULT_SERVER_SETTINGS.taskLoopDefaults,
+            reviewerPresetId: "saved",
+            reviewerPresetIds: ["saved", "other"],
+          },
+        };
+        const effective = policy.settings.applyLocks(saved);
+        const ids = typeof value === "string" ? [value] : value;
+        assert.deepEqual(effective.taskLoopDefaults.reviewerPresetIds, ids);
+        assert.equal(effective.taskLoopDefaults.reviewerPresetId, ids[0] ?? null);
+        for (const taskLoopDefaults of [
+          { reviewerPresetIds: ["other"] },
+          { reviewerPresetId: "other" },
+        ]) {
+          assert.deepEqual(policy.settings.vetWrite(saved, saved, { taskLoopDefaults }), {
+            _tag: "Locked",
+            path,
+          });
+        }
+        const echo = policy.settings.vetWrite(saved, effective, {
+          taskLoopDefaults: effective.taskLoopDefaults,
+        });
+        assert.equal(echo._tag, "Allowed");
+        if (echo._tag === "Allowed")
+          assert.deepEqual(echo.settings.taskLoopDefaults, saved.taskLoopDefaults);
+      }),
+  );
+
   // Shipped release fixtures (v*.json, frozen per docs/operations/03_release.md) must stay
   // loadable via migrations in ManagedPolicy instead of deleting or editing keys.
   it.effect("loads and enforces every committed policy compatibility fixture", () =>
@@ -620,13 +663,14 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
         const instances = providers.instances ?? {};
 
         assert.deepEqual(settings.modelPresets, { value: [], locked: true });
-        const defaults = DEFAULT_SERVER_SETTINGS.taskLoopDefaults;
+        const defaults = { ...DEFAULT_SERVER_SETTINGS.taskLoopDefaults, reviewerPresetIds: [] };
         assert.deepEqual(settings.taskLoopDefaults, { value: defaults, locked: true });
         const saved = {
           ...DEFAULT_SERVER_SETTINGS,
           taskLoopDefaults: {
             developerPresetId: "preset-saved",
             reviewerPresetId: "preset-saved",
+            reviewerPresetIds: ["preset-saved"],
             reviewMode: "manual" as const,
           },
           modelPresets: [
@@ -645,6 +689,7 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
         for (const taskLoopDefaults of [
           { developerPresetId: "preset-saved" },
           { reviewerPresetId: "preset-saved" },
+          { reviewerPresetIds: ["preset-saved"] },
           { reviewMode: "manual" },
         ]) {
           assert.deepEqual(policy.settings.vetWrite(effective, effective, { taskLoopDefaults }), {
