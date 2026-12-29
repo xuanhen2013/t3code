@@ -7,6 +7,7 @@ import {
   taskPlanMarkdown,
   type TaskLoopChoice,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   TASK_CARD_DETAILS_MAX_LENGTH,
@@ -66,6 +67,7 @@ interface PlanProps {
   recipe: Recipe;
   cwd: string | undefined;
   onQuote: (text: string) => boolean;
+  onOpenExecutionThread: (threadId: ThreadId) => void;
   onInspectDiff: (target: DiffInspection) => void;
   onDiff: (() => void) | undefined;
   planLayout: "sheet" | "open" | "closed";
@@ -306,6 +308,7 @@ function usePlanState(props: PlanProps) {
       threadRef,
       cwd,
       onQuote,
+      onOpenExecutionThread: props.onOpenExecutionThread,
       onInspectDiff: props.onInspectDiff,
       onDiff: props.onDiff,
       choices: state.choices,

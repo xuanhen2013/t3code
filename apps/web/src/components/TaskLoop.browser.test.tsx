@@ -1,5 +1,11 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
@@ -43,6 +49,7 @@ import {
   coldClaudeThread,
   dispatchedCommands,
   installFakeEnvironment,
+  pushThreadEvent,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -97,6 +104,64 @@ function chineseThread(id: string, title: string, turns = 2): FakeThread {
           : item,
     ),
   };
+}
+
+const internalInstruction = "实现周报预览与下载入口，只改 web/reports 目录。";
+
+function executionThread(
+  id: string,
+  title: string,
+  activity: string,
+  running = true,
+  instruction = internalInstruction,
+  modelSelection?: FakeThread["modelSelection"],
+): FakeThread {
+  const thread = threadWithHistory(id, 1, modelSelection);
+  const first = thread.items[0]!;
+  if (first.type !== "user_message") throw new Error("Missing execution instruction");
+  const tool = {
+    ...first,
+    id: TurnItemId.make(`${id}-tool`),
+    type: "command_execution" as const,
+    ordinal: 1,
+    input: "rg -n 'preview|permission' web/reports",
+    output: "web/reports/preview.tsx: 检查预览权限",
+    exitCode: 0,
+  };
+  return {
+    ...thread,
+    title,
+    runs: thread.runs.map((run) =>
+      running ? { ...run, status: "running" as const, completedAt: null } : run,
+    ),
+    items: [
+      { ...first, text: instruction },
+      tool,
+      ...thread.items.slice(1).map((item) =>
+        item.type === "assistant_message"
+          ? {
+              ...item,
+              ordinal: 2,
+              text: activity,
+              streaming: running,
+              ...(running ? { status: "running" as const, completedAt: null } : {}),
+            }
+          : item,
+      ),
+    ],
+  };
+}
+
+function updateExecutionActivity(thread: FakeThread, text: string, event = "activity-update") {
+  const item = thread.items.find((entry) => entry.type === "assistant_message");
+  if (!item || item.type !== "assistant_message") throw new Error("Missing assistant message");
+  pushThreadEvent({
+    id: EventId.make(`${thread.id}-${event}`),
+    type: "turn-item.updated",
+    threadId: thread.id,
+    occurredAt: item.updatedAt,
+    payload: { ...item, text },
+  });
 }
 
 const richPlanGoal = [
@@ -513,13 +578,44 @@ function expectWithinViewport(element: Element) {
   expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
 }
 
-function expectCompactProgress(progress: Element) {
-  expect(progress.querySelectorAll("ol li, [aria-current=step]")).toHaveLength(0);
-  const status = progress.querySelector<HTMLElement>('[role="status"]');
-  expect(status).not.toBeNull();
-  const lineHeight = Number.parseFloat(getComputedStyle(status!).lineHeight);
-  expect(status!.getBoundingClientRect().height).toBeLessThanOrEqual(Math.ceil(lineHeight) + 1);
-  expectWithinViewport(progress);
+function progressToggle(progress: Element) {
+  const statuses = progress.querySelectorAll<HTMLElement>('[role="status"]');
+  expect(statuses).toHaveLength(1);
+  const toggle = statuses[0]!.closest<HTMLButtonElement>("button[aria-expanded]");
+  expect(toggle).not.toBeNull();
+  return toggle!;
+}
+
+function expectExpandedProgress(progress: Element) {
+  expect(progressToggle(progress).getAttribute("aria-expanded")).toBe("true");
+  const list = Array.from(progress.querySelectorAll("ol")).find(
+    (item) => item.querySelectorAll(":scope > li").length === 5,
+  );
+  expect(list).toBeDefined();
+  const steps = Array.from(list!.querySelectorAll(":scope > li"));
+  for (const [index, label] of [
+    "方案",
+    "开发",
+    "测试保护与本地检查",
+    "独立交叉审查",
+    "交付",
+  ].entries()) {
+    expect(steps[index]!.textContent).toContain(label);
+  }
+}
+
+function expectCollapsedProgress(progress: Element) {
+  expect(progressToggle(progress).getAttribute("aria-expanded")).toBe("false");
+  expect(progress.querySelectorAll("ol > li")).toHaveLength(0);
+}
+
+async function captureProgress(name: string) {
+  await document.fonts.ready;
+  expectNoHorizontalOverflow();
+  await page.screenshot({
+    path: `../../../../.t3/task-loop-ui/m2-progress/${name}.png`,
+    animations: "disabled",
+  });
 }
 
 // Drag across a real text range so Chromium creates the native selection observed by the toolbar.
@@ -1027,7 +1123,7 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
   await expect.element(panel).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-history")).not.toBeInTheDocument();
   await expect.element(page.getByText(conversationQuestions[0]!).first()).toBeVisible();
-  expectCompactProgress(page.getByTestId("task-loop-progress").element());
+  expectExpandedProgress(page.getByTestId("task-loop-progress").element());
 });
 
 it("opens the plan's code anchor at its line in the workspace preview", async () => {
@@ -1285,7 +1381,7 @@ it("passes popover recipe edits to a direct launch", async () => {
 });
 
 it.each(["challenging", "reviewing"] as const)(
-  "shows parallel %s reviewers in just one compact progress row",
+  "shows parallel %s reviewers in the expanded progress",
   async (phase) => {
     const thread = chineseThread("task-loop-progress-" + phase, "交叉审查");
     const run = taskLoopRun(thread.id, {
@@ -1310,13 +1406,10 @@ it.each(["challenging", "reviewing"] as const)(
     const progress = page.getByTestId("task-loop-progress");
     await expect
       .element(progress.getByRole("status"))
-      .toHaveTextContent(
-        phase === "challenging"
-          ? "正在交叉检查方案 · Carbon · Review"
-          : "正在交叉审查改动（Carbon · Review）",
-      );
-    expectCompactProgress(progress.element());
-    expect(page.getByText(/Carbon · Review/).elements()).toHaveLength(1);
+      .toHaveTextContent(phase === "challenging" ? "正在交叉检查方案" : "正在交叉审查改动");
+    expectExpandedProgress(progress.element());
+    expect(progress.element().textContent).toContain("Carbon");
+    expect(progress.element().textContent).toContain("Review");
   },
 );
 
@@ -1364,7 +1457,7 @@ it("keeps the ordered panel behind the plan gear and sends both reviewer fields"
   await using _app = app;
   const card = page.getByTestId("task-loop-plan-card");
   await expect.element(card.getByText("2 位共识")).toBeVisible();
-  await expect.element(card.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  await expect.element(card.getByText(/1 个审查模型未返回有效结果/)).toBeVisible();
   await card.getByText("查看详情").click();
   await expect.element(card.getByText("offline-test")).toBeVisible();
   await card.getByText("查看详情").click();
@@ -1402,7 +1495,7 @@ it("shows consensus and partial review failures without expanding review details
   await using _app = app;
   const review = page.getByTestId("task-loop-review");
   await expect.element(review.getByText("2 位共识")).toBeVisible();
-  await expect.element(review.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  await expect.element(review.getByText(/1 个审查模型未返回有效结果/)).toBeVisible();
   expectSlimReview(review.element());
   await review.getByText("查看详情").click();
   await expect.element(review.getByText("offline-test")).toBeVisible();
@@ -1529,8 +1622,15 @@ it("keeps the conversation visible while controlling the execution checkout", as
     ...chineseThread("task-loop-runway-source", "优化任务筛选"),
     worktreePath: "/workspace/source",
   };
+  const instruction = "实现状态筛选并兼容原有项目筛选，只改 web/sidebar 目录。";
   const execution = {
-    ...chineseThread("task-loop-runway-execution", "内部执行线程", 0),
+    ...executionThread(
+      "task-loop-runway-execution",
+      "内部执行线程",
+      "正在检查侧栏筛选条件。",
+      true,
+      instruction,
+    ),
     worktreePath: "/workspace/execution",
   };
   const run = taskLoopRun(source.id, {
@@ -1542,7 +1642,7 @@ it("keeps the conversation visible while controlling the execution checkout", as
     executionThreadId: execution.id,
     throughMessageId: historyThrough(source.id, 2),
   });
-  const { app, taskLoops, diff } = await mount({
+  const { app, router, taskLoops, diff } = await mount({
     path: `/${ENVIRONMENT_ID}/${source.id}`,
     threads: [source, execution],
     runs: [run],
@@ -1552,11 +1652,49 @@ it("keeps the conversation visible while controlling the execution checkout", as
   await using _app = app;
   const progress = page.getByTestId("task-loop-progress");
   await expect.element(progress).toBeVisible();
-  expectCompactProgress(progress.element());
+  expectExpandedProgress(progress.element());
+  await expectTextContaining(progress, "正在检查侧栏筛选条件。");
+  await act(() =>
+    updateExecutionActivity(
+      execution,
+      "正在实现状态筛选并保留项目条件。 API_KEY=unsafe-placeholder",
+    ),
+  );
+  await expectTextContaining(progress, "正在实现状态筛选并保留项目条件。");
+  await expectTextContaining(progress, "API_KEY", false);
+  await expectTextContaining(progress, "unsafe-placeholder", false);
+  await expectTextContaining(progress, instruction, false);
+  await act(() =>
+    updateExecutionActivity(execution, "已组合状态和项目筛选，正在检查旧线程。", "activity-next"),
+  );
+  await expectTextContaining(progress, "已组合状态和项目筛选，正在检查旧线程。");
+  const toggle = progressToggle(progress.element());
+  await userEvent.click(toggle);
+  expectCollapsedProgress(progress.element());
+  await userEvent.click(toggle);
+  expectExpandedProgress(progress.element());
+  const view = progress.getByRole("button", { name: "查看过程", exact: true });
+  await expect.element(view).toBeVisible();
+  expect(view.element().querySelector("svg")).not.toBeNull();
+  await view.click();
+  const sourceRef = scopeThreadRef(ENVIRONMENT_ID, source.id);
+  await vi.waitFor(() => {
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, sourceRef);
+    expect(state.isOpen).toBe(true);
+    expect(state.activeSurfaceId).toBe(`thread:${execution.id}`);
+    expect(state.surfaces).toContainEqual({
+      id: `thread:${execution.id}`,
+      kind: "thread",
+      threadId: execution.id,
+    });
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+  });
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", execution.id);
+  await expect.element(pane.getByText("已组合状态和项目筛选，正在检查旧线程。")).toBeVisible();
   for (const action of ["查看差异", "停止"]) {
     await expect.element(progress.getByRole("button", { name: action, exact: true })).toBeVisible();
   }
-  expect(progress.element().querySelectorAll("button")).toHaveLength(2);
   await expect.element(page.getByTestId("task-loop-runway")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-history")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-filters")).not.toBeInTheDocument();
@@ -1577,7 +1715,6 @@ it("keeps the conversation visible while controlling the execution checkout", as
   await expect.element(card).toBeVisible();
   await expect.element(card.getByTestId("task-loop-markdown")).not.toBeInTheDocument();
   expectNoHorizontalOverflow();
-  const sourceRef = scopeThreadRef(ENVIRONMENT_ID, source.id);
   await act(() => useRightPanelStore.getState().close(sourceRef));
   await captureSlim("running-quiet-zh");
 
@@ -1627,7 +1764,7 @@ it("does not offer review-mode changes while delivery is in progress", async () 
   const progress = page.getByTestId("task-loop-progress");
   await expect.element(progress).toBeVisible();
   await expect.element(page.getByTestId("task-loop-mode")).not.toBeInTheDocument();
-  expect(progress.element().querySelectorAll("button").length).toBeLessThanOrEqual(2);
+  expectExpandedProgress(progress.element());
   expect(taskLoops.calls.mode).toHaveLength(0);
   expect(taskLoops.calls.pause).toHaveLength(0);
 });
@@ -1993,7 +2130,8 @@ it("sends circuit-breaker guidance from the native composer even after a failed 
   await using _app = app;
   const review = page.getByTestId("task-loop-review");
   await expect.element(review).toBeVisible();
-  await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-progress")).toBeVisible();
+  expectCollapsedProgress(page.getByTestId("task-loop-progress").element());
   expectSlimReview(review.element());
   await expect
     .element(review.getByRole("button", { name: "忽略剩余并交付" }))
@@ -2282,7 +2420,8 @@ it("keeps the review card and native composer usable at 390 pixels", async () =>
   await using _app = app;
   const review = page.getByTestId("task-loop-review");
   await expect.element(review).toBeVisible();
-  await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-progress")).toBeVisible();
+  expectCollapsedProgress(page.getByTestId("task-loop-progress").element());
   await expectTextContaining(review, "如何处理旧筛选条件？");
   expectSlimReview(review.element());
   const expandComposer = page.getByRole("button", { name: "展开输入框" });
@@ -2337,7 +2476,8 @@ it("shows the completed receipt and copies its PR summary", async () => {
   using copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   const review = page.getByTestId("task-loop-review");
   await expect.element(review).toBeVisible();
-  await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-progress")).toBeVisible();
+  expectCollapsedProgress(page.getByTestId("task-loop-progress").element());
   expectSlimReview(review.element());
   await expectTextContaining(review, "独立审查已过");
   await captureSlim("delivery-receipt-slim-zh");
@@ -2372,6 +2512,8 @@ it("uses the run workspace for the diff when the execution thread is not in the 
     runs: [run],
   });
   await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress.getByText("正在等待模型响应…")).toBeVisible();
   expect(
     appAtomRegistry.get(
       environmentThreadShells.threadWorkspaceAtom(scopeThreadRef(ENVIRONMENT_ID, execution.id)),
@@ -2433,7 +2575,7 @@ it("keeps the isolation error and its adjustment action readable at 390px", asyn
   const status = progress.getByRole("status");
   await expect.element(status).toHaveTextContent("没有能在禁用工具时运行的审查模型，请更换预设。");
   expectWithinViewport(progress.getByRole("button", { name: "调整预设" }).element());
-  expectCompactProgress(progress.element());
+  expectExpandedProgress(progress.element());
   expectNoHorizontalOverflow();
 });
 
@@ -2756,7 +2898,8 @@ it("keeps the plan and launched capsule usable without clipping at 390×844", as
   await expectTextContaining(card.getByTestId("task-loop-markdown"), "筛选规则");
   expectNoHorizontalOverflow();
   progress.element().scrollIntoView({ block: "center", inline: "nearest" });
-  await vi.waitFor(() => expectCompactProgress(progress.element()));
+  await vi.waitFor(() => expectExpandedProgress(progress.element()));
+  expectNoHorizontalOverflow();
   for (const action of ["查看差异", "停止"]) {
     const button = progress.getByRole("button", { name: action, exact: true });
     await expect.element(button).toBeVisible();
@@ -2884,9 +3027,21 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
           : item,
     ),
   };
-  const background = ["主集成线程", "接口执行线程", "预览执行线程"].map((title, i) =>
-    chineseThread(id + "-" + i, title, 0),
-  );
+  const background = [
+    chineseThread(id + "-0", "主集成线程", 0),
+    executionThread(id + "-1", "接口执行线程", "周报接口和下载数据处理已完成。", false),
+    {
+      ...executionThread(
+        id + "-2",
+        "预览执行线程",
+        "正在开发周报预览，并检查项目权限。",
+        stage === "running",
+        internalInstruction,
+        opus,
+      ),
+      ...(stage === "running" ? { activeRun: true as const } : {}),
+    },
+  ];
   const base = taskLoopRun(source.id);
   const run = taskLoopRun(source.id, {
     config: {
@@ -2968,7 +3123,7 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
             messageId: MessageId.make("message-" + part.id),
             runtimeMode: base.runtimeMode,
             status: i === 0 || stage === "review" ? ("completed" as const) : ("running" as const),
-            changedPaths: [],
+            changedPaths: i === 0 ? ["server/reports/data.ts", "server/reports/export.ts"] : [],
           })),
         }),
     ...(stage === "review"
@@ -3033,11 +3188,11 @@ it("subtask plan keeps developer choices, clears the split and submits a single 
   const single = card.getByRole("button", { name: "改回单人执行" });
   await expect.element(single).toBeVisible();
   const picker = card.getByRole("combobox", { name: /导出入口与预览/ });
-  await expect.element(picker).toHaveTextContent("@Opus");
+  await vi.waitFor(() => expect(picker.element().textContent?.trim()).toBe("Opus"));
   await captureReport("plan-parallel-subtasks");
   await picker.click();
-  await page.getByRole("option", { name: /@Astra/ }).click();
-  await expect.element(picker).toHaveTextContent("@Astra");
+  await page.getByRole("option", { name: "Astra", exact: true }).click();
+  await vi.waitFor(() => expect(picker.element().textContent?.trim()).toBe("Astra"));
   await single.click();
   await expect.element(card.getByText("并行拆分")).not.toBeInTheDocument();
   await card.getByRole("radio", { name: /按项目时区/ }).click();
@@ -3050,23 +3205,160 @@ it("subtask plan respects locked developer controls", async () => {
   await using _app = app;
   const picker = page.getByRole("combobox", { name: /导出入口与预览/ });
   await expect.element(picker).toBeDisabled();
-  await expect.element(picker).toHaveTextContent("@Astra");
+  await vi.waitFor(() => expect(picker.element().textContent?.trim()).toBe("Astra"));
 });
 
-it("subtask progress keeps every execution thread out of the sidebar and stops the group", async () => {
-  const { app, background, taskLoops } = await mountReport("running");
+it("shows live parallel activity, opens the matching thread beside the conversation, and stops the group", async () => {
+  // Keep the fake execution's elapsed time coherent with its fixed fixture timestamp.
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));
+  const { app, router, run, background, taskLoops } = await mountReport("running");
   await using _app = app;
   const progress = page.getByTestId("task-loop-progress");
-  await expect
-    .element(progress.getByRole("status"))
-    .toHaveTextContent("正在并行开发（1/2 已完成 · Astra · Opus）");
-  expectCompactProgress(progress.element());
+  await expect.element(progress.getByRole("status")).toHaveTextContent("正在并行开发 · 1/2 已完成");
+  expectExpandedProgress(progress.element());
+  await expectTextContaining(progress, "改动 2 个文件");
+  await expectTextContaining(progress, "正在开发周报预览，并检查项目权限。");
+  await expectTextContaining(progress, internalInstruction, false);
   for (const thread of background)
     await expect.element(page.getByText(thread.title)).not.toBeInTheDocument();
-  expect(progress.element().querySelectorAll("button")).toHaveLength(1);
-  await captureReport("running-parallel");
+  const views = progress.getByRole("button", { name: "查看过程", exact: true });
+  expect(views.elements()).toHaveLength(2);
+  for (const view of views.elements()) expect(view.querySelector("svg")).not.toBeNull();
+  await act(() => updateExecutionActivity(background[2]!, "正在开发预览组件，准备联调下载入口。"));
+  await expectTextContaining(progress, "正在开发预览组件，准备联调下载入口。");
+  await expectTextContaining(progress, internalInstruction, false);
+  await page.viewport(390, 844);
+  await vi.waitFor(() => expectExpandedProgress(progress.element()));
+  expectNoHorizontalOverflow();
+  expect(progress.getByRole("button", { name: "查看过程", exact: true }).elements()).toHaveLength(
+    2,
+  );
+  await page.viewport(1440, 900);
+  await captureProgress("live-parallel-progress-zh");
+
+  const sourceRef = scopeThreadRef(ENVIRONMENT_ID, run.sourceThreadId);
+  const pane = page.getByTestId("side-thread-pane");
+  for (const [index, activity] of [
+    [0, "周报接口和下载数据处理已完成。"],
+    [1, "正在开发预览组件，准备联调下载入口。"],
+  ] as const) {
+    await views.nth(index).click();
+    const threadId = background[index + 1]!.id;
+    await vi.waitFor(() => {
+      const state = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        sourceRef,
+      );
+      expect(state.isOpen).toBe(true);
+      expect(state.activeSurfaceId).toBe(`thread:${threadId}`);
+      expect(state.surfaces).toContainEqual({ id: `thread:${threadId}`, kind: "thread", threadId });
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${run.sourceThreadId}`);
+    });
+    await expect.element(pane).toHaveAttribute("data-side-chat-pane", threadId);
+    await expect.element(pane.getByText(activity)).toBeVisible();
+  }
+  await expect.element(pane.getByText("运行中", { exact: true })).toBeVisible();
+  await vi.waitFor(() => {
+    const sidebarRows = Array.from(document.querySelectorAll("[data-sidebar-row]"));
+    expect(sidebarRows.some((row) => row.textContent?.includes("导出项目周报"))).toBe(true);
+    for (const thread of background)
+      expect(sidebarRows.some((row) => row.textContent?.includes(thread.title))).toBe(false);
+  });
+  const command = pane.getByRole("button", { name: /rg -n 'preview\|permission' web\/reports/ });
+  await expect.element(command).toHaveAttribute("aria-expanded", "false");
+  await command.click();
+  await expect.element(command).toHaveAttribute("aria-expanded", "true");
+  await expect.element(pane.getByText("web/reports/preview.tsx: 检查预览权限")).toBeVisible();
+  await expect
+    .element(page.getByText("在项目页加一个导出周报的入口，下载前可以先预览。"))
+    .toBeVisible();
+  await expect.element(progress).toBeVisible();
+  await captureProgress("live-side-thread-zh");
   await progress.getByRole("button", { name: "停止" }).click();
   await vi.waitFor(() => expect(taskLoops.calls.pause).toHaveLength(1));
+});
+
+it("collapses when the run needs a decision or completes, and allows reopening", async () => {
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));
+  const { app, run, taskLoops } = await mountReport("running");
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress).toBeVisible();
+  expectExpandedProgress(progress.element());
+  const waiting: TaskLoopRun = {
+    ...run,
+    revision: run.revision + 1,
+    phase: "awaiting_decision",
+    statusReason: { code: "review_decision" },
+    badge: { color: "amber", needsAttention: true, round: 1, maxRounds: 2 },
+    subtaskRuns: (run.subtaskRuns ?? []).map((child, index) => ({
+      ...child,
+      status: "completed" as const,
+      changedPaths:
+        index === 0
+          ? ["server/reports/data.ts", "server/reports/export.ts"]
+          : ["web/reports/preview.tsx"],
+    })),
+    reviewPanel: [
+      { stage: "review", selection: carbon, status: "succeeded" },
+      { stage: "review", selection: { ...opus, model: "gemini-test" }, status: "succeeded" },
+    ],
+    latestSnapshot: {
+      ...candidate,
+      changedPaths: ["server/reports/export.ts", "web/reports/preview.tsx"],
+    },
+    localChecks: [reviewCheck()],
+    findings: [
+      reviewFinding({
+        kind: "decision",
+        severity: "medium",
+        title: "预览后任务有更新，下载哪一版？",
+        path: "web/reports/export.ts",
+        line: 42,
+        reason: "当前下载会重新拉取任务。",
+        impact: "用户可能拿到与预览不同的周报。",
+        optionA: "保留预览版本",
+        optionB: "刷新预览后再下载",
+        reviewers: [carbon, { ...opus, model: "gemini-test" }],
+      }),
+    ],
+  };
+  await act(() => taskLoops.publish(waiting));
+  await vi.waitFor(() => expectCollapsedProgress(progress.element()));
+  await expect
+    .element(progress.getByRole("status"))
+    .toHaveTextContent("查看执行过程（开发 · 检查 · 独立审查）");
+  await expect.element(page.getByTestId("task-loop-review")).toBeVisible();
+  expectSlimReview(page.getByTestId("task-loop-review").element());
+  await captureProgress("collapsed-with-decision-zh");
+  await userEvent.click(progressToggle(progress.element()));
+  expectExpandedProgress(progress.element());
+
+  await act(() =>
+    taskLoops.publish({
+      ...waiting,
+      revision: waiting.revision + 1,
+      phase: "completed",
+      statusReason: { code: "delivered_local" },
+      badge: { color: "green", needsAttention: false, round: 1, maxRounds: 2 },
+      deliveryReceipt: {
+        target: "local_commit",
+        snapshotId: candidate.id,
+        commitSha: "e".repeat(40),
+        treeOid: candidate.treeOid,
+        branch: "task/report",
+        pushedRemote: null,
+        prSummaryMarkdown: "## 周报交付\n\n- 支持预览和下载",
+        completedAt: "2026-11-01T00:00:00.000Z",
+      },
+    }),
+  );
+  await vi.waitFor(() => expectCollapsedProgress(progress.element()));
+  await expect
+    .element(progress.getByRole("status"))
+    .toHaveTextContent("查看执行过程（开发 · 检查 · 独立审查）");
+  await userEvent.click(progressToggle(progress.element()));
+  expectExpandedProgress(progress.element());
 });
 
 it("subtask review sends cross-review decisions through the chat composer", async () => {
@@ -3074,7 +3366,7 @@ it("subtask review sends cross-review decisions through the chat composer", asyn
   await using _app = app;
   const review = page.getByTestId("task-loop-review");
   await expect.element(review.getByText("2 位共识")).toBeVisible();
-  await expect.element(review.getByText(/1 位审查模型未返回有效结果/)).toBeVisible();
+  await expect.element(review.getByText(/1 个审查模型未返回有效结果/)).toBeVisible();
   await review.getByRole("radio", { name: /保留预览版本/ }).click();
   await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
   await captureReport("cross-review-consensus");

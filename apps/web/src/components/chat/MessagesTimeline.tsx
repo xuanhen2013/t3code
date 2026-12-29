@@ -1875,6 +1875,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     >
       {gapControls(null)}
       {!planAfter && !planAtStart && planCard}
+      {taskPlan && <TaskLoopProgress />}
       {taskPlan && <TaskLoopReviewCard key={`review:${taskPlan.id}`} />}
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
@@ -1890,7 +1891,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
           </div>
         </TimelineRowCtx>
       ) : null}
-      {taskPlan && <TaskLoopProgress />}
     </TimelineListFooter>
   );
 

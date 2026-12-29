@@ -1,6 +1,10 @@
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { truncate } from "@t3tools/shared/String";
+import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
+import type { ThreadStructureVisibleTurnItem } from "./models.ts";
+import { subagentCardDetail } from "./subagentDisplay.ts";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { reviewerPresets } from "@t3tools/contracts/taskLoop";
 import type {
@@ -93,47 +97,117 @@ export function taskLoopReviewers(
     );
     return preset?.alias ?? selection.model;
   };
+  const selections = run.reviewerSelections?.length
+    ? run.reviewerSelections
+    : run.reviewerSelection
+      ? [run.reviewerSelection]
+      : [];
+  const selected = selections.map((selection) => ({
+    selection,
+    name: name(selection),
+    status: null,
+  }));
   const entries = (run.reviewPanel ?? [])
     .filter((entry) => entry.stage === stage)
     .map((entry) => ({ ...entry, name: name(entry.selection) }));
   const succeeded = entries.filter((entry) => entry.status === "succeeded");
   return {
-    names: (run.reviewerSelections ?? []).map(name).join(" · "),
+    names: selected.map((entry) => entry.name).join(" · "),
+    selected,
     entries,
     successful: succeeded.map((entry) => entry.name).join(" · "),
     missing: entries.length - succeeded.length,
   };
 }
 
+export function taskLoopReviewProgress(run: TaskLoopRun, presets: ServerSettings["modelPresets"]) {
+  const { entries, selected } = taskLoopReviewers(run, presets, "review");
+  // The receipts also include models that could not start. Older runs have only a selection.
+  const panel = [
+    ...entries,
+    ...selected.filter(
+      ({ selection }) => !entries.some((entry) => modelSelectionsEqual(entry.selection, selection)),
+    ),
+  ];
+  const findings = run.findings?.filter((item) => item.snapshotId === run.latestSnapshot?.id) ?? [];
+  return panel.map((member) => ({
+    name: member.name,
+    status: member.status,
+    count: findings.filter((item) =>
+      (item.reviewers ?? [item.reviewerSelection]).some((reviewer) =>
+        modelSelectionsEqual(reviewer, member.selection),
+      ),
+    ).length,
+  }));
+}
+
 export function taskLoopDevelopment(run: TaskLoopRun, presets: ServerSettings["modelPresets"]) {
-  const children = run.subtaskRuns;
-  if (
-    run.phase !== "developing" ||
-    !children ||
-    children.length < 2 ||
-    run.messageId ||
-    !run.config.useWorktree ||
-    !children.some((item) => item.status === "running" || item.status === "pending")
-  )
-    return null;
-  return {
-    count: children.length,
-    done: children.filter((item) => item.status === "completed").length,
-    names: children
-      .map(({ developerSelection, developerPresetId }) => {
-        const preset = presets.find(
-          (p) =>
-            p.id === developerPresetId &&
-            modelSelectionsEqual(developerSelection, {
-              instanceId: p.providerInstanceId,
-              model: p.model,
-              options: p.options,
-            }),
-        );
-        return preset?.alias ?? developerSelection.model;
-      })
-      .join(" · "),
+  const developer = (id: string | null, selection: ModelSelection | null) => {
+    const preset = presets.find((p) => p.id === id);
+    if (
+      preset &&
+      (!selection ||
+        modelSelectionsEqual(selection, {
+          instanceId: preset.providerInstanceId,
+          model: preset.model,
+          options: preset.options,
+        }))
+    )
+      return preset.alias;
+    return selection?.model;
   };
+  const children = (run.subtaskRuns ?? []).map((child) => {
+    const conflicts = run.subtaskConflictPaths?.filter(
+      (path) =>
+        child.changedPaths.includes(path) ||
+        child.fileScopes.some((scope) => path === scope || path.startsWith(scope + "/")),
+    );
+    return {
+      ...child,
+      name: developer(child.developerPresetId, child.developerSelection),
+      conflicts,
+    };
+  });
+  return {
+    children,
+    lead: developer(run.config.developerPresetId, run.developerSelection),
+    parallel: children.length > 0 && !run.messageId,
+    done: children.filter((item) => item.status === "completed").length,
+  };
+}
+
+// A new request is a boundary. Don't show the previous round's last reply while the model starts.
+export function taskLoopActivity(rows: readonly ThreadStructureVisibleTurnItem[]) {
+  return rows.findLast(
+    ({ item, visibility }) =>
+      visibility !== "inherited" &&
+      (item.type === "user_message" ||
+        item.type === "assistant_message" ||
+        item.type === "file_change" ||
+        item.type === "command_execution" ||
+        item.type === "file_search" ||
+        item.type === "web_search" ||
+        item.type === "dynamic_tool" ||
+        item.type === "subagent"),
+  )?.item;
+}
+
+// Only visible assistant prose and file labels reach the summary, never tool arguments or output.
+export function taskLoopPreview(text: string | null | undefined) {
+  const line = text
+    ?.slice(0, 512)
+    .trimStart()
+    .split(/[\r\n]/, 1)[0];
+  if (!line || line.startsWith("```")) return null;
+  const plain = subagentCardDetail(line);
+  if (!plain) return null;
+  const safe = plain
+    .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ")
+    .replace(
+      /(?:-----BEGIN |\b(?:Bearer|Basic)\s|(?:api[_-]?key|password|passwd|token|secret|authorization|cookie|access[_-]?key)["']?\s*[:=\s]).*/i,
+      "…",
+    );
+  return truncate(scrubFeedback(safe, []).replaceAll("[redacted]", "…"), 100) || null;
 }
 
 export function taskLoopIsRunning(run: TaskLoopRun) {

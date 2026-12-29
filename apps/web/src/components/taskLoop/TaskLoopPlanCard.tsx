@@ -303,7 +303,9 @@ function SubtaskPlan({ plan }: { plan: TaskPlan }) {
   if (!plan.editable || !recipe.config.useWorktree || !recipe.isGit || !tasks || tasks.length < 2)
     return null;
   const locked = recipe.locked.has("developerPresetId");
-  const fallback = presetName(recipe, "developerPresetId", gt`Auto (current chat model)`);
+  const fallback =
+    recipe.presets.find((preset) => preset.id === recipe.config.developerPresetId)?.alias ??
+    gt`Auto (current chat model)`;
   return (
     <section className="min-w-0 space-y-1 border-t border-border/60 pt-2 text-xs">
       <div className="flex items-center justify-between gap-2">
@@ -352,13 +354,13 @@ function SubtaskPlan({ plan }: { plan: TaskPlan }) {
                 }}
               >
                 <SelectTrigger size="sm" aria-label={gt`Developer for ${{ title: item.title }}`}>
-                  <SelectValue>{selected ? `@${selected.alias}` : fallback}</SelectValue>
+                  <SelectValue>{selected?.alias ?? fallback}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup {...composerFloatingLayerProps}>
                   <SelectItem value="">{gt`Use the lead developer`}</SelectItem>
                   {recipe.presets.map((preset) => (
                     <SelectItem key={preset.id} value={preset.id} label={preset.alias}>
-                      <bdi>@{preset.alias}</bdi>
+                      <bdi>{preset.alias}</bdi>
                     </SelectItem>
                   ))}
                 </SelectPopup>

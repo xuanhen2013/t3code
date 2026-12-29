@@ -283,7 +283,8 @@ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
-import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
+import { isInSideChatPane, openSideThread, type SideChatParentPanel } from "~/lib/sideChatPane";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
   lockSelectionDuringTimelineDrag,
@@ -2972,6 +2973,17 @@ export default function ChatView(props: ChatViewProps) {
     useWorktree: Boolean(activeThreadWorktreePath) || sendEnvMode === "worktree",
   });
   const [inspection, setInspection] = useState<DiffInspectionRequest | null>(null);
+  const openExecutionThread = useStableCallback((targetThreadId: ThreadId) => {
+    if (rightPanelState.maximized)
+      useRightPanelStore.getState().setMaximized(routeThreadRef, false);
+    openSideThread({
+      threadRef: scopeThreadRef(environmentId, targetThreadId),
+      panelRef: routeThreadRef,
+      intent: "panel",
+      navigate: (ref) =>
+        void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+    });
+  });
   const inspectedThread = executionRef ?? routeThreadRef;
   if (inspection && (!diffOpen || inspection.threadKey !== scopedThreadKey(inspectedThread)))
     setInspection(null);
@@ -5168,6 +5180,7 @@ export default function ChatView(props: ChatViewProps) {
         threadRef={routeThreadRef}
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
+        onOpenExecutionThread={openExecutionThread}
         onInspectDiff={inspectDiff}
         onDiff={diffAvailable ? addDiffSurfaceStable : undefined}
         planLayout={

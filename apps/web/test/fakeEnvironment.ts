@@ -247,6 +247,8 @@ export interface FakeThread {
   readonly delegatedTaskOf?: ThreadId;
   readonly subagents?: OrchestrationV2ThreadProjection["subagents"];
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
+  /** Makes a running latest run visible as active in the shell as well as the projection. */
+  readonly activeRun?: true;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
@@ -336,6 +338,7 @@ const parentOf = (thread: FakeThread) =>
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
+  const active = thread.activeRun && latest?.status === "running" ? latest : undefined;
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
@@ -366,9 +369,24 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
         ? "server"
         : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: active?.id ?? null,
+    ...(active
+      ? {
+          activityRunStartedAt: active.startedAt,
+          activityRunStatus: "running" as const,
+          latestRunRequestedAt: active.requestedAt,
+          latestRunStartedAt: active.startedAt,
+          latestRunCompletedAt: active.completedAt,
+        }
+      : {}),
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: thread.pendingRuntimeRequest ? "waiting" : latest ? "completed" : "idle",
+    status: thread.pendingRuntimeRequest
+      ? "waiting"
+      : active
+        ? "running"
+        : latest
+          ? "completed"
+          : "idle",
     pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
