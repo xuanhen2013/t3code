@@ -360,13 +360,14 @@ function expectCompactRunway(runway: Element) {
 }
 
 // Drag across a real text range so Chromium creates the native selection observed by the toolbar.
-async function selectPlanText(root: Element, text: string) {
+async function selectPlanText(root: Element, text: string, options?: { scroll?: boolean }) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
   while (node && !node.textContent?.includes(text)) node = walker.nextNode();
   expect(node, `Markdown contains ${text}`).not.toBeNull();
   const start = node!.textContent!.indexOf(text);
-  node!.parentElement!.scrollIntoView({ block: "center", inline: "nearest" });
+  if (options?.scroll !== false)
+    node!.parentElement!.scrollIntoView({ block: "center", inline: "nearest" });
   const range = document.createRange();
   range.setStart(node!, start);
   range.setEnd(node!, start + text.length);
@@ -691,6 +692,35 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
     await expectTextContaining(composer, "保持原有排序");
     if (action === "标注提问") await expectTextContaining(composer, "如何兼容旧线程？");
     await clearComposer();
+  }
+
+  // Selecting right below a heading near the bottom edge of the scroll viewport must fall back
+  // above the selection rather than overflowing past the panel footer or covering the text.
+  const panelScroll = scrollArea as HTMLElement;
+  await page.viewport(1400, 480);
+  try {
+    const bottomHeading = fullPlan.getByRole("heading", { name: "交付与验证" }).element();
+    panelScroll.scrollTop = Math.max(
+      0,
+      bottomHeading.getBoundingClientRect().top -
+        panelScroll.getBoundingClientRect().bottom +
+        panelScroll.scrollTop +
+        52,
+    );
+    await selectPlanText(fullPlan.element(), "检查桌面与窄屏下的筛选操作", { scroll: false });
+    const bottomSelection = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+    const bottomToolbar = page.getByRole("toolbar", { name: "选区操作" }).element();
+    const bottomToolbarRect = bottomToolbar.getBoundingClientRect();
+    expect(panelScroll.getBoundingClientRect().bottom - bottomSelection.bottom).toBeLessThan(40);
+    expectWithinViewport(bottomToolbar);
+    expect(bottomToolbarRect.bottom).toBeLessThanOrEqual(
+      panelScroll.getBoundingClientRect().bottom,
+    );
+    expect(bottomToolbarRect.bottom).toBeLessThanOrEqual(bottomSelection.top);
+    await userEvent.keyboard("{Escape}");
+  } finally {
+    await page.viewport(1400, 900);
+    panelScroll.scrollTop = 0;
   }
 
   await card.getByText("保留并组合已有筛选").click();

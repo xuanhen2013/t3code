@@ -20,6 +20,7 @@ import type { TaskPlan } from "./TaskLoopPlanState";
 
 interface Excerpt {
   text: string;
+  headingBottom: number;
   placement: Pick<
     Parameters<typeof resolveSelectionToolbarPosition>[0],
     "bounds" | "selection" | "anchorLeft"
@@ -60,15 +61,17 @@ export function TaskPlanMarkdown({ plan, text }: { plan: TaskPlan; text: string 
         );
         const rect = range.getBoundingClientRect();
         if (!isSelectionRectVisible(rect, [bounds])) return clear();
-        // Keep the preceding heading clear in both toolbar layouts. ChatMarkdown offsets
-        // heading levels by two, so Markdown h1–h4 can render as h3–h6.
+        // Keep the preceding heading clear in both toolbar layouts when room allows. ChatMarkdown
+        // offsets heading levels by two, so Markdown h1–h4 can render as h3–h6.
+        let headingBottom = bounds.top;
         for (const heading of element.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
           const { bottom } = heading.getBoundingClientRect();
           if (bottom > rect.top) break;
-          bounds.top = Math.max(bounds.top, bottom);
+          headingBottom = Math.max(headingBottom, bottom);
         }
         setExcerpt({
           text,
+          headingBottom,
           placement: { bounds, selection: rect, anchorLeft: rect.left },
           sheet: element.closest<HTMLElement>('[data-slot="sheet-popup"]'),
         });
@@ -97,11 +100,23 @@ export function TaskPlanMarkdown({ plan, text }: { plan: TaskPlan; text: string 
     node.style.left = node.style.top = "0px";
     node.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: excerpt.placement.bounds, viewport })}px`;
     const origin = node.getBoundingClientRect();
-    const { x, y } = resolveSelectionToolbarPosition({
+    let { x, y } = resolveSelectionToolbarPosition({
       ...excerpt.placement,
+      bounds: { ...excerpt.placement.bounds, top: excerpt.headingBottom },
       size: origin,
       viewport,
     });
+    const maxTop = Math.min(excerpt.placement.bounds.bottom, viewport.height) - 8 - origin.height;
+    const coversSelection =
+      y < excerpt.placement.selection.bottom && y + origin.height > excerpt.placement.selection.top;
+    if (y > maxTop || coversSelection) {
+      ({ x, y } = resolveSelectionToolbarPosition({
+        ...excerpt.placement,
+        size: origin,
+        viewport,
+      }));
+      y = Math.max(8, Math.min(y, viewport.height - 8 - origin.height));
+    }
     node.style.left = `${x - origin.left}px`;
     node.style.top = `${y - origin.top}px`;
   }, [excerpt, view]);
