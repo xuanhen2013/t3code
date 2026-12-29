@@ -1,3 +1,7 @@
+import {
+  taskLoopAcceptsGuidance,
+  taskLoopReviewResponse,
+} from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -22,14 +26,62 @@ import { ComposerControl } from "../chat/ComposerControl";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { RecipePopover, type Recipe } from "./TaskLoopRecipe";
-import { TaskLoopRefreshingContext } from "./TaskLoopPlanState";
+import {
+  TaskLoopPlanContext,
+  TaskLoopRefreshingContext,
+  useTaskLoopChallenge,
+} from "./TaskLoopPlanState";
 import { taskLoopStartAction } from "./taskLoop.logic";
-import { taskLoopFailure } from "./taskLoopCopy";
+import { taskLoopFailure, taskLoopReason } from "./taskLoopCopy";
 
 export interface TaskLoopEntry {
   recipe: Recipe;
   turns: number;
-  active: boolean;
+}
+
+export function useTaskLoopReply(enabled: boolean) {
+  const plan = use(TaskLoopPlanContext);
+  const gt = useGT();
+  const m = useMessages();
+  if (!enabled || !plan || !taskLoopAcceptsGuidance(plan.run)) return null;
+  const { run, choices, threadRef, act, busy } = plan;
+  return {
+    placeholder:
+      run.statusReason.code === "circuit_breaker"
+        ? gt`Give guidance and press Enter for one more round of fixes…`
+        : gt`Add instructions and press Enter to apply the suggested fixes…`,
+    submit: (prompt: string, hasAttachments: boolean) => {
+      if (busy) return false;
+      if (hasAttachments) {
+        toastManager.add({ type: "info", title: gt`Remove attachments to send text guidance.` });
+        return false;
+      }
+      const text = prompt.trim();
+      if (!text) return false;
+      const response = taskLoopReviewResponse(run, "fix_selected", choices, text);
+      if (!response) {
+        toastManager.add({
+          id: plan.guidanceToastId,
+          type: "info",
+          title:
+            text.length > 2048
+              ? gt`Shorten your guidance to 2,048 characters.`
+              : !run.latestSnapshot
+                ? m(taskLoopReason.snapshot_incomplete)
+                : gt`Choose option A or B above first.`,
+        });
+        return false;
+      }
+      const pending = act(response);
+      if (!pending) return false;
+      void pending.then((sent) => {
+        const drafts = useComposerDraftStore.getState();
+        if (sent && drafts.getComposerDraft(threadRef)?.prompt === prompt)
+          drafts.setPrompt(threadRef, "");
+      });
+      return true;
+    },
+  };
 }
 
 export function useTaskLoopComposer(input: {
@@ -49,18 +101,22 @@ export function useTaskLoopComposer(input: {
   const promote = useOrchestrationCommand(serverEnvironment.createTaskLoopSource, {
     reportFailure: false,
   });
-  const challenge = useAtomCommand(serverEnvironment.challengeTaskLoop, { reportFailure: false });
+  const challenge = useTaskLoopChallenge(threadRef);
   const launch = useAtomCommand(serverEnvironment.launchTaskLoop, { reportFailure: false });
   const [pending, setPending] = useState<ScopedThreadRef | null>(null);
-  if (!entry || !thread) return null;
+  const plan = use(TaskLoopPlanContext);
+  if (
+    !entry ||
+    !thread ||
+    use(TaskLoopRefreshingContext) ||
+    (plan && plan.run.phase !== "completed" && plan.run.phase !== "failed")
+  )
+    return null;
   const { recipe, turns } = entry;
   const hasHistory = turns > 0;
   const text = prompt.trim();
   const blocked =
-    use(TaskLoopRefreshingContext) ||
-    entry.active ||
-    input.disabled ||
-    (pending?.environmentId === environmentId && pending.threadId === threadId);
+    input.disabled || (pending?.environmentId === environmentId && pending.threadId === threadId);
   const disabled = blocked || (!text && !hasHistory);
   const start = async (review: boolean) => {
     if (disabled) return;

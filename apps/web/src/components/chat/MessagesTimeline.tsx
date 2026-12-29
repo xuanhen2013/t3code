@@ -86,7 +86,7 @@ import {
 } from "@legendapp/list/react";
 import { TaskLoopPlanCard } from "../taskLoop/TaskLoopPlanCard";
 import { TaskLoopReviewCard } from "../taskLoop/TaskLoopReviewCard";
-import { taskLoopHistory } from "../taskLoop/taskLoop.logic";
+import { TaskLoopProgress } from "../taskLoop/TaskLoopProgress";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
@@ -99,7 +99,6 @@ import {
   Minimize2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ChevronUpIcon,
 } from "lucide-react";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Skeleton } from "../ui/skeleton";
@@ -319,7 +318,6 @@ interface MessagesTimelineProps {
 
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
-  taskLoopThrough?: MessageId | null;
   taskPlan?: Pick<TaskLoopRun, "id" | "phase" | "throughMessageId" | "createdAt"> | null;
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
@@ -461,8 +459,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingUser = null,
   awaitingRequestId = null,
   listRef,
-  timelineEntries: allEntries,
-  taskLoopThrough = null,
+  timelineEntries,
   taskPlan = null,
   findOpen = false,
   findExpanded = false,
@@ -532,10 +529,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const contentInsetEndAdjustment =
     previewEndInset == null ? composerInsetEnd : Math.max(composerInsetEnd, previewEndInset);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
-  const history = taskLoopHistory(allEntries, taskLoopThrough);
-  const [expandedThrough, setExpandedThrough] = useState<MessageId | null>(null);
-  const showHistory = expandedThrough === taskLoopThrough || findOpen || citationRequest !== null;
-  const timelineEntries = history && !showHistory ? history.remaining : allEntries;
   // LegendList keys its WeakMap size cache by keyExtractor; a per-mount instance lets
   // unmounted timelines and their detached DOM be collected.
   const [keyExtractor] = useState(createTimelineKeyExtractor);
@@ -804,7 +797,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
-  // Keep follow-ups below the plan, including when the source messages have been folded away.
+  // Keep follow-ups below the plan that prompted them.
   const planAfter =
     taskPlan?.throughMessageId && taskPlan.phase !== "challenging"
       ? rows.findLast(
@@ -817,13 +810,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     taskPlan &&
     taskPlan.phase !== "challenging" &&
     !planAfter &&
-    ((history && !showHistory) ||
-      rows.some((row) => row.kind === "message" && row.message.createdAt > taskPlan.createdAt));
-  const planCard = taskPlan ? (
-    <div className="chat-content-lane min-w-0 py-2">
-      <TaskLoopPlanCard key={taskPlan.id} />
-    </div>
-  ) : null;
+    rows.some((row) => row.kind === "message" && row.message.createdAt > taskPlan.createdAt);
+  const planCard = taskPlan && <TaskLoopPlanCard key={`plan:${taskPlan.id}`} />;
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -914,7 +902,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
   const empty =
-    history === null &&
     !taskPlan &&
     rows.length === 0 &&
     unmatchedPendingApprovals.length === 0 &&
@@ -1669,29 +1656,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
-      {history && (
-        <div className="chat-content-lane flex justify-center py-2">
-          <button
-            type="button"
-            className="flex max-w-full cursor-pointer items-center gap-2 rounded-full border border-task-loop/20 bg-task-loop/5 px-3 py-1.5 text-xs hover:border-task-loop/40 hover:bg-task-loop/10 focus-visible:outline-2 focus-visible:outline-ring"
-            data-testid="task-loop-history"
-            aria-expanded={showHistory}
-            onClick={() => setExpandedThrough(showHistory ? null : taskLoopThrough)}
-          >
-            <span className="min-w-0 text-balance tracking-wide">
-              {gt`Earlier exploration (${{ count: history.count }} messages) · Context isolated`}
-            </span>
-            <span className="flex shrink-0 items-center gap-1 border-s border-task-loop/20 ps-2 font-semibold text-task-loop-foreground">
-              {showHistory ? gt`Collapse` : gt`Show history`}
-              {showHistory ? (
-                <ChevronUpIcon className="size-3.5" />
-              ) : (
-                <ChevronDownIcon className="size-3.5" />
-              )}
-            </span>
-          </button>
-        </div>
-      )}
       {planAtStart && planCard}
     </>
   );
@@ -1911,7 +1875,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     >
       {gapControls(null)}
       {!planAfter && !planAtStart && planCard}
-      {taskPlan && <TaskLoopReviewCard key={taskPlan.id} />}
+      {taskPlan && <TaskLoopReviewCard key={`review:${taskPlan.id}`} />}
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>
@@ -1926,6 +1890,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           </div>
         </TimelineRowCtx>
       ) : null}
+      {taskPlan && <TaskLoopProgress />}
     </TimelineListFooter>
   );
 

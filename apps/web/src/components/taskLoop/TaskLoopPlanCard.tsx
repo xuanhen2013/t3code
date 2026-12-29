@@ -8,7 +8,7 @@ import {
   DownloadIcon,
   PencilIcon,
   RefreshCwIcon,
-  RocketIcon,
+  EllipsisIcon,
   ScanSearchIcon,
   Trash2Icon,
   XIcon,
@@ -17,14 +17,14 @@ import { use, useState } from "react";
 import { cn } from "~/lib/utils";
 import { buildCollapsedProposedPlanPreviewMarkdown } from "~/proposedPlan";
 import { textDirection } from "~/textDirection";
-import { Badge } from "../ui/badge";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Textarea } from "../ui/textarea";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
-import { RecipeStrip, presetName } from "./TaskLoopRecipe";
+import { RecipePopover, presetName } from "./TaskLoopRecipe";
 import { TaskPlanMarkdown } from "./TaskPlanMarkdown";
 import { cardLabel, taskLoopReason } from "./taskLoopCopy";
 
@@ -34,14 +34,6 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
   const [collapsed, setCollapsed] = useState(() =>
     questions.every((q) => q.selectedOptionId || q.customNote?.trim()),
   );
-  if (!questions.length) {
-    return (
-      <p className="flex items-center gap-1.5 text-xs text-success-foreground">
-        <CheckIcon className="size-3.5 shrink-0" />
-        {gt`Repository checked. No critical blind spots found.`}
-      </p>
-    );
-  }
   const expanded = !panel || !collapsed || !!plan.error;
   const title = (
     <span className="flex items-center gap-1.5 font-medium text-task-loop-foreground">
@@ -149,153 +141,85 @@ function PlanEditor({ plan }: { plan: TaskPlan }) {
   );
 }
 
-export function PlanHeader({
-  plan,
-  onClose,
-  summary,
-}: {
-  plan: TaskPlan;
-  onClose?: () => void;
-  summary?: { expanded: boolean; toggle: () => void };
-}) {
+export function PlanHeader({ plan, onClose }: { plan: TaskPlan; onClose?: () => void }) {
   const gt = useGT();
-  const { editable, editing, busy, document, draft, act, download } = plan;
-  if (!document || !draft) return null;
-  const title = draft.fields.title;
+  const { editable, editing, busy, draft, act, download } = plan;
+  if (!draft) return null;
+  const title = onClose ? gt`Task plan` : draft.fields.title;
   const edit = editing ? gt`Save` : gt`Edit`;
-  const refresh = gt`Update from latest chat`;
-  const discard = gt`Discard plan`;
   const save = gt`Save as .md`;
-  const showing = plan.layout === "open";
-  const open =
-    plan.layout === "sheet" ? gt`Open details` : showing ? gt`Shown on right` : gt`Open on right`;
-  const full = gt`Show full plan`;
-  const collapse = gt`Show less`;
   return (
-    <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 @[480px]/desk:px-4">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <Badge variant="secondary">{gt`Task plan`}</Badge>
-        {summary ? (
-          <Button
-            variant="ghost"
-            size="compact"
-            className="min-w-0 shrink"
-            aria-label={summary.expanded ? collapse : full}
-            aria-expanded={summary.expanded}
-            onClick={summary.toggle}
-          >
-            <span className="truncate" dir={textDirection(title)}>
-              {title}
-            </span>
-            {summary.expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
-          </Button>
-        ) : (
-          !onClose && (
-            <SharedTooltipTrigger
-              label={title}
-              render={
-                <h3 className="min-w-0 truncate text-sm font-medium" dir={textDirection(title)} />
-              }
-            >
-              {title}
-            </SharedTooltipTrigger>
-          )
-        )}
-      </div>
-      <div
-        className={cn(
-          "flex min-w-0 items-center gap-0.5",
-          editable && !onClose && "@max-[470px]/desk:order-last @max-[470px]/desk:w-full",
-        )}
+    <header className="flex min-w-0 items-center gap-1 px-3 py-2 @[480px]/desk:px-4">
+      <SharedTooltipTrigger
+        label={title}
+        render={
+          <h3 className="min-w-0 flex-1 truncate text-sm font-medium" dir={textDirection(title)} />
+        }
       >
-        {editable && (
-          <>
-            <Button
-              size="compact"
-              variant="ghost-muted"
-              disabled={busy}
-              aria-label={refresh}
-              title={refresh}
-              onClick={() => void act("refresh")}
+        {title}
+      </SharedTooltipTrigger>
+      {editable ? (
+        <>
+          <Button
+            size="icon-xs"
+            variant={editing ? "secondary" : "ghost-muted"}
+            disabled={busy}
+            aria-label={edit}
+            title={edit}
+            onClick={editing ? () => void act("save") : plan.startEditing}
+          >
+            {editing ? <CheckIcon /> : <PencilIcon />}
+          </Button>
+          <Menu>
+            <MenuTrigger
+              render={<Button size="icon-xs" variant="ghost-muted" aria-label={gt`More actions`} />}
             >
-              <RefreshCwIcon />
-              <span
-                className={cn(
-                  "hidden max-w-36 truncate @max-[470px]/desk:max-w-28 @[710px]/desk:inline",
-                  onClose ? "@[430px]/desk:inline" : "@max-[470px]/desk:inline",
-                )}
-              >
-                {refresh}
-              </span>
-            </Button>
-            <Button
-              size="compact"
-              variant={editing ? "secondary" : "ghost-muted"}
-              disabled={busy}
-              aria-label={edit}
-              title={edit}
-              onClick={editing ? () => void act("save") : plan.startEditing}
-            >
-              {editing ? <CheckIcon /> : <PencilIcon />}
-              <span
-                className={cn(
-                  "hidden max-w-20 truncate @[580px]/desk:inline",
-                  onClose ? "@[380px]/desk:inline" : "@max-[470px]/desk:inline",
-                )}
-              >
-                {edit}
-              </span>
-            </Button>
-          </>
-        )}
+              <EllipsisIcon />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem disabled={busy} onClick={() => void act("refresh")}>
+                <RefreshCwIcon />
+                {gt`Update from latest chat`}
+              </MenuItem>
+              <MenuItem onClick={download}>
+                <DownloadIcon />
+                {save}
+              </MenuItem>
+              <MenuItem variant="destructive" disabled={busy} onClick={() => void act("cancel")}>
+                <Trash2Icon />
+                {gt`Discard plan`}
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </>
+      ) : (
         <Button
-          size="compact"
+          size="icon-xs"
           variant="ghost-muted"
           aria-label={save}
           title={save}
           onClick={download}
         >
           <DownloadIcon />
-          <span
-            className={cn(
-              "hidden max-w-24 truncate @[660px]/desk:inline",
-              onClose && "@[530px]/desk:inline",
-            )}
-          >
-            {save}
-          </span>
         </Button>
-        {editable && (
-          <Button
-            size="compact"
-            variant="ghost-destructive"
-            disabled={busy}
-            aria-label={discard}
-            title={discard}
-            onClick={() => void act("cancel")}
-          >
-            <Trash2Icon />
-          </Button>
-        )}
-      </div>
-      {onClose ? (
+      )}
+      {onClose && (
         <Button size="icon-xs" variant="ghost-muted" aria-label={gt`Close`} onClick={onClose}>
           <XIcon />
         </Button>
-      ) : (
-        <Button
-          size="compact"
-          variant={showing ? "secondary" : "outline"}
-          aria-label={open}
-          aria-expanded={showing}
-          title={open}
-          onClick={plan.openPlan}
-        >
-          <span className="hidden @[310px]/desk:inline">{open}</span>
-          {showing ? <CheckIcon /> : <ArrowUpRightIcon />}
-        </Button>
       )}
     </header>
+  );
+}
+
+function OpenPlan({ plan }: { plan: TaskPlan }) {
+  const gt = useGT();
+  if (plan.layout === "open") return null;
+  return (
+    <Button size="compact" variant="ghost-muted" onClick={plan.openPlan}>
+      {plan.layout === "sheet" ? gt`View details` : gt`View plan on right`}
+      <ArrowUpRightIcon />
+    </Button>
   );
 }
 
@@ -341,7 +265,7 @@ function PlanReader({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
 export function PlanBody({ plan, panel = false }: { plan: TaskPlan; panel?: boolean }) {
   return (
     <div className="min-w-0 space-y-3 px-3 pb-3 @[480px]/desk:px-4">
-      {plan.editable && (
+      {plan.editable && !!plan.draft?.questions.length && (
         <div className="rounded-xl bg-muted/45 px-3 py-2.5">
           <PlanQuestions plan={plan} panel={panel} />
         </div>
@@ -351,39 +275,69 @@ export function PlanBody({ plan, panel = false }: { plan: TaskPlan; panel?: bool
   );
 }
 
-export function PlanFooter({ plan }: { plan: TaskPlan }) {
+export function PlanFooter({ plan, panel = false }: { plan: TaskPlan; panel?: boolean }) {
   const gt = useGT();
-  const { editable, busy, error, recipe, run } = plan;
+  const { editable, busy, error, recipe } = plan;
   if (!editable) return null;
   return (
-    <footer className="shrink-0 border-t border-border/80 px-2.5 py-2">
+    <footer className="shrink-0 px-3 pb-3 @[480px]/desk:px-4">
       {error && (
         <p role="alert" className="mb-1.5 text-xs text-destructive-foreground">
           {error}
         </p>
       )}
-      <div className="flex min-w-0 items-end gap-1.5">
-        <RecipeStrip recipe={recipe} run={run} disabled={busy} />
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <Button
-          size="sm-pill"
+          size="sm"
           data-testid="task-loop-confirm"
           disabled={busy}
           onClick={() => void plan.act("launch")}
         >
-          <RocketIcon className="size-3.5" />
-          <span className="max-w-40 truncate">{gt`Start from plan`}</span>
+          {gt`Start work`}
         </Button>
+        {!panel && <OpenPlan plan={plan} />}
+        <div className="ms-auto">
+          <RecipePopover recipe={recipe} disabled={busy} />
+        </div>
       </div>
     </footer>
   );
 }
 
 function PlanSummary({ plan }: { plan: TaskPlan }) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const title = plan.draft?.fields.title;
+  if (!title) return null;
   return (
     <>
-      <PlanHeader plan={plan} summary={{ expanded, toggle: () => setExpanded(!expanded) }} />
-      {expanded && <PlanBody plan={plan} />}
+      <Button
+        size="compact"
+        variant="ghost-muted"
+        className="max-w-full"
+        aria-expanded={expanded}
+        aria-label={expanded ? gt`Show less` : gt`Show full plan`}
+        title={title}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span
+          className="min-w-0 truncate"
+          dir={textDirection(title)}
+        >{gt`Plan: ${{ title }}`}</span>
+        {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+      </Button>
+      {expanded && (
+        <div className="mt-2 border-s border-border">
+          <PlanBody plan={plan} />
+          <div className="flex items-center gap-1 px-2">
+            <Button size="compact" variant="ghost-muted" onClick={plan.download}>
+              <DownloadIcon />
+              {gt`Save as .md`}
+            </Button>
+            <OpenPlan plan={plan} />
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -419,23 +373,34 @@ export function TaskLoopPlanCard() {
   const plan = use(TaskLoopPlanContext);
   const gt = useGT();
   if (!plan) return null;
-  if (plan.run.phase === "challenging") return <PlanAnalysis plan={plan} />;
+  if (plan.run.phase === "challenging") {
+    return (
+      <div className="chat-content-lane py-2">
+        <PlanAnalysis plan={plan} />
+      </div>
+    );
+  }
   if (!plan.document) return null;
   return (
-    <section
-      aria-label={gt`Task plan`}
-      data-testid="task-loop-plan-card"
-      className="@container/desk min-w-0 rounded-2xl border border-border/80 bg-card/70"
-    >
-      {plan.editable ? (
-        <>
-          <PlanHeader plan={plan} />
-          <PlanBody plan={plan} />
-          <PlanFooter plan={plan} />
-        </>
-      ) : (
-        <PlanSummary plan={plan} />
-      )}
-    </section>
+    <div className="chat-content-lane min-w-0 py-2">
+      <section
+        aria-label={gt`Task plan`}
+        data-testid="task-loop-plan-card"
+        className={cn(
+          "@container/desk min-w-0",
+          plan.editable && "rounded-2xl border border-border/80 bg-card/70",
+        )}
+      >
+        {plan.editable ? (
+          <>
+            <PlanHeader plan={plan} />
+            <PlanBody plan={plan} />
+            <PlanFooter plan={plan} />
+          </>
+        ) : (
+          <PlanSummary plan={plan} />
+        )}
+      </section>
+    </div>
   );
 }

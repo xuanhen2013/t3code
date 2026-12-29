@@ -1,8 +1,11 @@
+import { useAtom } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   answerTaskQuestion,
   editTaskCard,
   taskCardSubmission,
   taskPlanMarkdown,
+  type TaskLoopChoice,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -13,6 +16,7 @@ import {
   type TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
 import * as Schema from "effect/Schema";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DiffInspection } from "~/diffPanelStore";
@@ -34,12 +38,13 @@ type Draft = ReturnType<typeof editTaskCard>;
 type Decision<T = TaskLoopResolveDecisionInput> = T extends TaskLoopResolveDecisionInput
   ? Omit<T, "runId" | "expectedRevision">
   : never;
-type Action = "save" | "launch" | "refresh" | "cancel" | "resume" | "pause" | "mode" | Decision;
+type Action = "save" | "launch" | "refresh" | "cancel" | "resume" | "pause" | "retry" | Decision;
 interface PlanState {
   run: TaskLoopRun;
   replaces?: string;
   draft: Draft | null;
   changes: TaskLoopConfigPatch;
+  choices: ReadonlyMap<string, TaskLoopChoice>;
   editing: boolean;
   attempted: boolean;
 }
@@ -49,6 +54,7 @@ function initialState(run: TaskLoopRun): PlanState {
     run,
     draft: run.card ? editTaskCard(run.card, run.questions) : null,
     changes: {},
+    choices: new Map(),
     editing: false,
     attempted: false,
   };
@@ -61,8 +67,28 @@ interface PlanProps {
   cwd: string | undefined;
   onQuote: (text: string) => boolean;
   onInspectDiff: (target: DiffInspection) => void;
+  onDiff: (() => void) | undefined;
   planLayout: "sheet" | "open" | "closed";
   hasPlanTab: boolean;
+}
+
+// The server deliberately omits private drafts from the run feed. Keep only this chat's
+// latest draft in memory so retrying a terminal challenge can send the same requirement.
+const challengeDraft = Atom.family((_key: string) =>
+  Atom.make<{ runId: string; text: string } | null>(null),
+);
+
+export function useTaskLoopChallenge(threadRef: ScopedThreadRef) {
+  const challenge = useAtomCommand(serverEnvironment.challengeTaskLoop, { reportFailure: false });
+  const [draft, setDraft] = useAtom(challengeDraft(scopedThreadKey(threadRef)));
+  return async (request: Parameters<typeof challenge>[0], retryId?: string) => {
+    const text = draft && draft.runId === retryId ? draft.text : request.input.draftText;
+    const result = await challenge(
+      text ? { ...request, input: { ...request.input, draftText: text } } : request,
+    );
+    if (result._tag === "Success") setDraft(text ? { runId: result.value.id, text } : null);
+    return result;
+  };
 }
 
 function usePlanState(props: PlanProps) {
@@ -72,8 +98,7 @@ function usePlanState(props: PlanProps) {
   const update = useAtomCommand(serverEnvironment.updateTaskLoopCard, { reportFailure: false });
   const launch = useAtomCommand(serverEnvironment.launchTaskLoop, { reportFailure: false });
   const cancel = useAtomCommand(serverEnvironment.cancelTaskLoop, { reportFailure: false });
-  const challenge = useAtomCommand(serverEnvironment.challengeTaskLoop, { reportFailure: false });
-  const mode = useAtomCommand(serverEnvironment.setTaskLoopReviewMode, { reportFailure: false });
+  const challenge = useTaskLoopChallenge(threadRef);
   const pause = useAtomCommand(serverEnvironment.pauseTaskLoop, { reportFailure: false });
   const resume = useAtomCommand(serverEnvironment.resumeTaskLoop, { reportFailure: false });
   const resolve = useAtomCommand(serverEnvironment.resolveTaskLoopDecision, {
@@ -82,7 +107,6 @@ function usePlanState(props: PlanProps) {
   const [local, setLocal] = useState<PlanState | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
   const inFlight = useRef(false);
-  const reviewRef = useRef<HTMLElement>(null);
 
   if (!snapshot) return { pending, plan: null };
   // RPCs can arrive before their feed events. Keep the latest revision and bridge the cancelled
@@ -163,6 +187,7 @@ function usePlanState(props: PlanProps) {
   };
   const { environmentId } = threadRef;
   const input = { runId: run.id, expectedRevision: run.revision };
+  const guidanceToastId = `task-loop-guidance:${environmentId}:${run.id}`;
   const perform = async (action: Action) => {
     if (typeof action !== "string")
       return resolve({ environmentId, input: { ...action, ...input } });
@@ -222,11 +247,20 @@ function usePlanState(props: PlanProps) {
         },
       });
     }
-    if (action === "mode") {
-      return mode({
-        environmentId,
-        input: { ...input, reviewMode: config.reviewMode === "auto" ? "manual" : "auto" },
-      });
+    if (action === "retry") {
+      // Failed challenges are terminal. Start a new one at the same conversation boundary.
+      return challenge(
+        {
+          environmentId,
+          input: {
+            requestId: randomUUID(),
+            sourceThreadId: run.sourceThreadId,
+            config: recipe.config,
+            ...(run.throughMessageId ? { throughMessageId: run.throughMessageId } : {}),
+          },
+        },
+        run.id,
+      );
     }
     return { pause, resume, cancel }[action]({ environmentId, input });
   };
@@ -243,12 +277,14 @@ function usePlanState(props: PlanProps) {
     } else if (result && action !== "save") {
       setLocal({
         ...initialState(result.value),
-        ...(action === "refresh" ? { replaces: run.id } : {}),
+        ...(action === "refresh" || action === "retry" ? { replaces: run.id } : {}),
       });
     }
+    return result?._tag === "Success";
   };
   const act = (action: Action) => {
     if (inFlight.current) return;
+    if (typeof action !== "string") toastManager.close(guidanceToastId);
     inFlight.current = true;
     setPending(action);
     // Publish the replacement before clearing "refresh", even when the feed still says cancelled.
@@ -265,11 +301,12 @@ function usePlanState(props: PlanProps) {
       cwd,
       onQuote,
       onInspectDiff: props.onInspectDiff,
-      reviewRef,
-      openReview: () => {
-        const element = reviewRef.current;
-        element?.scrollIntoView({ block: "start" });
-        element?.focus({ preventScroll: true });
+      onDiff: props.onDiff,
+      choices: state.choices,
+      guidanceToastId,
+      choose: (id: string, choice: TaskLoopChoice) => {
+        toastManager.close(guidanceToastId);
+        setLocal({ ...state, choices: new Map(state.choices).set(id, choice) });
       },
       draft,
       document,

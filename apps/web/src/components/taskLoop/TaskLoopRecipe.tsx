@@ -8,16 +8,16 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import type { TaskLoopConfigPatch, TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import type { TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
 import { useGT, useMessages } from "gt-react";
 import {
   ArrowRightIcon,
   ChevronDownIcon,
-  GitBranchIcon,
+  SettingsIcon,
   LockKeyholeIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
@@ -194,32 +194,19 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
   );
 }
 
-function DeliverySelect({
-  recipe,
-  compact,
-  disabled,
-}: {
-  recipe: Recipe;
-  compact?: boolean;
-  disabled?: boolean;
-}) {
+function DeliverySelect({ recipe }: { recipe: Recipe }) {
   const { config, change, targets } = recipe;
   const gt = useGT();
   const m = useMessages();
   const label = m(targetLabel[config.deliveryTarget]);
   return (
     <Select
-      disabled={disabled}
       value={config.deliveryTarget}
       onValueChange={(deliveryTarget) => {
         if (deliveryTarget) change({ deliveryTarget });
       }}
     >
-      <SelectTrigger
-        size={compact ? "compact" : "sm"}
-        className={compact ? "w-auto max-w-28 min-w-0" : undefined}
-        aria-label={gt`Delivery target`}
-      >
+      <SelectTrigger size="sm" aria-label={gt`Delivery target`}>
         <SelectValue>{label}</SelectValue>
       </SelectTrigger>
       <SelectPopup {...composerFloatingLayerProps}>
@@ -247,32 +234,34 @@ export function ManagePresets({
     <Button
       type="button"
       variant="ghost-muted"
-      size="compact"
+      size={compact ? "icon-xs" : "compact"}
       aria-label={label}
       title={label}
       onClick={() => void navigate({ to: "/settings/presets", search: { machine: environmentId } })}
     >
       <SlidersHorizontalIcon />
-      <span className={compact ? "hidden @[420px]/runway:inline" : undefined}>{label}</span>
+      {!compact && label}
     </Button>
   );
 }
 
 export function RecipePopover({
   recipe,
-  children,
   disabled,
   direct,
   onResume,
 }: {
   recipe: Recipe;
-  children?: ReactNode;
   disabled?: boolean;
   direct?: { hasText: boolean; launch: () => void };
   onResume?: () => void;
 }) {
   const gt = useGT();
-  const adjust = onResume ? gt`Adjust partners` : gt`Adjust task settings`;
+  const adjust = direct
+    ? gt`Adjust task settings`
+    : onResume
+      ? gt`Adjust presets`
+      : gt`Advanced settings`;
   return (
     <Popover>
       <PopoverTrigger
@@ -286,27 +275,11 @@ export function RecipePopover({
               className="w-7 rounded-s-none border-s-border/75 px-0 pointer-coarse:after:min-w-0 sm:w-6"
             />
           ) : (
-            <Button
-              type="button"
-              size="compact"
-              variant={onResume ? "secondary" : "outline"}
-              className="min-w-0 shrink"
-            />
+            <Button type="button" size={onResume ? "compact" : "icon-sm"} variant="ghost-muted" />
           )
         }
       >
-        {children && (
-          <SlidersHorizontalIcon className="size-3.5 @[520px]/desk:hidden @[600px]/desk:block" />
-        )}
-        {children}
-        {onResume ? (
-          <>
-            <SlidersHorizontalIcon />
-            <span className="hidden @[420px]/runway:inline">{adjust}</span>
-          </>
-        ) : (
-          <ChevronDownIcon className="size-3.5" />
-        )}
+        {direct ? <ChevronDownIcon className="size-3.5" /> : onResume ? adjust : <SettingsIcon />}
       </PopoverTrigger>
       <PopoverPopup
         {...composerFloatingLayerProps}
@@ -350,73 +323,5 @@ export function RecipePopover({
         </div>
       </PopoverPopup>
     </Popover>
-  );
-}
-
-export function RecipeStrip({
-  recipe,
-  run,
-  disabled,
-}: {
-  recipe: Recipe;
-  run: TaskLoopRun;
-  disabled: boolean;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const { config, change } = recipe;
-  const developer = presetName(
-    recipe,
-    "developerPresetId",
-    (!run.config.developerPresetId && run.developerSelection?.model) || gt`Developer`,
-  );
-  const reviewer = presetName(
-    recipe,
-    "reviewerPresetId",
-    (!run.config.reviewerPresetId && run.reviewerSelection?.model) || gt`Reviewer`,
-  );
-  return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs">
-      <RecipePopover recipe={recipe} disabled={disabled}>
-        <span className="min-w-0 truncate">{developer}</span>
-        <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 truncate">{reviewer}</span>
-      </RecipePopover>
-      <div className="hidden max-w-full flex-wrap items-center gap-1 @[520px]/desk:flex @[600px]/desk:gap-1.5">
-        <Button
-          type="button"
-          size="compact"
-          variant="secondary"
-          disabled={disabled || recipe.locked.has("reviewMode")}
-          title={
-            recipe.locked.has("reviewMode") ? gt`Locked by your organization` : gt`Review mode`
-          }
-          onClick={() => change({ reviewMode: config.reviewMode === "auto" ? "manual" : "auto" })}
-        >
-          <span className="max-w-24 truncate @[680px]/desk:max-w-36">
-            {m(modeLabel[config.reviewMode])}
-          </span>
-        </Button>
-        <label
-          className="flex h-7 items-center gap-1.5 rounded-md border border-input px-2 has-data-checked:border-task-loop/40 has-data-checked:bg-task-loop/10 has-data-checked:text-task-loop-foreground"
-          aria-label={
-            recipe.isGit ? gt`Separate branch` : gt`Separate branches require a Git repository.`
-          }
-        >
-          <GitBranchIcon className="hidden size-3.5 @[680px]/desk:block" />
-          <span className="max-w-20 truncate @[680px]/desk:max-w-32">{gt`Separate branch`}</span>
-          <Switch
-            size="sm"
-            aria-label={gt`Separate branch`}
-            checked={config.useWorktree}
-            disabled={disabled || !recipe.isGit}
-            onCheckedChange={(useWorktree) => change({ useWorktree })}
-          />
-        </label>
-        <div className="flex border-input @[600px]/desk:border-s @[600px]/desk:ps-1.5">
-          <DeliverySelect recipe={recipe} compact disabled={disabled} />
-        </div>
-      </div>
-    </div>
   );
 }

@@ -15,9 +15,8 @@ import {
   answerTaskQuestion,
   editTaskCard,
   taskCardSubmission,
-  taskLoopColor,
-  taskLoopHistoryCutoff,
-  taskLoopPriority,
+  taskLoopAcceptsGuidance,
+  taskLoopIsRunning,
   taskLoopRecipe,
   taskLoopReview,
   taskLoopReviewResponse,
@@ -30,8 +29,7 @@ import {
   DEFAULT_RESOLVED_KEYBINDINGS,
 } from "@t3tools/shared/keybindings";
 
-import type { TimelineEntry } from "../../session-logic";
-import { isChallengeShortcut, taskLoopHistory, taskLoopStartAction } from "./taskLoop.logic";
+import { isChallengeShortcut, taskLoopStartAction } from "./taskLoop.logic";
 
 const timestamp = "2026-11-01T00:00:00.000Z";
 const through = MessageId.make("through");
@@ -82,28 +80,6 @@ function keydown(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
     defaultPrevented: false,
     ...overrides,
   } as KeyboardEvent;
-}
-
-function message(id: string): TimelineEntry {
-  const messageId = MessageId.make(id);
-  return {
-    id: `entry-${id}`,
-    kind: "message",
-    createdAt: timestamp,
-    message: {
-      id: messageId,
-      role: "user",
-      text: id,
-      runId: null,
-      streaming: false,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    },
-  };
-}
-
-function sentMessage(id: string): TimelineEntry {
-  return { id, kind: "sent-message", createdAt: timestamp, runId: null, text: id };
 }
 
 function repository(remoteUrl: string, provider?: string): RepositoryIdentity {
@@ -210,41 +186,6 @@ describe("task loop start", () => {
     ]) {
       expect(isChallengeShortcut(keydown(overrides), [])).toBe(false);
     }
-  });
-});
-
-describe("task loop history", () => {
-  it("collapses through the source message without losing later messages or other entries", () => {
-    const entries = [
-      message("first"),
-      sentMessage("through"),
-      message("through"),
-      sentMessage("later-work"),
-      message("later"),
-    ];
-    expect(taskLoopHistory(entries, through)).toEqual({ count: 2, remaining: entries.slice(3) });
-    expect(taskLoopHistory(entries, null)).toBeNull();
-    expect(taskLoopHistory(entries, MessageId.make("missing"))).toBeNull();
-  });
-
-  it("hides history only after execution has started, preserving failures and unstarted pauses", () => {
-    for (const phase of ["challenging", "awaiting_card", "cancelled", "failed"] as const) {
-      expect(taskLoopHistoryCutoff(run({ phase }))).toBeNull();
-    }
-    for (const phase of [
-      "developing",
-      "checking",
-      "reviewing",
-      "awaiting_decision",
-      "delivering",
-      "completed",
-    ] as const) {
-      expect(taskLoopHistoryCutoff(run({ phase }))).toBe(through);
-    }
-    expect(taskLoopHistoryCutoff(null)).toBeNull();
-    expect(taskLoopHistoryCutoff(run({ phase: "paused", executionThreadId: null }))).toBeNull();
-    expect(taskLoopHistoryCutoff(run({ phase: "paused" }))).toBe(through);
-    expect(taskLoopHistoryCutoff(run({ throughMessageId: null }))).toBeNull();
   });
 });
 
@@ -521,25 +462,34 @@ describe("task plan Markdown", () => {
 });
 
 describe("task loop status presentation", () => {
-  it("orders attention colors and gives checking its violet priority", () => {
-    const badge = run().badge;
-    const colors = ["amber", "blue", "violet", "green", "none"] as const;
-    expect(colors.map((color) => taskLoopPriority(run({ badge: { ...badge, color } })))).toEqual([
-      0, 1, 2, 3, 4,
-    ]);
-    const checking = run({ phase: "checking", badge: { ...badge, color: "amber" } });
-    expect(taskLoopColor(checking)).toBe("violet");
-    expect(taskLoopPriority(checking)).toBe(2);
+  it("recognizes active execution and stops marking paused or finished runs as running", () => {
+    for (const phase of ["developing", "checking", "reviewing", "delivering"] as const) {
+      expect(taskLoopIsRunning(run({ phase })), phase).toBe(true);
+    }
+    for (const phase of [
+      "awaiting_card",
+      "awaiting_decision",
+      "paused",
+      "failed",
+      "completed",
+      "cancelled",
+    ] as const) {
+      expect(taskLoopIsRunning(run({ phase })), phase).toBe(false);
+    }
   });
 
-  it("keeps completed runs green while collapsing their source history", () => {
-    const completed = run({
-      phase: "completed",
-      badge: { ...run().badge, color: "green" },
-    });
-    expect(taskLoopColor(completed)).toBe("green");
-    expect(taskLoopPriority(completed)).toBe(3);
-    expect(taskLoopHistoryCutoff(completed)).toBe(through);
+  it("accepts composer guidance only at an interactive review stop", () => {
+    for (const code of ["review_decision", "manual_review", "circuit_breaker"] as const) {
+      expect(
+        taskLoopAcceptsGuidance(run({ phase: "awaiting_decision", statusReason: { code } })),
+      ).toBe(true);
+      expect(taskLoopAcceptsGuidance(run({ phase: "paused", statusReason: { code } }))).toBe(false);
+    }
+    expect(
+      taskLoopAcceptsGuidance(
+        run({ phase: "awaiting_decision", statusReason: { code: "test_protected" } }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -636,57 +586,54 @@ describe("task loop review decisions", () => {
     ).toBe(false);
   });
 
-  it("requires every blocker to be decided and forbids delivery of either decision option", () => {
+  it("requires each decision and fixes the current snapshot's other blockers", () => {
     const current = review();
-    expect(taskLoopReviewResponse(current, "proceed_delivery", new Map())).toBeNull();
+    expect(taskLoopReviewResponse(current, "fix_selected", new Map(), "保留旧筛选")).toBeNull();
+    expect(
+      taskLoopReviewResponse(current, "proceed_delivery", new Map(), "用户同意交付"),
+    ).toBeNull();
     for (const disposition of ["choose_a", "choose_b"] as const) {
-      const choices = new Map([
-        [decision.id, { disposition }],
-        [defect.id, { disposition: "ignore" as const, note: "已有其他保护" }],
-      ]);
-      expect(taskLoopReviewResponse(current, "proceed_delivery", choices)).toBeNull();
-      expect(taskLoopReviewResponse(current, "fix_selected", choices)).toMatchObject({
+      const choices = new Map([[decision.id, disposition]]);
+      expect(
+        taskLoopReviewResponse(current, "proceed_delivery", choices, "用户同意交付"),
+      ).toBeNull();
+      expect(taskLoopReviewResponse(current, "fix_selected", choices, "保留旧筛选")).toMatchObject({
         kind: "review_response",
         snapshotId: snapshot.id,
         action: "fix_selected",
+        userGuidance: "保留旧筛选",
         dispositions: expect.arrayContaining([
           { findingId: decision.id, disposition },
-          { findingId: defect.id, disposition: "ignore", note: "已有其他保护" },
+          { findingId: defect.id, disposition: "fix" },
         ]),
       });
     }
   });
 
-  it("requires a nonblank reason for ignored or false-positive findings and passed current checks", () => {
+  it("ignores blockers with a delivery note only after current checks pass", () => {
     const current = review({ statusReason: { code: "manual_review" }, findings: [defect] });
-    for (const disposition of ["ignore", "false_positive"] as const) {
-      expect(
-        taskLoopReviewResponse(
-          current,
-          "proceed_delivery",
-          new Map([[defect.id, { disposition, note: "  " }]]),
-        ),
-      ).toBeNull();
-      const choices = new Map([[defect.id, { disposition, note: "需求明确允许" }]]);
-      expect(taskLoopReviewResponse(current, "proceed_delivery", choices)).toMatchObject({
-        kind: "review_response",
-        snapshotId: snapshot.id,
-        action: "proceed_delivery",
-        dispositions: [{ findingId: defect.id, disposition, note: "需求明确允许" }],
-      });
-      expect(
-        taskLoopReviewResponse(
-          { ...current, localChecks: [check("failed", snapshot.id, false)] },
-          "proceed_delivery",
-          choices,
-        ),
-      ).toBeNull();
-    }
+    expect(taskLoopReviewResponse(current, "proceed_delivery", new Map(), "  ")).toBeNull();
+    expect(
+      taskLoopReviewResponse(current, "proceed_delivery", new Map(), "需求明确允许"),
+    ).toMatchObject({
+      kind: "review_response",
+      snapshotId: snapshot.id,
+      action: "proceed_delivery",
+      dispositions: [{ findingId: defect.id, disposition: "ignore", note: "需求明确允许" }],
+    });
+    expect(
+      taskLoopReviewResponse(
+        { ...current, localChecks: [check("failed", snapshot.id, false)] },
+        "proceed_delivery",
+        new Map(),
+        "需求明确允许",
+      ),
+    ).toBeNull();
   });
 
   it("requires guidance for a circuit-breaker repair and still permits stopping", () => {
     const current = review({ statusReason: { code: "circuit_breaker" }, findings: [defect] });
-    const choices = new Map([[defect.id, { disposition: "fix" as const }]]);
+    const choices = new Map();
     expect(taskLoopReviewResponse(current, "fix_selected", choices, "  ")).toBeNull();
     expect(taskLoopReviewResponse(current, "fix_selected", choices, "保留旧筛选")).toMatchObject({
       kind: "review_response",
@@ -698,6 +645,18 @@ describe("task loop review decisions", () => {
       kind: "review_response",
       snapshotId: snapshot.id,
       action: "stop_here",
+    });
+    const decisionOnly = review({
+      statusReason: { code: "circuit_breaker" },
+      findings: [decision],
+    });
+    const selected = new Map([[decision.id, "choose_a" as const]]);
+    expect(taskLoopReviewResponse(decisionOnly, "fix_selected", selected)).toBeNull();
+    expect(
+      taskLoopReviewResponse(decisionOnly, "fix_selected", selected, "按方案 A 继续"),
+    ).toMatchObject({
+      userGuidance: "按方案 A 继续",
+      dispositions: [{ findingId: decision.id, disposition: "choose_a" }],
     });
   });
 });

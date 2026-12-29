@@ -134,7 +134,6 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
-import { taskLoopHistoryCutoff } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { TaskLoopPlanProvider } from "./taskLoop/TaskLoopPlanState";
 import {
   type DiffInspection,
@@ -143,7 +142,6 @@ import {
   useDiffPanelStore,
 } from "~/diffPanelStore";
 import { useTaskLoopRecipe } from "./taskLoop/TaskLoopRecipe";
-import { TaskLoopRunwayBar } from "./taskLoop/TaskLoopRunwayBar";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -2973,8 +2971,6 @@ export default function ChatView(props: ChatViewProps) {
     isGit: knownIsGitRepo ?? Boolean(activeProject?.repositoryIdentity || activeThreadWorktreePath),
     useWorktree: Boolean(activeThreadWorktreePath) || sendEnvMode === "worktree",
   });
-  const [dismissedLoop, setDismissedLoop] = useState<string | null>(null);
-  const dismissLoop = useStableCallback(() => setDismissedLoop(taskLoop?.id ?? null));
   const [inspection, setInspection] = useState<DiffInspectionRequest | null>(null);
   const inspectedThread = executionRef ?? routeThreadRef;
   if (inspection && (!diffOpen || inspection.threadKey !== scopedThreadKey(inspectedThread)))
@@ -4389,18 +4385,6 @@ export default function ChatView(props: ChatViewProps) {
             <ThreadFind stepRef={findStepRef} onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
-              runway={
-                taskLoop &&
-                taskLoop.phase !== "challenging" &&
-                taskLoop.phase !== "awaiting_card" &&
-                taskLoop.id !== dismissedLoop ? (
-                  <TaskLoopRunwayBar
-                    onDiff={diffAvailable ? addDiffSurfaceStable : undefined}
-                    onDismiss={dismissLoop}
-                    onOpen={onOpenRelatedThreadStable}
-                  />
-                ) : null
-              }
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}
               providerStatusDismissalKey={providerStatusDismissalKey}
@@ -4429,8 +4413,7 @@ export default function ChatView(props: ChatViewProps) {
             >
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
-                  taskLoopThrough={taskLoopHistoryCutoff(taskLoop)}
-                  taskPlan={taskLoop?.card || taskLoop?.phase === "challenging" ? taskLoop : null}
+                  taskPlan={taskLoop}
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4656,10 +4639,6 @@ export default function ChatView(props: ChatViewProps) {
                                         turns: timelineMessages.filter(
                                           (message) => message.role === "user",
                                         ).length,
-                                        active:
-                                          taskLoop !== null &&
-                                          taskLoop.phase !== "completed" &&
-                                          taskLoop.phase !== "failed",
                                       }
                                     : null
                                 }
@@ -5190,6 +5169,7 @@ export default function ChatView(props: ChatViewProps) {
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
         onInspectDiff={inspectDiff}
+        onDiff={diffAvailable ? addDiffSurfaceStable : undefined}
         planLayout={
           prefersPlanSidebarSheet
             ? "sheet"

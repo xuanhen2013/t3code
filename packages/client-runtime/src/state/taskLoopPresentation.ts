@@ -59,15 +59,15 @@ export function taskLoopRecipe(input: {
   };
 }
 
-export function taskLoopHistoryCutoff(run: TaskLoopRun | null) {
-  return run &&
-    run.phase !== "failed" &&
-    run.phase !== "cancelled" &&
-    run.phase !== "challenging" &&
-    run.phase !== "awaiting_card" &&
-    (run.phase !== "paused" || run.executionThreadId)
-    ? run.throughMessageId
-    : null;
+export function taskLoopIsRunning(run: TaskLoopRun) {
+  return ["developing", "checking", "reviewing", "delivering"].includes(run.phase);
+}
+
+export function taskLoopAcceptsGuidance(run: TaskLoopRun) {
+  return (
+    run.phase === "awaiting_decision" &&
+    ["manual_review", "review_decision", "circuit_breaker"].includes(run.statusReason.code)
+  );
 }
 
 export function taskPlanMarkdown(
@@ -109,15 +109,6 @@ export function taskPlanQuote(text: string, question: string) {
   return `${quote}\n\n${question.trim()}`;
 }
 
-export function taskLoopColor(run: TaskLoopRun) {
-  return run.phase === "checking" ? "violet" : run.badge.color;
-}
-
-const priority = { amber: 0, blue: 1, violet: 2, green: 3, none: 4 };
-export function taskLoopPriority(run: TaskLoopRun) {
-  return priority[taskLoopColor(run)];
-}
-
 export function taskLoopReview(run: TaskLoopRun) {
   const snapshotId = run.latestSnapshot?.id;
   const allChecks = run.localChecks ?? [];
@@ -153,56 +144,47 @@ export function taskLoopReview(run: TaskLoopRun) {
 }
 
 type ReviewResponse = Extract<TaskLoopResolveDecisionInput, { kind: "review_response" }>;
-export type TaskLoopChoice = Omit<ReviewResponse["dispositions"][number], "findingId">;
+export type TaskLoopChoice = "choose_a" | "choose_b";
 
 export function taskLoopReviewResponse(
   run: TaskLoopRun,
   action: ReviewResponse["action"],
   choices: ReadonlyMap<string, TaskLoopChoice>,
-  guidance = "",
+  text = "",
 ): Omit<ReviewResponse, "runId" | "expectedRevision"> | null {
   const snapshotId = run.latestSnapshot?.id;
-  const code = run.statusReason.code;
-  if (
-    !snapshotId ||
-    run.phase !== "awaiting_decision" ||
-    !["manual_review", "review_decision", "circuit_breaker"].includes(code)
-  )
-    return null;
+  if (!snapshotId || !taskLoopAcceptsGuidance(run)) return null;
   const dispositions: ReviewResponse["dispositions"][number][] = [];
   const response = { kind: "review_response" as const, action, snapshotId, dispositions };
   if (action === "stop_here") return response;
   const { blockers, checksPassed, history } = taskLoopReview(run);
   const deliver = action === "proceed_delivery";
+  const note = text.trim();
+  if (note.length > 2048) return null;
   if (
     deliver &&
     (!checksPassed ||
+      !note ||
       history.some(
         (f) =>
           f.snapshotId === snapshotId && ["fix", "choose_a", "choose_b"].includes(f.disposition),
       ))
   )
     return null;
-  const userGuidance = code === "circuit_breaker" && !deliver ? guidance.trim() : "";
-  if (code === "circuit_breaker" && !deliver && !userGuidance) return null;
-  let fixing = false;
-  for (const finding of blockers) {
-    const choice = choices.get(finding.id);
-    const disposition = choice?.disposition ?? "fix";
-    const chosen = disposition === "choose_a" || disposition === "choose_b";
-    if ((finding.kind === "decision") !== chosen) return null;
-    if (disposition === "ignore" || disposition === "false_positive") {
-      const note = choice?.note?.trim();
-      if (!note) return null;
-      dispositions.push({ findingId: finding.id, disposition, note });
+  if (!deliver && !note && (run.statusReason.code === "circuit_breaker" || !blockers.length))
+    return null;
+  for (const { id: findingId, kind } of blockers) {
+    if (kind === "decision") {
+      const choice = choices.get(findingId);
+      if (deliver || !choice) return null;
+      dispositions.push({ findingId, disposition: choice });
     } else {
-      if (deliver) return null;
-      fixing = true;
-      dispositions.push({ findingId: finding.id, disposition });
+      dispositions.push(
+        deliver ? { findingId, disposition: "ignore", note } : { findingId, disposition: "fix" },
+      );
     }
   }
-  if (!deliver && !fixing && !userGuidance) return null;
-  return userGuidance ? { ...response, userGuidance } : response;
+  return !deliver && note ? { ...response, userGuidance: note } : response;
 }
 
 function taskCardFields(card: TaskCardContent) {

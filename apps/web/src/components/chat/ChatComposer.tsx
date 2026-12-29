@@ -414,7 +414,11 @@ import {
   useSubmitAfterPreparingImages,
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
-import { useTaskLoopComposer, type TaskLoopEntry } from "../taskLoop/TaskLoopComposer";
+import {
+  useTaskLoopComposer,
+  useTaskLoopReply,
+  type TaskLoopEntry,
+} from "../taskLoop/TaskLoopComposer";
 import { isChallengeShortcut } from "../taskLoop/taskLoop.logic";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
@@ -1650,6 +1654,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
+  const taskReply = useTaskLoopReply(
+    !!props.taskLoop &&
+      !isComposerApprovalState &&
+      !activePendingProgress &&
+      !isEditingQueuedMessage,
+  );
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const followUpBehavior = pendingApprovals.some(
@@ -1704,6 +1714,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   } = useRestingComposerControlsLayout(null, true);
   const hasMessageToSend = composerSendState.hasSendableContent || messageHasPreparingImages;
   const showResumeAction =
+    !taskReply &&
     canResume &&
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
@@ -3062,7 +3073,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           canSteer,
         });
       const capturedDetachedSend =
-        questionAttachmentTarget === null ? (captureDetachedSend?.() ?? null) : null;
+        !taskReply && questionAttachmentTarget === null ? (captureDetachedSend?.() ?? null) : null;
       const capturedSendContext =
         capturedDetachedSend !== null ? (composerRef.current?.getSendContext() ?? null) : null;
       const capturedSubmissionTarget = submissionTarget;
@@ -3147,6 +3158,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (notifyIfDraftWorkPending(attachmentTargetKey, m)) {
       event?.preventDefault();
       return false;
+    }
+    if (taskReply) {
+      event?.preventDefault();
+      const submitted = taskReply.submit(
+        promptRef.current,
+        composerDraftHasNonPromptContent(getComposerDraft(composerDraftTarget)) ||
+          messageHasPreparingImages,
+      );
+      if (submitted) {
+        onTypingGuardSend();
+        if (shouldBlurMobileComposerOnSubmit()) blurMobileComposerAfterSend();
+      }
+      return submitted;
     }
     if (
       options?.sendsQueuedMessage &&
@@ -3351,6 +3375,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
   const offeredPromptSuggestion =
+    !taskReply &&
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -5330,7 +5355,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         {offeredPromptSuggestion}
                       </span>
                     ) : (
-                      gt`Ask anything...`
+                      (taskReply?.placeholder ?? gt`Ask anything...`)
                     )}
                   </button>
                   {collapsedComposerImagePreviews}
@@ -5537,7 +5562,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             ? gt`Choose a project above to start a thread`
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                              : (taskReply?.placeholder ??
+                                offeredPromptSuggestion ??
+                                m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

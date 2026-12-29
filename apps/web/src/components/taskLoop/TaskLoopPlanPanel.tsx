@@ -20,7 +20,7 @@ export function TaskLoopPlanPanel({ onClose }: { onClose: () => void }) {
       <div className="mb-6 min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 last:mb-0">
         <PlanBody plan={plan} panel />
       </div>
-      <PlanFooter plan={plan} />
+      <PlanFooter plan={plan} panel />
     </section>
   );
 }

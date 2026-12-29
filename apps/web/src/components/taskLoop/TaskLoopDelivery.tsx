@@ -1,13 +1,7 @@
 import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import type { taskLoopReview } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT } from "gt-react";
-import {
-  CheckIcon,
-  CopyIcon,
-  GitBranchIcon,
-  GitCommitHorizontalIcon,
-  UploadIcon,
-} from "lucide-react";
+import { CheckIcon, CopyIcon, GitBranchIcon } from "lucide-react";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -22,7 +16,7 @@ function CopyValue({ value, label, short }: { value: string; label: string; shor
   const feedback = isCopied ? gt`Copied` : label;
   return (
     <Button
-      variant={short ? "ghost" : "outline"}
+      variant={short ? "ghost-muted" : "secondary"}
       size={short ? "compact" : "xs-multiline"}
       className="max-w-full"
       title={short ? value : feedback}
@@ -46,44 +40,55 @@ export function DeliveryDetails({
   const gt = useGT();
   const receipt = run.deliveryReceipt;
   const branch = receipt?.branch ?? run.branch;
-  const checks = review.checks;
-  const ignored = review.history.filter((item) => item.disposition === "ignore").length;
-  const falsePositives = review.history.filter(
-    (item) => item.disposition === "false_positive",
-  ).length;
+  const { checks, history } = review;
+  const ignored = history.some(
+    (item) => item.snapshotId === run.latestSnapshot?.id && item.disposition === "ignore",
+  );
+  const independent =
+    run.reviewerSelection &&
+    run.developerSelection &&
+    run.reviewerSelection.model !== run.developerSelection.model;
+  const summary = [
+    checks.length
+      ? gt`Checks passed: ${{ passed: checks.filter((item) => item.passed).length }}/${{ total: checks.length }}`
+      : null,
+    receipt && run.reviewerSelection
+      ? ignored
+        ? gt`Delivered with accepted issues`
+        : independent
+          ? gt`Independent review passed`
+          : gt`Review passed`
+      : null,
+    run.latestSnapshot
+      ? gt`Files changed: ${{ count: run.latestSnapshot.changedPaths.length }}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const copySummary =
+    receipt?.prSummaryMarkdown ??
+    (receipt
+      ? [run.card?.title, branch, receipt.commitSha, summary].filter(Boolean).join("\n")
+      : null);
   return (
-    <div className="space-y-1.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        {branch && (
-          <span className="inline-flex min-w-0 items-center gap-1">
-            <span className="sr-only">{gt`Branch`}</span>
-            <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <code>{branch}</code>
-          </span>
-        )}
-        {receipt?.commitSha && (
-          <CopyValue short value={receipt.commitSha} label={gt`Copy commit SHA`} />
-        )}
-        {receipt?.pushedRemote && (
-          <span className="inline-flex min-w-0 items-center gap-1">
-            <UploadIcon className="size-3.5 shrink-0" />
-            <code>{receipt.pushedRemote}</code>
-          </span>
-        )}
-        {run.latestSnapshot && (
-          <span>{gt`Files changed: ${{ count: run.latestSnapshot.changedPaths.length }}`}</span>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground tabular-nums">
-        <span>{gt`Checks passed: ${{ passed: checks.filter((item) => item.passed).length }}/${{ total: checks.length }}`}</span>
-        <span>{gt`Resolved: ${{ count: review.resolved }}`}</span>
-        <span>{gt`Ignored: ${{ count: ignored }}`}</span>
-        <span>{gt`False positives: ${{ count: falsePositives }}`}</span>
-      </div>
-      {run.phase === "completed" && receipt?.prSummaryMarkdown && (
-        <CopyValue value={receipt.prSummaryMarkdown} label={gt`Copy PR / Gitee summary`} />
+    <>
+      {(branch || receipt?.commitSha) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          {branch && (
+            <span className="inline-flex min-w-0 items-center gap-1">
+              <span className="sr-only">{gt`Branch`}</span>
+              <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <code>{branch}</code>
+            </span>
+          )}
+          {receipt?.commitSha && (
+            <CopyValue short value={receipt.commitSha} label={gt`Copy commit SHA`} />
+          )}
+        </div>
       )}
-    </div>
+      {summary && <p className="text-muted-foreground tabular-nums">{summary}</p>}
+      {copySummary && <CopyValue value={copySummary} label={gt`Copy PR / Gitee summary`} />}
+    </>
   );
 }
 
@@ -101,32 +106,26 @@ export function DeliveryActions({ plan }: { plan: TaskPlan }) {
         size="xs-multiline"
         className="max-w-full"
         disabled={busy}
-        variant={retry ? "outline" : "default"}
-        onClick={() => confirm("commit_now")}
+        onClick={() => confirm(push ? "commit_and_push" : "commit_now")}
       >
-        <GitCommitHorizontalIcon />
-        {retry ? gt`Keep the local commit and finish` : gt`Confirm local commit`}
+        {retry
+          ? gt`Retry push to Gitee`
+          : push
+            ? gt`Commit and push to Gitee`
+            : gt`Confirm local commit`}
       </Button>
-      {push && (
-        <Button
-          size="xs-multiline"
-          className="max-w-full"
-          disabled={busy}
-          variant={retry ? "default" : "outline"}
-          onClick={() => confirm("commit_and_push")}
-        >
-          <UploadIcon />
-          {retry ? gt`Retry push to Gitee` : gt`Commit and push to Gitee`}
-        </Button>
-      )}
       <Button
         size="xs-multiline"
         className="max-w-full"
         variant="ghost-muted"
         disabled={busy}
-        onClick={() => confirm("stop_here")}
+        onClick={() => confirm(push ? "commit_now" : "stop_here")}
       >
-        {retry ? gt`Stop here` : gt`Stop without committing`}
+        {retry
+          ? gt`Keep the local commit and finish`
+          : push
+            ? gt`Confirm local commit`
+            : gt`Stop without committing`}
       </Button>
     </footer>
   );

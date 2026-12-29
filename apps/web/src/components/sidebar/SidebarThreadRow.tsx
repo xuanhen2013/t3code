@@ -1047,12 +1047,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
-  const associatedLoop = useAtomValue(serverEnvironment.taskLoopByThreadAtom(threadRef));
-  const loop =
-    associatedLoop?.sourceThreadId === thread.id && associatedLoop.phase !== "cancelled"
-      ? associatedLoop
-      : null;
-  const loopMarker = loop && <TaskLoopMarker run={loop} />;
+  const loop = useAtomValue(serverEnvironment.taskLoopByThreadAtom(threadRef));
+  const loopMarker = loop?.sourceThreadId === thread.id && <TaskLoopMarker run={loop} />;
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1932,7 +1928,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
-          loop?.badge.needsAttention && "border-s-2 border-warning",
           !outline && skipOffscreenClassName,
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
@@ -2202,7 +2197,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
-        loop?.badge.needsAttention && "border-s-2 border-warning",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}

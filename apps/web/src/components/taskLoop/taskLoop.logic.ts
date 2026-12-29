@@ -1,5 +1,4 @@
-import { TASK_CARD_DETAILS_MAX_LENGTH, type TaskLoopRun } from "@t3tools/contracts/taskLoop";
-import type { TimelineEntry } from "../../session-logic";
+import { TASK_CARD_DETAILS_MAX_LENGTH } from "@t3tools/contracts/taskLoop";
 import { resolveShortcutCommand } from "../../keybindings";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 
@@ -22,20 +21,4 @@ export function isChallengeShortcut(event: KeyboardEvent, bindings: ResolvedKeyb
     !event.defaultPrevented &&
     !resolveShortcutCommand(event, bindings, { context: { composerFocus: true } })
   );
-}
-
-export function taskLoopHistory(
-  entries: readonly TimelineEntry[],
-  through: TaskLoopRun["throughMessageId"],
-) {
-  if (!through) return null;
-  const end = entries.findIndex(
-    (entry) => entry.kind === "message" && entry.message.id === through,
-  );
-  if (end < 0) return null;
-  let count = 0;
-  for (let index = 0; index <= end; index++) {
-    if (entries[index]?.kind === "message") count++;
-  }
-  return { count, remaining: entries.slice(end + 1) };
 }

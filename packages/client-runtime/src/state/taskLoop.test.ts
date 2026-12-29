@@ -435,7 +435,6 @@ describe("task-loop environment atoms", () => {
           }),
         ),
       ).toEqual(a);
-      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(1);
       expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
         new Set([executionThread]),
       );
@@ -469,7 +468,6 @@ describe("task-loop environment atoms", () => {
           }),
         ),
       ).toEqual(changedA);
-      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(1);
       expect(registry.get(atoms.taskLoopProjectRecipesAtom(activeEnvironment))).toEqual([
         changedRecipe,
       ]);
@@ -509,7 +507,9 @@ describe("task-loop environment atoms", () => {
         projectRecipes: [],
       });
       yield* Deferred.await(failedHistoryApplied);
-      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(1);
+      expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
+        new Set([executionThread]),
+      );
 
       const otherExecutionThread = ThreadId.make("execution-2");
       const successfulRetry = run({
@@ -524,7 +524,9 @@ describe("task-loop environment atoms", () => {
       yield* Queue.offer(activeEvents, { type: "upsert", run: successfulRetry });
       yield* Deferred.await(successfulRetryApplied);
       expect(registry.get(activeRuns)).toEqual([successfulRetry, historicalFailure]);
-      expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(0);
+      expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
+        new Set([executionThread, otherExecutionThread]),
+      );
 
       const reusedExecutionSource = run({
         id: "reused-execution-source",
@@ -571,9 +573,6 @@ describe("task-loop environment atoms", () => {
               atoms.taskLoopByThreadAtom({ environmentId: activeEnvironment, threadId }),
             ),
           ).toEqual(step);
-        expect(registry.get(atoms.taskLoopAttentionCountAtom(activeEnvironment))).toBe(
-          color === "amber" ? 1 : 0,
-        );
       }
     }),
   );
