@@ -40,6 +40,7 @@ import {
   CODEX_PROVIDER,
   acceptEmptyThreadLaunch,
   answerRpc,
+  coldClaudeThread,
   dispatchedCommands,
   installFakeEnvironment,
   threadWithHistory,
@@ -340,6 +341,7 @@ async function mount(options: {
   width?: number;
   height?: number;
   taskLoopV1?: boolean;
+  providers?: readonly (typeof CODEX_PROVIDER)[];
   extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
   reviewDiff?: boolean;
@@ -376,7 +378,7 @@ async function mount(options: {
     installFakeEnvironment(options.threads, {
       acceptCommands: true,
       taskLoopV1,
-      providers: [
+      providers: options.providers ?? [
         CODEX_PROVIDER,
         CLAUDE_PROVIDER,
         ...(extra ? [{ ...CODEX_PROVIDER, ...extra }] : []),
@@ -1405,7 +1407,7 @@ it("keeps the conversation visible while controlling the execution checkout", as
   const progress = page.getByTestId("task-loop-progress");
   await expect.element(progress).toBeVisible();
   expectCompactProgress(progress.element());
-  for (const action of ["查看 Diff", "停止"]) {
+  for (const action of ["查看差异", "停止"]) {
     await expect.element(progress.getByRole("button", { name: action, exact: true })).toBeVisible();
   }
   expect(progress.element().querySelectorAll("button")).toHaveLength(2);
@@ -1433,7 +1435,7 @@ it("keeps the conversation visible while controlling the execution checkout", as
   await act(() => useRightPanelStore.getState().close(sourceRef));
   await captureSlim("running-quiet-zh");
 
-  await progress.getByRole("button", { name: "查看 Diff" }).click();
+  await progress.getByRole("button", { name: "查看差异" }).click();
   await vi.waitFor(() =>
     expect(diff.previews.some((input) => input.cwd === "/workspace/execution")).toBe(true),
   );
@@ -1658,6 +1660,9 @@ it("requires A/B before sending guidance and reveals both sides of the diff", as
   await expect.element(review).toBeVisible();
   expectSlimReview(review.element());
   await expect.element(review.getByText("如何处理旧筛选条件？")).toBeVisible();
+  await expect.element(review.getByText("下一轮将一并修复：")).toBeVisible();
+  expect(review.element().querySelectorAll("ol > li")).toHaveLength(1);
+  expect(review.element().querySelectorAll("ul > li")).toHaveLength(2);
   for (const text of ["上一轮的问题", "空列表提示可以更清楚"]) {
     expect(
       review
@@ -1668,7 +1673,7 @@ it("requires A/B before sending guidance and reveals both sides of the diff", as
   }
   await expect.element(page.getByTestId("task-loop-challenge")).not.toBeInTheDocument();
   const composer = page.getByTestId("composer-editor");
-  await expect.element(page.getByText("输入补充说明，按 Enter 按建议修复…")).toBeVisible();
+  await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
   const guidance = "保留项目筛选，并修复影响旧线程的问题。";
   await typeDraft(guidance);
   await userEvent.keyboard("{Enter}");
@@ -1690,7 +1695,7 @@ it("requires A/B before sending guidance and reveals both sides of the diff", as
   await page.elementLocator(choice!).getByText(`${reviewPath}:2`, { exact: false }).click();
   await expectFocusedDiffLine(2, "new");
   await clearComposer();
-  await expect.element(page.getByText("输入补充说明，按 Enter 按建议修复…")).toBeVisible();
+  await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
   await captureSlim("decision-composer-zh");
   await review.getByText("查看详情", { exact: true }).click();
   await expectTextContaining(review, "当前检查通过 token=[redacted]");
@@ -1744,6 +1749,88 @@ it.each(["review_decision", "manual_review", "circuit_breaker"] as const)(
   },
 );
 
+it("shows low-priority feedback inline when it is the only suggestion in manual review", async () => {
+  const id = "review-only-low";
+  const { app } = await mountReview(id, {
+    config: { ...taskLoopRun(ThreadId.make(id)).config, reviewMode: "manual" },
+    findings: [reviewFindings[3]!],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review.getByText("空列表提示可以更清楚")).toBeVisible();
+  expectSlimReview(review.element());
+  await review.getByText("查看详情", { exact: true }).click();
+  await expect.element(review.getByText("全部检查通过")).toBeVisible();
+  expect(review.getByText("空列表提示可以更清楚").elements()).toHaveLength(1);
+});
+
+it.each(["unavailable", "running", "compaction"] as const)(
+  "submits review guidance independently of the source chat (%s)",
+  async (state) => {
+    const id = `review-guidance-${state}`;
+    const history =
+      state === "compaction" ? coldClaudeThread(id) : chineseThread(id, "审查指导", 1);
+    const source =
+      state === "running"
+        ? {
+            ...history,
+            runs: [{ ...history.runs[0]!, status: "running" as const, completedAt: null }],
+          }
+        : history;
+    const { app, taskLoops } = await mount({
+      path: `/${ENVIRONMENT_ID}/${source.id}`,
+      threads: [source],
+      ...(state === "unavailable" ? { providers: [] } : {}),
+      ...(state === "compaction" ? { width: 390, height: 844, requireComposerVisible: false } : {}),
+    });
+    await using _app = app;
+    if (state === "compaction") await page.getByRole("button", { name: "展开输入框" }).click();
+    if (state === "unavailable") {
+      await expect.element(page.getByText("请在设置中启用一个提供方后再发送消息")).toBeVisible();
+    } else {
+      await expect
+        .element(
+          page.getByRole("button", {
+            name: state === "running" ? "停止生成" : "压缩后发送",
+            exact: true,
+          }),
+        )
+        .toBeVisible();
+    }
+    const run = taskLoopRun(source.id, {
+      phase: "awaiting_decision",
+      statusReason: { code: "manual_review" },
+      latestSnapshot: candidate,
+      findings: [reviewFinding()],
+      questions: [],
+    });
+    taskLoops.publish(run);
+    await expect.element(page.getByText("输入补充说明，发送后按建议继续修复…")).toBeVisible();
+    const guidance = "请保留项目筛选。";
+    await typeDraft(guidance);
+    const send = page.getByRole("button", { name: "发送消息", exact: true });
+    await expect.element(send).toBeEnabled();
+    expect(document.querySelector("[data-chat-composer-compact-send]")).toBeNull();
+    if (state === "compaction") {
+      await page.getByTestId("task-loop-review").getByText("项目筛选被状态筛选覆盖").click();
+      await expect.element(page.getByRole("button", { name: "展开输入框" })).toBeVisible();
+    }
+    await send.click();
+    await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+    expect(taskLoops.calls.resolve[0]).toMatchObject({
+      runId: run.id,
+      kind: "review_response",
+      action: "fix_selected",
+      userGuidance: guidance,
+      dispositions: [{ findingId: "finding-defect", disposition: "fix" }],
+    });
+    await expectRunPhase(taskLoops, run, "developing");
+    expect(
+      dispatchedCommands().filter((command) => command.type === "message.dispatch"),
+    ).toHaveLength(0);
+  },
+);
+
 it("sends circuit-breaker guidance from the native composer even after a failed check", async () => {
   const { app, run, taskLoops } = await mountReview("review-circuit-breaker", {
     statusReason: { code: "circuit_breaker" },
@@ -1766,7 +1853,7 @@ it("sends circuit-breaker guidance from the native composer even after a failed 
     .element(review.getByRole("button", { name: "忽略剩余并交付" }))
     .not.toBeInTheDocument();
   await expect.element(review.getByRole("button", { name: "停下我来改" })).toBeVisible();
-  await expect.element(page.getByText("输入一句指导，按 Enter 继续改 1 轮…")).toBeVisible();
+  await expect.element(page.getByText("输入一句指导，发送后再改 1 轮…")).toBeVisible();
   await review.getByText("查看详情", { exact: true }).click();
   await expectTextContaining(review, "筛选测试失败：项目条件丢失 token=[redacted]");
   await review.getByText("查看详情", { exact: true }).click();
@@ -1785,24 +1872,32 @@ it("sends circuit-breaker guidance from the native composer even after a failed 
   await expectRunPhase(taskLoops, run, "developing");
 });
 
-it("preserves guidance when the review decision is rejected", async () => {
+it("blocks repeat submissions and preserves guidance when the review decision is rejected", async () => {
   const { app } = await mountReview("review-rejected-guidance", {
     statusReason: { code: "manual_review" },
     findings: [reviewFinding()],
   });
   await using _app = app;
   const requests: TaskLoopResolveDecisionInput[] = [];
+  const pending = Promise.withResolvers<void>();
   using _failure = answerRpc(
     WS_METHODS.taskLoopResolveDecision,
     (input: TaskLoopResolveDecisionInput) => {
       requests.push(input);
-      return Effect.fail(new TaskLoopError({ code: "revision_conflict" }));
+      return Effect.promise(() => pending.promise).pipe(
+        Effect.andThen(Effect.fail(new TaskLoopError({ code: "revision_conflict" }))),
+      );
     },
   );
   const guidance = "请保留原有项目筛选。";
   await typeDraft(guidance);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(requests).toHaveLength(1));
+  await expect.element(page.getByRole("button", { name: "正在发送消息" })).toBeDisabled();
+  await userEvent.keyboard("{Enter}");
+  pending.resolve();
+  await expect.element(page.getByRole("button", { name: "发送消息", exact: true })).toBeEnabled();
+  expect(requests).toHaveLength(1);
   await expectTextContaining(page.getByTestId("composer-editor"), guidance);
   await expect.element(page.getByTestId("task-loop-review")).toBeVisible();
 });
@@ -2048,7 +2143,7 @@ it("keeps the review card and native composer usable at 390 pixels", async () =>
   if (expandComposer.elements().length) await expandComposer.click();
   const composer = page.getByTestId("composer-editor");
   await expect.element(composer).toBeVisible();
-  await expect.element(page.getByText("输入补充说明，按 Enter 按建议修复…")).toBeVisible();
+  await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
   expectNoHorizontalOverflow();
   expectWithinViewport(composer.element());
   await captureSlim("mobile-slim-zh");
@@ -2098,6 +2193,7 @@ it("shows the completed receipt and copies its PR summary", async () => {
   await expect.element(review).toBeVisible();
   await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
   expectSlimReview(review.element());
+  await expectTextContaining(review, "独立审查已过");
   await captureSlim("delivery-receipt-slim-zh");
   await review.getByText("查看详情", { exact: true }).click();
   await expectTextContaining(review, commitSha.slice(0, 7));
@@ -2234,11 +2330,19 @@ it("closes a failed task-loop alert", async () => {
   await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
 });
 
-it("retries a failed task by creating a new challenge", async () => {
-  const thread = chineseThread("task-loop-retry-failed", "重试失败任务");
+it("retries a zero-turn execution from the saved plan after reopening the chat", async () => {
+  const thread = chineseThread("task-loop-retry-failed", "重试失败任务", 0);
   const run = taskLoopRun(thread.id, {
     phase: "failed",
     statusReason: { code: "execution_failed" },
+    card: {
+      ...taskCard,
+      goal: "编辑后确认的筛选规则。",
+      nonGoals: [],
+      codeAnchors: [],
+      cardRevision: 2,
+    },
+    questions: [],
   });
   const { app, taskLoops } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
@@ -2248,9 +2352,58 @@ it("retries a failed task by creating a new challenge", async () => {
   await using _app = app;
   await page.getByTestId("task-loop-progress").getByRole("button", { name: "继续" }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
-  expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
+  expect(taskLoops.calls.challenge[0]?.input).toMatchObject({
+    sourceThreadId: thread.id,
+    draftText: `# ${taskCard.title}\n\n编辑后确认的筛选规则。\n\n## 验收标准\n\n- ${taskCard.acceptance[0]}`,
+  });
   expect(taskLoops.calls.resume).toHaveLength(0);
 });
+
+it.each(["retry", "cancel"] as const)(
+  "blocks a second challenge from the composer during %s",
+  async (action) => {
+    const thread = chineseThread(`task-loop-pending-${action}`, "等待操作完成");
+    const run = taskLoopRun(thread.id, {
+      phase: "failed",
+      statusReason: { code: "execution_failed" },
+    });
+    const { app, taskLoops } = await mount({
+      path: `/${ENVIRONMENT_ID}/${thread.id}`,
+      threads: [thread],
+      runs: [run],
+    });
+    await using _app = app;
+    const pending = Promise.withResolvers<TaskLoopRun>();
+    const request = vi.fn(() => Effect.promise(() => pending.promise));
+    using _held = answerRpc(
+      action === "retry" ? WS_METHODS.taskLoopChallenge : WS_METHODS.taskLoopCancel,
+      request,
+    );
+    const challenge = page.getByTestId("task-loop-challenge");
+    await expect.element(challenge).toBeEnabled();
+    await page
+      .getByTestId("task-loop-progress")
+      .getByRole("button", {
+        name: action === "retry" ? "继续" : "取消",
+        exact: true,
+      })
+      .click();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    if (action === "retry") await expect.element(challenge).not.toBeInTheDocument();
+    else await expect.element(challenge).toBeDisabled();
+    await page.getByTestId("composer-editor").click();
+    await userEvent.keyboard("{Alt>}{Shift>}k{/Shift}{/Alt}");
+    expect(request).toHaveBeenCalledOnce();
+    expect(taskLoops.calls.challenge).toHaveLength(0);
+    const next =
+      action === "retry"
+        ? taskLoopRun(thread.id, { id: "retried" })
+        : taskLoopRun(thread.id, { phase: "cancelled", revision: run.revision + 1 });
+    pending.resolve(next);
+    taskLoops.publish(next);
+    await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+  },
+);
 
 it("retries a failed challenge with the original unsent requirement", async () => {
   const thread = chineseThread("task-loop-retry-requirement", "重试需求整理");
@@ -2288,6 +2441,23 @@ it("retries a failed challenge with the original unsent requirement", async () =
     dispatchedCommands().filter((command) => command.type === "message.dispatch"),
   ).toHaveLength(0);
   await expect.element(page.getByTestId("task-loop-plan-card")).toBeVisible();
+
+  const ready = taskLoops.runs()[0]!;
+  const editedGoal = "执行前更新过的方案。";
+  taskLoops.publish({
+    ...ready,
+    revision: ready.revision + 1,
+    phase: "failed",
+    statusReason: { code: "execution_failed" },
+    card: { ...taskCard, goal: editedGoal, cardRevision: 2 },
+    throughMessageId: historyThrough(thread.id, 2),
+  });
+  await page.getByTestId("task-loop-progress").getByRole("button", { name: "继续" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(3));
+  expect(taskLoops.calls.challenge[2]?.input).toMatchObject({
+    throughMessageId: historyThrough(thread.id, 2),
+    draftText: expect.stringContaining(editedGoal),
+  });
 });
 
 it("shows only attention and running dots, retaining regular rows and hiding execution rows", async () => {
@@ -2439,7 +2609,7 @@ it("keeps the plan and launched capsule usable without clipping at 390×844", as
   expectNoHorizontalOverflow();
   progress.element().scrollIntoView({ block: "center", inline: "nearest" });
   await vi.waitFor(() => expectCompactProgress(progress.element()));
-  for (const action of ["查看 Diff", "停止"]) {
+  for (const action of ["查看差异", "停止"]) {
     const button = progress.getByRole("button", { name: action, exact: true });
     await expect.element(button).toBeVisible();
     expectWithinViewport(button.element());

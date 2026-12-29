@@ -28,7 +28,7 @@ function ViewChanges({ plan }: { plan: TaskPlan }) {
     (status) => status?.hasWorkingTreeChanges,
   );
   return captured || changes ? (
-    <Button size="compact" variant="ghost-muted" onClick={plan.onDiff}>{gt`View Diff`}</Button>
+    <Button size="compact" variant="ghost-muted" onClick={plan.onDiff}>{gt`View diff`}</Button>
   ) : null;
 }
 

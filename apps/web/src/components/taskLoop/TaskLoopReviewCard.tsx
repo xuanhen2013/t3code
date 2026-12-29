@@ -133,7 +133,8 @@ function ReviewDetails({ plan, review }: { plan: TaskPlan; review: Review }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const { run } = plan;
-  const { checks, low, history, historyChecks } = review;
+  const { checks, history, historyChecks } = review;
+  const low = taskLoopAcceptsGuidance(run) && !review.blockers.length ? [] : review.low;
   const historyCount = history.length + historyChecks.length;
   return (
     <details onToggle={(event) => setOpen(event.currentTarget.open)}>

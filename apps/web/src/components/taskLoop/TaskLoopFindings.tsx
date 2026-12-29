@@ -30,7 +30,10 @@ export function ReviewPath({ plan, target }: { plan: TaskPlan; target: DiffInspe
         className="min-w-0 max-w-full shrink"
         onClick={() => plan.onInspectDiff(target)}
       >
-        <span dir="ltr" className="min-w-0 wrap-anywhere">
+        <span
+          dir="ltr"
+          className="min-w-0 wrap-anywhere underline decoration-muted-foreground/40 underline-offset-2"
+        >
           {path}
           {line && `:${line}`}
           {endLine && endLine !== line && `–${endLine}`}
@@ -112,8 +115,11 @@ export function TaskLoopFindings({
   const { blockers, checks } = review;
   const circuit = run.statusReason.code === "circuit_breaker";
   const failed = checks.filter((check) => !check.passed);
-  const hasDecision = blockers.some((item) => item.kind === "decision");
-  const single = blockers.length === 1 && blockers[0]?.kind === "decision" ? blockers[0] : null;
+  const decisions = blockers.filter((item) => item.kind === "decision");
+  const hasDecision = decisions.length > 0;
+  const primary = hasDecision ? decisions : blockers.length ? blockers : review.low;
+  const additional = hasDecision ? blockers.filter((item) => item.kind !== "decision") : [];
+  const single = blockers.length === 1 ? decisions[0] : null;
   const fixLabel = hasDecision ? gt`Fix using my choices` : gt`Apply suggested fixes`;
   const fix = taskLoopReviewResponse(
     run,
@@ -139,14 +145,26 @@ export function TaskLoopFindings({
           ))}
         </ul>
       )}
-      {blockers.length > 0 && (
+      {primary.length > 0 && (
         <ol className="list-decimal space-y-2 ps-5 marker:text-muted-foreground">
-          {blockers.map((finding) => (
+          {primary.map((finding) => (
             <li key={finding.id}>
               <Finding plan={plan} finding={finding} interactive />
             </li>
           ))}
         </ol>
+      )}
+      {additional.length > 0 && (
+        <div className="space-y-1.5 border-t border-border/50 pt-2">
+          <p className="text-muted-foreground">{gt`Also fixed in the next round:`}</p>
+          <ul className="list-disc space-y-2 ps-5 marker:text-muted-foreground">
+            {additional.map((finding) => (
+              <li key={finding.id}>
+                <Finding plan={plan} finding={finding} />
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <footer className="flex min-w-0 flex-wrap items-center gap-1.5">
         {single

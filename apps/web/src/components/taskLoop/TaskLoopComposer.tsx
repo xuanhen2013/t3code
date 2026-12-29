@@ -1,5 +1,6 @@
 import {
   taskLoopAcceptsGuidance,
+  taskLoopReview,
   taskLoopReviewResponse,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
@@ -46,10 +47,13 @@ export function useTaskLoopReply(enabled: boolean) {
   if (!enabled || !plan || !taskLoopAcceptsGuidance(plan.run)) return null;
   const { run, choices, threadRef, act, busy } = plan;
   return {
+    busy,
     placeholder:
       run.statusReason.code === "circuit_breaker"
-        ? gt`Give guidance and press Enter for one more round of fixes…`
-        : gt`Add instructions and press Enter to apply the suggested fixes…`,
+        ? gt`Tell the developer what to change next, then send…`
+        : taskLoopReview(run).blockers.some((item) => item.kind === "decision")
+          ? gt`Add a note, then send to fix with your choice…`
+          : gt`Add a note, then send to fix these issues…`,
     submit: (prompt: string, hasAttachments: boolean) => {
       if (busy) return false;
       if (hasAttachments) {
@@ -116,7 +120,9 @@ export function useTaskLoopComposer(input: {
   const hasHistory = turns > 0;
   const text = prompt.trim();
   const blocked =
-    input.disabled || (pending?.environmentId === environmentId && pending.threadId === threadId);
+    input.disabled ||
+    Boolean(plan?.busy) ||
+    (pending?.environmentId === environmentId && pending.threadId === threadId);
   const disabled = blocked || (!text && !hasHistory);
   const start = async (review: boolean) => {
     if (disabled) return;

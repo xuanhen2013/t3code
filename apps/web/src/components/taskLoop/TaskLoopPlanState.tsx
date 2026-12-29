@@ -78,11 +78,18 @@ const challengeDraft = Atom.family((_key: string) =>
   Atom.make<{ runId: string; text: string } | null>(null),
 );
 
+function challengeDraftText(markdown: string) {
+  return markdown
+    .slice(0, TASK_CARD_DETAILS_MAX_LENGTH)
+    .replace(/\p{Surrogate}$/u, "")
+    .trim();
+}
+
 export function useTaskLoopChallenge(threadRef: ScopedThreadRef) {
   const challenge = useAtomCommand(serverEnvironment.challengeTaskLoop, { reportFailure: false });
   const [draft, setDraft] = useAtom(challengeDraft(scopedThreadKey(threadRef)));
   return async (request: Parameters<typeof challenge>[0], retryId?: string) => {
-    const text = draft && draft.runId === retryId ? draft.text : request.input.draftText;
+    const text = request.input.draftText || (draft?.runId === retryId ? draft?.text : undefined);
     const result = await challenge(
       text ? { ...request, input: { ...request.input, draftText: text } } : request,
     );
@@ -229,11 +236,9 @@ function usePlanState(props: PlanProps) {
         const answer = [choice?.label, question.customNote?.trim()].filter(Boolean).join(" · ");
         return answer ? [question.question, answer] : [];
       });
-      const draftText = [gt`Update from latest chat`, ...(answers ?? []), document.markdown]
-        .join("\n\n")
-        .slice(0, TASK_CARD_DETAILS_MAX_LENGTH)
-        .replace(/\p{Surrogate}$/u, "")
-        .trim();
+      const draftText = challengeDraftText(
+        [gt`Update from latest chat`, ...(answers ?? []), document.markdown].join("\n\n"),
+      );
       // Release the source's unique active slot before re-reading its latest messages.
       const cancelled = await cancel({ environmentId, input });
       if (cancelled._tag === "Failure") return cancelled;
@@ -256,6 +261,7 @@ function usePlanState(props: PlanProps) {
             requestId: randomUUID(),
             sourceThreadId: run.sourceThreadId,
             config: recipe.config,
+            ...(document ? { draftText: challengeDraftText(document.markdown) } : {}),
             ...(run.throughMessageId ? { throughMessageId: run.throughMessageId } : {}),
           },
         },
@@ -335,7 +341,7 @@ export const TaskLoopRefreshingContext = createContext(false);
 export function TaskLoopPlanProvider({ children, ...props }: PlanProps & { children: ReactNode }) {
   const { plan, pending } = usePlanState(props);
   const { hasPlanTab, threadRef } = props;
-  const refreshing = pending === "refresh";
+  const refreshing = pending === "refresh" || pending === "retry";
   const hasDocument = !!plan?.document || plan?.run.phase === "challenging" || refreshing;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A cancelled draft can disappear on another client while its tab is in the background.
   useEffect(() => {
