@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useNavigate } from "@tanstack/react-router";
 import { presetsShareModelOrProvider } from "@t3tools/client-runtime/provider-models";
 import {
   taskLoopRecipe,
@@ -21,9 +22,10 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
+import { ComposerControl } from "../chat/ComposerControl";
 import { composerFloatingLayerProps } from "../chat/composerEventScope";
 import { Button } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { modeLabel, targetLabel } from "./taskLoopCopy";
@@ -109,7 +111,7 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
   const same =
     developer && reviewer && presetsShareModelOrProvider(developer, reviewer, providers, instances);
   return (
-    <div className="grid min-w-0 gap-3 text-xs">
+    <div className="grid min-w-0 gap-2.5 text-xs">
       {(
         [
           ["developerPresetId", gt`Developer`, gt`Auto (current chat model)`],
@@ -231,28 +233,64 @@ function DeliverySelect({
   );
 }
 
+export function ManagePresets({
+  environmentId,
+  compact = false,
+}: {
+  environmentId: EnvironmentId;
+  compact?: boolean;
+}) {
+  const navigate = useNavigate();
+  const gt = useGT();
+  const label = gt`Manage presets…`;
+  return (
+    <Button
+      type="button"
+      variant="ghost-muted"
+      size="compact"
+      aria-label={label}
+      title={label}
+      onClick={() => void navigate({ to: "/settings/presets", search: { machine: environmentId } })}
+    >
+      <SlidersHorizontalIcon />
+      <span className={compact ? "hidden @[420px]/runway:inline" : undefined}>{label}</span>
+    </Button>
+  );
+}
+
 export function RecipePopover({
   recipe,
   children,
   disabled,
+  direct,
+  onResume,
 }: {
   recipe: Recipe;
   children?: ReactNode;
   disabled?: boolean;
+  direct?: { hasText: boolean; launch: () => void };
+  onResume?: () => void;
 }) {
   const gt = useGT();
+  const adjust = onResume ? gt`Adjust partners` : gt`Adjust task settings`;
   return (
     <Popover>
       <PopoverTrigger
         disabled={disabled}
-        aria-label={gt`Adjust task settings`}
+        aria-label={adjust}
+        title={adjust}
         render={
-          children ? (
-            <Button type="button" size="compact" variant="outline" className="min-w-0 shrink" />
+          direct ? (
+            <ComposerControl
+              size="xs"
+              className="w-7 rounded-s-none border-s-border/75 px-0 pointer-coarse:after:min-w-0 sm:w-6"
+            />
           ) : (
-            <button
+            <Button
               type="button"
-              className="flex h-7 w-7 items-center justify-center border-s border-white/30 hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-inset disabled:opacity-60"
+              size="compact"
+              variant={onResume ? "secondary" : "outline"}
+              className="min-w-0 shrink"
             />
           )
         }
@@ -261,16 +299,55 @@ export function RecipePopover({
           <SlidersHorizontalIcon className="size-3.5 @[520px]/desk:hidden @[600px]/desk:block" />
         )}
         {children}
-        <ChevronDownIcon className="size-3.5" />
+        {onResume ? (
+          <>
+            <SlidersHorizontalIcon />
+            <span className="hidden @[420px]/runway:inline">{adjust}</span>
+          </>
+        ) : (
+          <ChevronDownIcon className="size-3.5" />
+        )}
       </PopoverTrigger>
       <PopoverPopup
         {...composerFloatingLayerProps}
-        side="top"
-        align="end"
+        side={onResume ? "bottom" : "top"}
+        align={direct ? "start" : "end"}
         width="md"
         padding="compact"
       >
+        {direct && (
+          <div className="mb-2.5 grid gap-1 border-b border-border/70 pb-2.5">
+            <PopoverClose
+              disabled={!direct.hasText}
+              render={
+                <Button
+                  type="button"
+                  size="sm-multiline"
+                  variant="secondary"
+                  data-testid="task-loop-launch"
+                  onClick={direct.launch}
+                />
+              }
+            >
+              <ArrowRightIcon />
+              {gt`Run directly in clean context`}
+            </PopoverClose>
+            {!direct.hasText && (
+              <p className="text-center text-xs text-muted-foreground">
+                {gt`Enter a requirement in the composer to run it directly.`}
+              </p>
+            )}
+          </div>
+        )}
         <RecipeFields recipe={recipe} />
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 border-t border-border/70 pt-1.5">
+          <ManagePresets environmentId={recipe.environmentId} />
+          {onResume && (
+            <PopoverClose render={<Button type="button" size="compact" onClick={onResume} />}>
+              {gt`Save and resume`}
+            </PopoverClose>
+          )}
+        </div>
       </PopoverPopup>
     </Popover>
   );
@@ -299,13 +376,13 @@ export function RecipeStrip({
     (!run.config.reviewerPresetId && run.reviewerSelection?.model) || gt`Reviewer`,
   );
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs">
       <RecipePopover recipe={recipe} disabled={disabled}>
         <span className="min-w-0 truncate">{developer}</span>
         <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate">{reviewer}</span>
       </RecipePopover>
-      <div className="hidden shrink-0 items-center gap-1 @[520px]/desk:flex @[600px]/desk:gap-1.5">
+      <div className="hidden max-w-full flex-wrap items-center gap-1 @[520px]/desk:flex @[600px]/desk:gap-1.5">
         <Button
           type="button"
           size="compact"
@@ -326,8 +403,8 @@ export function RecipeStrip({
             recipe.isGit ? gt`Separate branch` : gt`Separate branches require a Git repository.`
           }
         >
-          <GitBranchIcon className="size-3.5" />
-          <span className="hidden @[680px]/desk:inline">{gt`Separate branch`}</span>
+          <GitBranchIcon className="hidden size-3.5 @[680px]/desk:block" />
+          <span className="max-w-20 truncate @[680px]/desk:max-w-32">{gt`Separate branch`}</span>
           <Switch
             size="sm"
             aria-label={gt`Separate branch`}

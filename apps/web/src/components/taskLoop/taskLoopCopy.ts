@@ -38,7 +38,7 @@ export const taskLoopReason = {
   running: msg("Developing"),
   pause_requested: msg("Pausing development"),
   cancel_requested: msg("Cancelling task"),
-  user_paused: msg("Paused by you"),
+  user_paused: msg("Paused"),
   user_cancelled: msg("Cancelled by you"),
   execution_cancelled: msg("Execution cancelled"),
   development_completed: msg("Development round complete"),

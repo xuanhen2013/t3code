@@ -17,7 +17,7 @@ export function TaskLoopPlanPanel({ onClose }: { onClose: () => void }) {
       className="@container/desk flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <PlanHeader plan={plan} onClose={onClose} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2">
+      <div className="mb-6 min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2 last:mb-0">
         <PlanBody plan={plan} panel />
       </div>
       <PlanFooter plan={plan} />

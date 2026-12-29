@@ -15,7 +15,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TaskLoopPlanContext } from "./TaskLoopPlanState";
-import { presetName } from "./TaskLoopRecipe";
+import { ManagePresets, RecipePopover, presetName } from "./TaskLoopRecipe";
 import { modeLabel, taskLoopReason } from "./taskLoopCopy";
 
 export function TaskLoopRunwayBar({
@@ -37,6 +37,17 @@ export function TaskLoopRunwayBar({
   const waiting =
     run.statusReason.code === "pause_requested" || run.statusReason.code === "cancel_requested";
   const locked = recipe.locked.has("reviewMode");
+  const showReason =
+    phase === "failed" || (phase === "paused" && run.statusReason.code !== "user_paused");
+  const canAdjust =
+    showReason &&
+    [
+      "preset_missing",
+      "provider_unavailable",
+      "model_unavailable",
+      "isolation_unavailable",
+    ].includes(run.statusReason.code);
+  const resume = () => void act(plan.editable && run.card ? "save" : "resume");
   const developer =
     phase === "developing"
       ? presetName(recipe, "developerPresetId", run.developerSelection?.model ?? "")
@@ -44,17 +55,15 @@ export function TaskLoopRunwayBar({
   const status =
     phase === "completed"
       ? m(taskLoopReason.development_completed)
-      : phase === "paused"
-        ? gt`Paused`
-        : phase === "checking"
-          ? gt`Running checks`
-          : phase === "reviewing"
-            ? gt`Reviewing changes`
-            : phase === "awaiting_decision"
-              ? gt`Needs a decision`
-              : phase === "delivering"
-                ? gt`Delivering changes`
-                : m(taskLoopReason[run.statusReason.code]);
+      : phase === "checking"
+        ? gt`Running checks`
+        : phase === "reviewing"
+          ? gt`Reviewing changes`
+          : phase === "awaiting_decision"
+            ? gt`Needs a decision`
+            : phase === "delivering"
+              ? gt`Delivering changes`
+              : m(taskLoopReason[run.statusReason.code]);
   const branch = phase === "developing" && run.config.useWorktree ? gt`Separate branch` : "";
   const mode = m(modeLabel[recipe.config.reviewMode]);
   const planLabel = gt`Task plan`;
@@ -77,7 +86,12 @@ export function TaskLoopRunwayBar({
       />
       <SharedTooltipTrigger
         label={[developer, status, branch].filter(Boolean).join(" · ")}
-        render={<div role="status" className="min-w-0 flex-1 truncate" />}
+        render={
+          <div
+            role="status"
+            className={cn("min-w-0 flex-1", showReason ? "leading-4 wrap-anywhere" : "truncate")}
+          />
+        }
       >
         {developer && (
           <bdi className="me-1 hidden max-w-1/2 truncate align-bottom font-medium @[320px]/runway:inline-block">
@@ -117,22 +131,32 @@ export function TaskLoopRunwayBar({
           <span className="hidden max-w-24 truncate @[450px]/runway:inline">{changes}</span>
         </Button>
       )}
-      <Button
-        size="compact"
-        data-testid="task-loop-mode"
-        variant="secondary"
-        aria-label={mode}
-        title={locked ? gt`Locked by your organization` : mode}
-        disabled={busy || locked || final || waiting}
-        onClick={() => {
-          if (plan.editable && run.card)
-            recipe.change({ reviewMode: recipe.config.reviewMode === "auto" ? "manual" : "auto" });
-          else void act("mode");
-        }}
-      >
-        <span className="hidden max-w-28 truncate @[470px]/runway:inline">{mode}</span>
-        {locked ? <LockKeyholeIcon /> : <ArrowLeftRightIcon />}
-      </Button>
+      {canAdjust ? (
+        plan.editable ? (
+          <RecipePopover recipe={recipe} disabled={busy} onResume={resume} />
+        ) : (
+          <ManagePresets environmentId={recipe.environmentId} compact />
+        )
+      ) : (
+        <Button
+          size="compact"
+          data-testid="task-loop-mode"
+          variant="secondary"
+          aria-label={mode}
+          title={locked ? gt`Locked by your organization` : mode}
+          disabled={busy || locked || final || waiting}
+          onClick={() => {
+            if (plan.editable && run.card)
+              recipe.change({
+                reviewMode: recipe.config.reviewMode === "auto" ? "manual" : "auto",
+              });
+            else void act("mode");
+          }}
+        >
+          <span className="hidden max-w-28 truncate @[470px]/runway:inline">{mode}</span>
+          {locked ? <LockKeyholeIcon /> : <ArrowLeftRightIcon />}
+        </Button>
+      )}
       {executionThreadId && (
         <Button
           size="compact"
@@ -153,7 +177,7 @@ export function TaskLoopRunwayBar({
             aria-label={gt`Resume`}
             title={gt`Resume`}
             disabled={busy}
-            onClick={() => void act(plan.editable && run.card ? "save" : "resume")}
+            onClick={resume}
           >
             <PlayIcon />
             <span className="hidden @[720px]/runway:inline">{gt`Resume`}</span>

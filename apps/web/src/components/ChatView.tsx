@@ -4627,8 +4627,6 @@ export default function ChatView(props: ChatViewProps) {
                                   supportsTaskLoop
                                     ? {
                                         recipe: loopRecipe,
-                                        hasHistory:
-                                          activeMessageCount > 0 || timelineMessages.length > 0,
                                         turns: timelineMessages.filter(
                                           (message) => message.role === "user",
                                         ).length,
@@ -5165,6 +5163,13 @@ export default function ChatView(props: ChatViewProps) {
         threadRef={routeThreadRef}
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
+        planLayout={
+          prefersPlanSidebarSheet
+            ? "sheet"
+            : activeRightPanelSurface?.kind === "task-plan"
+              ? "open"
+              : "closed"
+        }
         hasPlanTab={rightPanelState.surfaces.some((surface) => surface.kind === "task-plan")}
       >
         {content}

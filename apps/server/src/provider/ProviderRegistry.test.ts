@@ -1167,6 +1167,30 @@ it.layer(
       assert.deepStrictEqual(merged.models[0]?.capabilities?.optionDescriptors, [
         thoughtLevel("high"),
       ]);
+
+      const unprobed = {
+        ...merged,
+        models: [{ ...merged.models[0]!, capabilities: { optionDescriptors: [] } }],
+      };
+      const plain = {
+        ...merged,
+        models: [
+          {
+            ...merged.models[0]!,
+            capabilities: { optionDescriptors: [], optionDescriptorsComplete: true },
+          },
+        ],
+      } satisfies ServerProvider;
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(merged, unprobed).models,
+        merged.models,
+      );
+      const cleared = ProviderRegistry.mergeProviderSnapshot(merged, plain);
+      assert.deepStrictEqual(cleared.models, plain.models);
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(cleared, unprobed).models,
+        plain.models,
+      );
     });
 
     it("drops cursor models a completed listing no longer returns", () => {

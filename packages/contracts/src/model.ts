@@ -105,6 +105,8 @@ function canonicalSelectionsToLegacyObject(
 
 export const ModelCapabilities = Schema.Struct({
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
+  /** A model-specific probe confirmed an empty list. Do not restore cached options. */
+  optionDescriptorsComplete: Schema.optionalKey(Schema.Literal(true)),
   /** Sent in place of `optionDescriptors` to clients that ask for `modelCapabilityProfiles`. */
   optionProfileId: Schema.optionalKey(TrimmedNonEmptyString),
 });

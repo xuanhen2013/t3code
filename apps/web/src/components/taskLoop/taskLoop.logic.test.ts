@@ -173,7 +173,8 @@ describe("task loop start", () => {
   it.each([
     ["", false, false, null],
     [" \n ", false, true, null],
-    ["", true, false, "challenge"],
+    ["", true, false, null],
+    ["  ", true, true, "challenge"],
     ["  requirement  ", false, false, "launch"],
     ["requirement", true, true, "challenge"],
     [`  ${"x".repeat(24_000)}  `, false, false, "launch"],

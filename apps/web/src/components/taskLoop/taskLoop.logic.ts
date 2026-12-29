@@ -5,9 +5,9 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 
 export function taskLoopStartAction(text: string, hasHistory: boolean, challenge: boolean) {
   const draft = text.trim();
-  if (!draft && !hasHistory) return null;
+  if (!draft && (!challenge || !hasHistory)) return null;
   if (draft.length > TASK_CARD_DETAILS_MAX_LENGTH) return "too-long";
-  return challenge || !draft ? "challenge" : "launch";
+  return challenge ? "challenge" : "launch";
 }
 
 export function isChallengeShortcut(event: KeyboardEvent, bindings: ResolvedKeybindingsConfig) {

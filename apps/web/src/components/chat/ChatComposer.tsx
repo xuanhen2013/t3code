@@ -5093,7 +5093,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         context: { composerEmpty: true, turnRunning: true },
       });
   const taskLoopActions = useTaskLoopComposer({
-    collapsed: isComposerCollapsedMobile,
     entry:
       !pendingPrimaryAction &&
       !isEditingQueuedMessage &&
@@ -5105,7 +5104,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     threadRef: routeThreadRef,
     draftId,
     prompt,
-    modelSelection: selectedModelSelection,
+    // Creating the source thread must preserve saved Antigravity choices for TaskLoop to
+    // validate. The options for an ordinary send omit levels the picker hasn't learned yet.
+    modelSelection:
+      draftId && selectedProvider === "antigravity"
+        ? createModelSelection(
+            selectedInstanceId,
+            selectedModel,
+            composerModelOptions?.[selectedInstanceId],
+          )
+        : selectedModelSelection,
     runtimeMode: compatibleRuntimeMode,
     disabled:
       isSendBusy ||
@@ -5327,9 +5335,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   </button>
                   {collapsedComposerImagePreviews}
                 </div>
+                {collapsedTaskLoopActions?.control}
                 {collapsedTaskLoopActions && restingControls}
-                {collapsedTaskLoopActions?.left}
-                {collapsedTaskLoopActions?.right}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5628,7 +5635,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
-                {taskLoopActions?.left}
+                {taskLoopActions?.control}
                 {keys.length > 0 ? (
                   <Button
                     type="button"
@@ -5691,7 +5698,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
                     {speechControls}
-                    {taskLoopActions?.right}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

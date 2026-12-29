@@ -54,7 +54,7 @@ import {
 
 import { antigravityThinkingConfig } from "./acp/AntigravityConfig.ts";
 
-const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
+const UNPROBED_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
 const HEALTH_CHECK_TIMEOUT_MS = 90_000;
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
@@ -86,10 +86,12 @@ type ThinkingConfig = Omit<RawThinkingConfig, "currentValue"> & {
 export type AntigravityThinkingLevels = ReadonlyMap<string, ThinkingConfig | null>;
 
 function thinkingCapabilities(config: ThinkingConfig | null | undefined) {
+  if (config === undefined) return UNPROBED_CAPABILITIES;
   const descriptor = config
     ? acpProviderOptionDescriptors({ configOptions: [config], modeState: undefined })[0]
     : undefined;
-  if (descriptor?.type !== "select") return EMPTY_MODEL_CAPABILITIES;
+  if (descriptor?.type !== "select")
+    return { optionDescriptors: [], optionDescriptorsComplete: true } as const;
   return createModelCapabilities({ optionDescriptors: [descriptor] });
 }
 
@@ -176,8 +178,7 @@ export function buildAntigravityModelsFromSession(
         ...(entry.value === defaultModel
           ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] }
           : {}),
-        // Levels differ per model. The registry keeps cached levels for a model reported without
-        // any, and a cached default for one learned from a live session.
+        // Only unobserved models can inherit cached levels. An observed null clears them.
         capabilities: thinkingCapabilities(observed),
       },
     ];

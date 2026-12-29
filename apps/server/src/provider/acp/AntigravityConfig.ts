@@ -1,3 +1,4 @@
+import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts/orchestrationV2";
 import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/capabilities";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/sessionConfig";
@@ -58,6 +59,25 @@ export function antigravityThinkingConfig(
 ) {
   const option = configOptions?.find((candidate) => candidate.category === "thought_level");
   return option?.type === "select" ? option : undefined;
+}
+
+// Validate saved levels before the first model switch without advertising guessed choices in
+// the picker. Both chat and isolated generation apply only values the live session offers.
+const savedThinkingLevels: ReadonlyArray<ProviderOptionDescriptor> = [
+  {
+    type: "select",
+    id: "thought_level",
+    label: "Thinking Level",
+    role: "reasoning",
+    options: ["low", "medium", "high", "xhigh"].map((id) => ({ id, label: id })),
+  },
+];
+
+export function antigravityValidationDescriptors(capabilities: ModelCapabilities | null) {
+  const descriptors = capabilities?.optionDescriptors ?? [];
+  return descriptors.length === 0 && !capabilities?.optionDescriptorsComplete
+    ? savedThinkingLevels
+    : descriptors;
 }
 
 /**

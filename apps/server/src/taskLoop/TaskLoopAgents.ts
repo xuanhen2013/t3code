@@ -39,6 +39,8 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { antigravityValidationDescriptors } from "../provider/acp/AntigravityConfig.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -91,6 +93,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
   const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitWorkflow.GitWorkflowService;
@@ -199,8 +202,30 @@ const make = Effect.gen(function* () {
   ) {
     const { thread, settings, cwd } = context;
     const instances = yield* registry.listInstances;
+    const published = yield* providers.getProviders;
     const catalog = yield* Effect.forEach(instances, (instance) =>
-      instance.snapshot.getSnapshot.pipe(Effect.map((snapshot) => ({ instance, snapshot }))),
+      instance.snapshot.getSnapshot.pipe(
+        Effect.map((snapshot) => {
+          // A passive Antigravity check does not open a session. Use the same retained catalog
+          // as chat, keeping availability and permissions from the live instance.
+          if (snapshot.driver !== "antigravity") return { instance, snapshot };
+          const previous = published.find(
+            (p) =>
+              p.instanceId === snapshot.instanceId &&
+              p.driver === snapshot.driver &&
+              (!snapshot.auth.type || p.auth.type === snapshot.auth.type) &&
+              (!snapshot.auth.email ||
+                snapshot.auth.email.toLowerCase() === p.auth.email?.toLowerCase()) &&
+              p.auth.status === "authenticated" &&
+              p.enabled &&
+              p.installed &&
+              p.status === "ready" &&
+              isProviderAvailable(p),
+          );
+          const { models } = ProviderRegistry.mergeProviderSnapshot(previous, snapshot);
+          return { instance, snapshot: { ...snapshot, models } };
+        }),
+      ),
     );
     const enabled = ({ instance, snapshot }: (typeof catalog)[number]) =>
       instance.enabled &&
@@ -249,7 +274,10 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new TaskLoopError({ code: "isolation_unavailable" });
       }
-      const descriptors = model.capabilities?.optionDescriptors;
+      const descriptors =
+        entry.snapshot.driver === "antigravity"
+          ? antigravityValidationDescriptors(model.capabilities)
+          : model.capabilities?.optionDescriptors;
       const options = withLegacyUltracodeEffort(descriptors, selection.options);
       if (options && invalidOptionSelections(options, descriptors).length)
         return yield* new TaskLoopError({ code: "model_unavailable" });

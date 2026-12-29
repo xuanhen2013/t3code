@@ -4,9 +4,10 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ReviewDiffPreviewInput } from "@t3tools/contracts/review";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import type { TaskLoopChallengeInput, TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -204,6 +205,7 @@ async function mount(options: {
   width?: number;
   height?: number;
   taskLoopV1?: boolean;
+  extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
   managedPolicy?: ServerConfig["managedPolicy"];
   requireComposerVisible?: boolean;
@@ -224,12 +226,20 @@ async function mount(options: {
   stack.defer(() => void useRightPanelStore.setState(rightPanelState, true));
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   const taskLoopV1 = options.taskLoopV1 !== false;
+  const extra = options.extraProvider;
   stack.use(
     installFakeEnvironment(options.threads, {
       acceptCommands: true,
       taskLoopV1,
-      providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+      providers: [
+        CODEX_PROVIDER,
+        CLAUDE_PROVIDER,
+        ...(extra ? [{ ...CODEX_PROVIDER, ...extra }] : []),
+      ],
       settings: {
+        ...(extra
+          ? { providerInstances: { [extra.instanceId]: { driver: extra.driver, enabled: true } } }
+          : {}),
         modelPresets: [developerPreset, reviewerPreset],
         taskLoopDefaults: {
           developerPresetId: developerPreset.id,
@@ -322,6 +332,7 @@ function expectNoOrdinaryMessage(
 function expectNoHorizontalOverflow() {
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
   for (const id of [
+    "task-loop-control",
     "task-loop-challenge",
     "task-loop-plan-card",
     "task-loop-plan-panel",
@@ -407,28 +418,58 @@ async function expectTextContaining(
 }
 
 async function capture(name: string) {
-  await page.screenshot({ path: `../../../../.t3/task-loop-ui/m1-4/${name}.png` });
+  await page.screenshot({ path: `../../../../.t3/task-loop-ui/m1-5/${name}.png` });
 }
 
-it("creates an empty thread before challenging a zero-turn draft", async () => {
+it("keeps the saved Antigravity thought level when reviewing a cold zero-turn draft", async () => {
   const draft = {
     id: DraftId.make("task-loop-draft-challenge"),
     threadId: ThreadId.make("task-loop-empty-challenge"),
+  };
+  const selection = {
+    instanceId: ProviderInstanceId.make("antigravity"),
+    model: "gemini-3.8-flash",
+    options: [{ id: "thought_level", value: "xhigh" }],
   };
   const { app, taskLoops, threadLaunches } = await mount({
     path: `/draft/${draft.id}`,
     draft,
     threads: [],
+    extraProvider: {
+      instanceId: selection.instanceId,
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          slug: selection.model,
+          name: "Gemini Flash",
+          isCustom: false,
+          capabilities: { optionDescriptors: [] },
+        },
+      ],
+    },
   });
   await using _app = app;
+  useComposerDraftStore.getState().setModelSelection(draft.id, selection, { explicit: true });
+  const review = page.getByRole("button", { name: "先挑刺", exact: true });
+  await expect.element(review).toBeDisabled();
+  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await page.getByRole("combobox", { name: "开发搭档" }).click();
+  await page.getByRole("option", { name: "自动（使用当前会话模型）" }).click();
+  await userEvent.keyboard("{Escape}");
   await typeDraft("改进侧栏任务筛选");
-  await page.getByTestId("task-loop-challenge").click();
+  await expect.element(review).toBeEnabled();
+  await review.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]).toMatchObject({
     created: true,
-    input: { sourceThreadId: draft.threadId, draftText: "改进侧栏任务筛选" },
+    input: {
+      sourceThreadId: draft.threadId,
+      draftText: "改进侧栏任务筛选",
+      config: { developerPresetId: null },
+    },
   });
   expectNoOrdinaryMessage(threadLaunches, draft.threadId);
+  expect(threadLaunches[0]?.modelSelection).toMatchObject(selection);
   await expect.element(page.getByTestId("task-loop-plan-card")).toBeVisible();
 });
 
@@ -444,7 +485,8 @@ it("creates an empty thread before directly launching a zero-turn draft", async 
   });
   await using _app = app;
   await typeDraft("改进侧栏任务筛选");
-  await page.getByTestId("task-loop-launch").click();
+  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await page.getByRole("button", { name: "跳过方案，直接独立开工" }).click();
   await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
   expect(taskLoops.calls.launch[0]).toMatchObject({
     created: true,
@@ -493,7 +535,7 @@ it("renders a long Markdown plan, applies quick answers and exports the current 
     .element(card.getByText("所有可见任务都能找到原始对话", { exact: false }))
     .not.toBeInTheDocument();
   expectNoHorizontalOverflow();
-  await capture("chat-plan-card-zh");
+  await capture("chat-quiet-composer-zh");
 
   await card.getByRole("button", { name: "展开全文" }).click();
   await expect
@@ -533,7 +575,7 @@ it("saves an edited card and launches with the update response revision", async 
   });
   await using _app = app;
   const challenge = page.getByTestId("task-loop-challenge");
-  await expect.element(challenge).toHaveTextContent("检查并生成方案");
+  await expect.element(challenge).toHaveTextContent("整理方案");
   await challenge.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   const card = page.getByTestId("task-loop-plan-card");
@@ -605,6 +647,15 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
   await expect.element(panel).toBeVisible();
   await expect.element(card).toBeVisible();
   expect(panel.element().getBoundingClientRect().height).toBeGreaterThan(window.innerHeight * 0.65);
+  await expect
+    .element(card.getByRole("button", { name: "已在右侧展开" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel.getByText("独立分支", { exact: true })).toBeVisible();
+  const footer = panel.element().querySelector("footer")!;
+  const scrollArea = footer.previousElementSibling!;
+  expect(
+    footer.getBoundingClientRect().top - scrollArea.getBoundingClientRect().bottom,
+  ).toBeGreaterThanOrEqual(24);
   const fullPlan = panel.getByTestId("task-loop-markdown");
   await expect.element(fullPlan.getByRole("table")).toBeVisible();
   await expectTextContaining(fullPlan, "所有可见任务都能找到原始对话");
@@ -622,7 +673,13 @@ it("shares plan edits, quotes and annotations across chat and the full-height pa
     const markdown = page.getByTestId(surface).getByTestId("task-loop-markdown");
     await selectPlanText(markdown.element(), "保持原有排序");
     if (surface === "task-loop-plan-panel" && action === "引用追问") {
-      await capture("right-plan-annotate-zh");
+      const heading = markdown.getByRole("heading", { name: "设计方案" }).element();
+      const selection = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      const toolbar = page.getByRole("toolbar", { name: "选区操作" }).element();
+      expect(heading.getBoundingClientRect().bottom).toBeLessThanOrEqual(selection.top);
+      expect(toolbar.getBoundingClientRect().top).toBeGreaterThan(selection.bottom);
+      expectWithinViewport(toolbar);
+      await capture("right-plan-zh");
     }
     await page.getByRole("button", { name: action }).click();
     if (action === "标注提问") {
@@ -812,18 +869,62 @@ it("keeps the plan panel open while refreshing an edited draft and its quick ans
   expect(taskLoops.runs().find((entry) => entry.id === second.runId)?.phase).toBe("awaiting_card");
 });
 
-it("challenges existing conversation instead of launching an empty requirement", async () => {
+it("offers only a plan for an empty requirement and keeps the send area clear", async () => {
   const thread = chineseThread("task-loop-empty-existing", "先核对历史需求");
   const { app, taskLoops, threadLaunches } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
     threads: [thread],
   });
   await using _app = app;
-  await page.getByTestId("task-loop-launch").click();
+  const control = page.getByTestId("task-loop-control");
+  const challenge = control.getByRole("button", { name: "整理方案", exact: true });
+  await expect.element(challenge).toBeEnabled();
+  expect(challenge.element().textContent).toBe("整理方案");
+  expect(document.querySelectorAll('[data-testid="task-loop-control"]')).toHaveLength(1);
+  const right = document.querySelector('[data-chat-composer-actions="right"]')!;
+  expect(right.querySelector('[data-testid^="task-loop-"]')).toBeNull();
+  expect(control.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    right.getBoundingClientRect().left,
+  );
+  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
+  await challenge.hover();
+  await expect.element(page.getByText("2 轮 · Alt+Shift+K", { exact: false })).toBeVisible();
+  const menu = control.getByRole("button", { name: "调整任务设置" });
+  await menu.click();
+  await expect.element(page.getByRole("button", { name: "跳过方案，直接独立开工" })).toBeDisabled();
+  await expect.element(page.getByText("在输入框写明需求后可直接开工")).toBeVisible();
+  await menu.click();
+  await challenge.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
   expect(taskLoops.calls.launch).toHaveLength(0);
   expect(threadLaunches).toHaveLength(0);
+});
+
+it("opens presets for the current machine from the composer menu", async () => {
+  const thread = {
+    ...chineseThread("task-loop-presets", "任务筛选方案"),
+    branch: "task/closed-loop",
+  };
+  const { app, router } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+  });
+  await using _app = app;
+  await typeDraft("实现侧栏任务状态筛选，保留现有项目筛选和线程顺序。");
+  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await expect.element(page.getByTestId("task-loop-launch")).toBeEnabled();
+  const manage = page.getByRole("button", { name: "管理预设…" });
+  await expect.element(manage).toBeVisible();
+  const popup = manage.element().closest('[data-slot="popover-popup"]')!;
+  await vi.waitFor(() => expect(getComputedStyle(popup).opacity).toBe("1"));
+  await capture("composer-menu-zh");
+  await manage.click();
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe("/settings/presets");
+    expect(router.state.location.search).toMatchObject({ machine: ENVIRONMENT_ID });
+  });
+  await expect.element(page.getByRole("heading", { name: "模型预设" }).first()).toBeVisible();
 });
 
 it("sends an ordinary message from the send button without starting a task loop", async () => {
@@ -861,12 +962,11 @@ it("passes popover recipe edits to a direct launch", async () => {
   await using _app = app;
   await typeDraft("实现项目筛选");
   await page.getByRole("button", { name: "调整任务设置" }).click();
-  await page.getByRole("combobox", { name: "挑刺与审查搭档" }).click();
+  await page.getByRole("combobox", { name: "审查搭档" }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
-  await page.getByRole("combobox", { name: "审查处理模式" }).click();
+  await page.getByRole("combobox", { name: "审查模式" }).click();
   await page.getByRole("option", { name: "每轮先停" }).click();
   await page.getByRole("switch", { name: "独立分支" }).click();
-  await page.getByRole("button", { name: "调整任务设置" }).click();
   await page.getByTestId("task-loop-launch").click();
   await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
   expect(taskLoops.calls.launch[0]?.input).toMatchObject({
@@ -895,8 +995,8 @@ it("disables policy-locked recipe choices", async () => {
   await using _app = app;
   await page.getByRole("button", { name: "调整任务设置" }).click();
   await expect.element(page.getByRole("combobox", { name: "开发搭档" })).toBeEnabled();
-  await expect.element(page.getByRole("combobox", { name: "挑刺与审查搭档" })).toBeDisabled();
-  await expect.element(page.getByRole("combobox", { name: "审查处理模式" })).toBeDisabled();
+  await expect.element(page.getByRole("combobox", { name: "审查搭档" })).toBeDisabled();
+  await expect.element(page.getByRole("combobox", { name: "审查模式" })).toBeDisabled();
   await expect.element(page.getByText("已由组织策略锁定")).toBeVisible();
 });
 
@@ -935,8 +1035,8 @@ it("does not update or launch until the required question has an answer", async 
   expect(taskLoops.calls.launch).toHaveLength(0);
 });
 
-it("routes collapsed mobile launch through the challenge for an empty existing chat", async () => {
-  const thread = chineseThread("task-loop-mobile-launch", "移动端发车");
+it("drafts a plan from the collapsed mobile composer without a new requirement", async () => {
+  const thread = chineseThread("task-loop-mobile-launch", "移动端整理方案");
   const { app, taskLoops } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
     threads: [thread],
@@ -945,8 +1045,8 @@ it("routes collapsed mobile launch through the challenge for an empty existing c
     requireComposerVisible: false,
   });
   await using _app = app;
-  await expect.element(page.getByTestId("task-loop-launch")).toBeEnabled();
-  await page.getByTestId("task-loop-launch").click();
+  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "整理方案", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
   expect(taskLoops.calls.launch).toHaveLength(0);
@@ -1042,7 +1142,6 @@ it("follows the execution checkout in the diff while controlling the runway and 
   await expect.element(history).toBeVisible();
   await expect.element(page.getByText(conversationQuestions[0]!)).not.toBeInTheDocument();
   expectNoHorizontalOverflow();
-  await capture("launched-capsule-diff-zh");
   await history.click();
   await expect.element(page.getByText(conversationQuestions[0]!)).toBeVisible();
   await history.click();
@@ -1061,6 +1160,8 @@ it("follows the execution checkout in the diff while controlling the runway and 
   await expect.element(page.getByTestId("task-loop-mode")).toHaveTextContent("自动修≤2轮");
   await runway.getByRole("button", { name: "暂停", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.pause).toHaveLength(1));
+  await expect.element(runway.getByRole("status")).toHaveTextContent("已暂停");
+  await expect.element(runway.getByRole("button", { name: "调整搭档" })).not.toBeInTheDocument();
   await runway.getByRole("button", { name: /恢复/ }).click();
   await vi.waitFor(() => expect(taskLoops.calls.resume).toHaveLength(1));
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
@@ -1110,6 +1211,74 @@ it("uses the run workspace for the diff when the execution thread is not in the 
     expect(diff.previews.some((input) => input.cwd === "/workspace/fallback-execution")).toBe(true),
   );
   await expect.element(page.getByText("execution-only.ts", { exact: false }).first()).toBeVisible();
+});
+
+it("shows a paused model error and saves the corrected reviewer before resuming", async () => {
+  const thread = chineseThread("task-loop-fix-model", "更换不可用的审查模型");
+  const run = taskLoopRun(thread.id, {
+    phase: "paused",
+    statusReason: { code: "model_unavailable" },
+    card: null,
+    questions: [],
+  });
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    runs: [run],
+  });
+  await using _app = app;
+  const runway = page.getByTestId("task-loop-runway");
+  await expect.element(runway.getByRole("status")).toHaveTextContent("请选择可用的模型。");
+  await runway.getByRole("button", { name: "调整搭档" }).click();
+  await page.getByRole("combobox", { name: "审查搭档" }).click();
+  await page.getByRole("option", { name: /@Astra/ }).click();
+  await page.getByRole("button", { name: "保存并恢复" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.resume).toHaveLength(1));
+  expect(taskLoops.calls.update).toMatchObject([
+    {
+      runId: run.id,
+      expectedRevision: run.revision,
+      config: { reviewerPresetId: developerPreset.id },
+    },
+  ]);
+  expect(taskLoops.calls.resume[0]).toEqual({ runId: run.id, expectedRevision: run.revision + 1 });
+});
+
+it("keeps the isolation error and its adjustment action readable at 390px", async () => {
+  const thread = chineseThread("task-loop-isolation", "更换审查搭档");
+  const { app } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    width: 390,
+    height: 844,
+    requireComposerVisible: false,
+    runs: [
+      taskLoopRun(thread.id, { phase: "paused", statusReason: { code: "isolation_unavailable" } }),
+    ],
+  });
+  await using _app = app;
+  const runway = page.getByTestId("task-loop-runway");
+  const status = runway.getByRole("status");
+  await expect.element(status).toHaveTextContent("没有能在禁用工具时运行的审查模型，请更换预设。");
+  expect(status.element().scrollWidth).toBeLessThanOrEqual(status.element().clientWidth + 1);
+  expectWithinViewport(runway.getByRole("button", { name: "调整搭档" }).element());
+  expectCompactRunway(runway.element());
+  expectNoHorizontalOverflow();
+});
+
+it("links a failed setup to model presets without offering an invalid resume", async () => {
+  const thread = chineseThread("task-loop-missing-preset", "搭档预设已删除");
+  const { app, router } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    runs: [taskLoopRun(thread.id, { phase: "failed", statusReason: { code: "preset_missing" } })],
+  });
+  await using _app = app;
+  const runway = page.getByTestId("task-loop-runway");
+  await expect.element(runway.getByRole("status")).toHaveTextContent("请选择仍然可用的模型预设。");
+  await expect.element(runway.getByRole("button", { name: "恢复" })).not.toBeInTheDocument();
+  await runway.getByRole("button", { name: "管理预设…" }).click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/presets"));
 });
 
 it("closes a failed task-loop alert", async () => {
@@ -1215,7 +1384,7 @@ it("returns to chat with a quoted plan selection from the 390px sheet", async ()
   });
   await using _app = app;
   const card = page.getByTestId("task-loop-plan-card");
-  await card.getByRole("button", { name: "右侧展开" }).click();
+  await card.getByRole("button", { name: "展开详情" }).click();
   const panel = page.getByTestId("task-loop-plan-panel");
   await expect.element(panel).toBeVisible();
   await selectPlanText(panel.getByTestId("task-loop-markdown").element(), "保持原有排序");
@@ -1248,7 +1417,11 @@ it("keeps the plan and launched capsule usable without clipping at 390×844", as
   await expect.element(card).toBeVisible();
   await expect.element(card.getByText("需要保留已有筛选条件吗？")).toBeVisible();
   await expectTextContaining(card.getByTestId("task-loop-markdown"), "筛选规则");
+  await expect.element(card.getByRole("button", { name: "展开详情" })).toBeVisible();
+  expectWithinViewport(card.getByRole("button", { name: "展开详情" }).element());
+  expectWithinViewport(page.getByTestId("task-loop-control").element());
   expectNoHorizontalOverflow();
+  await capture("mobile-390-zh");
   await card.getByText("保留并组合已有筛选").click();
   const launch = card.getByTestId("task-loop-confirm");
   launch.element().scrollIntoView({ block: "center", inline: "nearest" });
@@ -1268,13 +1441,12 @@ it("keeps the plan and launched capsule usable without clipping at 390×844", as
     await expect.element(button).toBeVisible();
     expectWithinViewport(button.element());
   }
-  await capture("mobile-390-zh");
   await page.getByRole("button", { name: "展开输入框" }).click();
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
   expectNoHorizontalOverflow();
 });
 
-it("offers both loop actions on the collapsed mobile composer", async () => {
+it("keeps one split control below the full-width mobile prompt", async () => {
   const thread = chineseThread("task-loop-mobile-actions", "移动端已有对话");
   const { app, taskLoops } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
@@ -1287,14 +1459,21 @@ it("offers both loop actions on the collapsed mobile composer", async () => {
   const collapsed = document.querySelector('[data-chat-composer-mobile-collapsed="true"]');
   expect(collapsed).not.toBeNull();
   await expect.element(page.getByTestId("task-loop-challenge")).toBeEnabled();
-  await expect.element(page.getByTestId("task-loop-launch")).toBeEnabled();
+  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
+  const prompt = page.getByRole("button", { name: "展开输入框" }).element().getBoundingClientRect();
+  expect(prompt.width).toBeGreaterThan(300);
+  expect(
+    page.getByTestId("task-loop-control").element().getBoundingClientRect().top,
+  ).toBeGreaterThanOrEqual(prompt.bottom);
   expectNoHorizontalOverflow();
   await page.getByRole("button", { name: "调整任务设置" }).click();
-  await expect.element(page.getByRole("combobox", { name: "挑刺与审查搭档" })).toBeVisible();
-  await page.getByRole("combobox", { name: "挑刺与审查搭档" }).click();
+  await expect.element(page.getByTestId("task-loop-launch")).toBeDisabled();
+  expectWithinViewport(page.getByTestId("task-loop-launch").element());
+  await expect.element(page.getByRole("combobox", { name: "审查搭档" })).toBeVisible();
+  await page.getByRole("combobox", { name: "审查搭档" }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
   await expect
-    .element(page.getByRole("combobox", { name: "挑刺与审查搭档" }))
+    .element(page.getByRole("combobox", { name: "审查搭档" }))
     .toHaveTextContent("@Astra");
   expect(document.querySelector('[data-chat-composer-mobile-collapsed="true"]')).not.toBeNull();
   await page.getByRole("button", { name: "调整任务设置" }).click();

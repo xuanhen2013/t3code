@@ -55,6 +55,7 @@ interface PlanProps {
   recipe: Recipe;
   cwd: string | undefined;
   onQuote: (text: string) => boolean;
+  planLayout: "sheet" | "open" | "closed";
   hasPlanTab: boolean;
 }
 
@@ -110,7 +111,8 @@ function usePlanState(props: PlanProps) {
         normalizePlanMarkdownForExport(document.markdown),
       );
   };
-  const target = draft?.fields.deliveryTarget ?? run.config.deliveryTarget;
+  const target =
+    draft?.fields.deliveryTarget ?? changes.deliveryTarget ?? run.config.deliveryTarget;
   const config = {
     ...run.config,
     ...changes,
@@ -152,6 +154,12 @@ function usePlanState(props: PlanProps) {
   const { environmentId } = threadRef;
   const input = { runId: run.id, expectedRevision: run.revision };
   const perform = async (action: Action) => {
+    if (action === "resume" && editable && !run.card && Object.keys(changes).length) {
+      const saved = await update({ environmentId, input: { ...input, config } });
+      if (saved._tag === "Failure") return saved;
+      setLocal(initialState(saved.value));
+      return resume({ environmentId, input: { ...input, expectedRevision: saved.value.revision } });
+    }
     if (action === "save" || action === "launch") {
       if (!submission || !editable) return;
       if (invalid || (action === "launch" && submission.unanswered)) {
@@ -254,6 +262,7 @@ function usePlanState(props: PlanProps) {
       act,
       recipe: { ...recipe, config, change },
       busy: replacing || pending !== null,
+      layout: props.planLayout,
       startEditing: () => setLocal({ ...state, editing: true }),
       openPlan: () => useRightPanelStore.getState().open(threadRef, "task-plan"),
       error:

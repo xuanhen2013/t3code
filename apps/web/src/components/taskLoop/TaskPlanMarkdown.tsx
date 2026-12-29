@@ -60,6 +60,13 @@ export function TaskPlanMarkdown({ plan, text }: { plan: TaskPlan; text: string 
         );
         const rect = range.getBoundingClientRect();
         if (!isSelectionRectVisible(rect, [bounds])) return clear();
+        // Keep the preceding heading clear in both toolbar layouts. ChatMarkdown offsets
+        // heading levels by two, so Markdown h1–h4 can render as h3–h6.
+        for (const heading of element.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+          const { bottom } = heading.getBoundingClientRect();
+          if (bottom > rect.top) break;
+          bounds.top = Math.max(bounds.top, bottom);
+        }
         setExcerpt({
           text,
           placement: { bounds, selection: rect, anchorLeft: rect.left },

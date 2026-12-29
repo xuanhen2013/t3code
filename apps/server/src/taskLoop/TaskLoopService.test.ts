@@ -9,6 +9,7 @@ import type {
   OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -46,7 +47,9 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { buildAntigravityModelsFromSession } from "../provider/AntigravityProvider.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -99,6 +102,7 @@ type ChallengeInput = Parameters<
 >[0];
 
 interface FixtureOptions {
+  readonly antigravity?: { readonly models: ServerProvider["models"]; readonly passive: boolean };
   readonly response?: string;
   readonly disabledReviewer?: boolean;
   readonly reviewerCannotIsolate?: boolean;
@@ -123,7 +127,10 @@ const makeProvider = (
   options: FixtureOptions,
   calls: Array<{ readonly instanceId: string; readonly input: ChallengeInput }>,
 ): ProviderInstance => {
-  const driver = ProviderDriverKind.make(selection.instanceId === developerId ? "codex" : "claude");
+  const antigravity = selection.instanceId === developerId ? options.antigravity : undefined;
+  const driver = ProviderDriverKind.make(
+    antigravity ? "antigravity" : selection.instanceId === developerId ? "codex" : "claude",
+  );
   const enabled = selection.instanceId !== reviewerId || options.disabledReviewer !== true;
   const snapshot: ServerProvider = {
     instanceId: selection.instanceId,
@@ -131,10 +138,12 @@ const makeProvider = (
     enabled,
     installed: true,
     status: enabled ? "ready" : "disabled",
-    auth: { status: "authenticated" },
+    auth: { status: "authenticated", ...(antigravity ? { type: "oauth-personal" } : {}) },
     version: "1.0.0",
     checkedAt: at,
-    models: [{ slug: selection.model, name: selection.model, isCustom: false, capabilities: null }],
+    models: antigravity?.models ?? [
+      { slug: selection.model, name: selection.model, isCustom: false, capabilities: null },
+    ],
     slashCommands: [],
     skills: [],
   };
@@ -146,7 +155,11 @@ const makeProvider = (
     displayName: undefined,
     enabled,
     snapshot: {
-      getSnapshot: Effect.succeed(snapshot),
+      getSnapshot: Effect.succeed(
+        antigravity?.passive
+          ? { ...snapshot, status: "warning", auth: { status: "unknown" }, models: [] }
+          : snapshot,
+      ),
       refresh: Effect.succeed(snapshot),
       streamChanges: Stream.empty,
       applyUsageLimits: () => Effect.void,
@@ -220,7 +233,7 @@ const makeFixtureLayer = (
     worktreesDirectory: path.join(path.dirname(workspace), "worktrees"),
     ...(options.taskLoopDefaults ? { taskLoopDefaults: options.taskLoopDefaults } : {}),
     providerInstances: {
-      [developerId]: { driver: "codex", enabled: true },
+      [developerId]: { driver: options.antigravity ? "antigravity" : "codex", enabled: true },
       [reviewerId]: { driver: "claude", enabled: options.disabledReviewer !== true },
     },
     modelPresets: [
@@ -228,8 +241,8 @@ const makeFixtureLayer = (
         id: "developer",
         alias: "developer",
         providerInstanceId: developerId,
-        model: "gpt-5.4",
-        options: [],
+        model: options.antigravity ? "unseen" : "gpt-5.4",
+        options: options.antigravity ? [{ id: "thought_level", value: "high" }] : [],
       },
       {
         id: "reviewer",
@@ -243,6 +256,17 @@ const makeFixtureLayer = (
   const base = McpToolkitSupport.makeMcpTestBaseLayer({
     name: "task-loop",
     baseDir: workspace,
+    ...(options.antigravity?.passive
+      ? {
+          providerRegistry: Layer.effect(
+            ProviderRegistry.ProviderRegistry,
+            Effect.map(ProviderRegistry.ProviderRegistry, (empty) => ({
+              ...empty,
+              getProviders: Effect.map(developer.snapshot.refresh, (provider) => [provider]),
+            })),
+          ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
+        }
+      : {}),
     settings,
     runEffectWorker: false,
     ...(options.databaseLayer === undefined ? {} : { databaseLayer: options.databaseLayer }),
@@ -942,6 +966,86 @@ it.live.each([
       expect(calls).toHaveLength(1);
     }),
   ),
+);
+
+it.live.each([false, true])(
+  "accepts saved Antigravity thinking levels only until each model reports its choices (passive check: %s)",
+  (passive) => {
+    const models = buildAntigravityModelsFromSession(
+      {
+        configOptions: [
+          {
+            type: "select",
+            id: "model",
+            name: "Model",
+            currentValue: "limited",
+            options: ["unseen", "limited", "plain"].map((value) => ({ value, name: value })),
+          },
+          {
+            type: "select",
+            id: "thought_level",
+            category: "thought_level",
+            name: "Thinking",
+            currentValue: "low",
+            options: [{ value: "low", name: "Low" }],
+          },
+        ],
+      },
+      new Map([["plain", null]]),
+    );
+    expect(models[0]?.capabilities?.optionDescriptors).toEqual([]);
+    return withFixture({ antigravity: { models, passive } }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace, 1, false);
+        const agents = yield* TaskLoopAgents.TaskLoopAgents;
+        const context = yield* agents.source(sourceId);
+        const config = {
+          developerPresetId: null,
+          reviewerPresetId: "developer",
+          reviewMode: "auto",
+          deliveryTarget: "local_commit",
+          useWorktree: false,
+        } as const;
+        const level = (value: string) => ({ id: "thought_level", value });
+        const resolve = (model: string, options: readonly ProviderOptionSelection[]) =>
+          agents.resolve(
+            {
+              ...context,
+              thread: {
+                ...context.thread,
+                modelSelection: { instanceId: developerId, model, options },
+              },
+            },
+            config,
+            true,
+          );
+        const resolved = yield* resolve("unseen", [level("xhigh")]);
+        expect(resolved.developerSelection.options).toEqual([level("xhigh")]);
+        expect(resolved.reviewerSelection?.options).toEqual([level("high")]);
+        for (const invalid of [
+          resolve("unseen", [level("low"), level("high")]),
+          resolve("unseen", [level("bogus")]),
+          resolve("unseen", [{ id: "thought_level", value: true }]),
+          resolve("unseen", [{ id: "mode", value: "auto" }]),
+          resolve("limited", [level("high")]),
+          resolve("plain", [level("low")]),
+          resolve("missing", [level("low")]),
+        ]) {
+          expect(yield* Effect.flip(invalid)).toMatchObject({ code: "model_unavailable" });
+        }
+        const service = yield* TaskLoopService.TaskLoopService;
+        const started = yield* service.challenge({
+          requestId: "cold-antigravity",
+          sourceThreadId: sourceId,
+          config: { ...config, developerPresetId: "developer" },
+        });
+        expect((yield* settled(service, started.id)).phase).toBe("awaiting_card");
+        expect(calls).toMatchObject([
+          { instanceId: developerId, input: { modelSelection: { options: [level("high")] } } },
+        ]);
+      }),
+    );
+  },
 );
 
 it.live("pauses explicitly when the configured reviewer preset is disabled", () =>

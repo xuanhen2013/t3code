@@ -43,6 +43,12 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
     );
   }
   const expanded = !panel || !collapsed || !!plan.error;
+  const title = (
+    <span className="flex items-center gap-1.5 font-medium text-task-loop-foreground">
+      <ScanSearchIcon className="size-3.5 text-task-loop-foreground" />
+      {gt`Quick questions`}
+    </span>
+  );
   return (
     <div className="space-y-2 text-xs">
       {panel ? (
@@ -52,15 +58,11 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
           aria-expanded={expanded}
           onClick={() => setCollapsed(expanded)}
         >
-          <ScanSearchIcon />
-          {gt`Quick questions`}
+          {title}
           {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
         </Button>
       ) : (
-        <h4 className="flex items-center gap-1.5 font-medium text-task-loop-foreground">
-          <ScanSearchIcon className="size-3.5" />
-          {gt`Quick questions`}
-        </h4>
+        <h4>{title}</h4>
       )}
       {expanded &&
         questions.map((q) => (
@@ -164,7 +166,9 @@ export function PlanHeader({
   const refresh = gt`Update from latest chat`;
   const discard = gt`Discard plan`;
   const save = gt`Save as .md`;
-  const open = gt`Open on right`;
+  const showing = plan.layout === "open";
+  const open =
+    plan.layout === "sheet" ? gt`Open details` : showing ? gt`Shown on right` : gt`Open on right`;
   const full = gt`Show full plan`;
   const collapse = gt`Show less`;
   return (
@@ -281,13 +285,14 @@ export function PlanHeader({
       ) : (
         <Button
           size="compact"
-          variant="outline"
+          variant={showing ? "secondary" : "outline"}
           aria-label={open}
+          aria-expanded={showing}
           title={open}
           onClick={plan.openPlan}
         >
           <span className="hidden @[310px]/desk:inline">{open}</span>
-          <ArrowUpRightIcon />
+          {showing ? <CheckIcon /> : <ArrowUpRightIcon />}
         </Button>
       )}
     </header>
@@ -357,7 +362,7 @@ export function PlanFooter({ plan }: { plan: TaskPlan }) {
           {error}
         </p>
       )}
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-end gap-1.5">
         <RecipeStrip recipe={recipe} run={run} disabled={busy} />
         <Button
           size="sm-pill"
@@ -366,7 +371,7 @@ export function PlanFooter({ plan }: { plan: TaskPlan }) {
           onClick={() => void plan.act("launch")}
         >
           <RocketIcon className="size-3.5" />
-          <span className="max-w-40 truncate">{gt`Launch clean task`}</span>
+          <span className="max-w-40 truncate">{gt`Start from plan`}</span>
         </Button>
       </div>
     </footer>

@@ -197,6 +197,7 @@ const makeManualProviderMaintenanceCapabilities = (provider: ProviderDriverKind)
   });
 
 const hasModelCapabilities = (model: ServerProvider["models"][number]): boolean =>
+  model.capabilities?.optionDescriptorsComplete === true ||
   (model.capabilities?.optionDescriptors?.length ?? 0) > 0;
 
 /** A select that arrives without a default keeps the cached one while it is still offered. */

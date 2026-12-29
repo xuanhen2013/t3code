@@ -2,8 +2,8 @@ import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { useGT, useMessages } from "gt-react";
-import { RocketIcon, ScanSearchIcon } from "lucide-react";
+import { part, plural, useGT, useMessages } from "gt-react";
+import { ScanSearchIcon } from "lucide-react";
 import { use, useState } from "react";
 import {
   type DraftId,
@@ -13,7 +13,7 @@ import {
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { draftSendGroup } from "~/lib/draftThreadGroup";
-import { cn, randomUUID } from "~/lib/utils";
+import { randomUUID } from "~/lib/utils";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
@@ -21,20 +21,18 @@ import type { Thread } from "~/types";
 import { ComposerControl } from "../chat/ComposerControl";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
-import { RecipePopover, presetName, type Recipe } from "./TaskLoopRecipe";
+import { RecipePopover, type Recipe } from "./TaskLoopRecipe";
 import { TaskLoopRefreshingContext } from "./TaskLoopPlanState";
 import { taskLoopStartAction } from "./taskLoop.logic";
-import { modeLabel, targetLabel, taskLoopFailure } from "./taskLoopCopy";
+import { taskLoopFailure } from "./taskLoopCopy";
 
 export interface TaskLoopEntry {
   recipe: Recipe;
-  hasHistory: boolean;
   turns: number;
   active: boolean;
 }
 
 export function useTaskLoopComposer(input: {
-  collapsed: boolean;
   entry: TaskLoopEntry | null;
   thread: Thread | undefined;
   threadRef: ScopedThreadRef;
@@ -55,7 +53,8 @@ export function useTaskLoopComposer(input: {
   const launch = useAtomCommand(serverEnvironment.launchTaskLoop, { reportFailure: false });
   const [pending, setPending] = useState<ScopedThreadRef | null>(null);
   if (!entry || !thread) return null;
-  const { recipe, hasHistory, turns } = entry;
+  const { recipe, turns } = entry;
+  const hasHistory = turns > 0;
   const text = prompt.trim();
   const blocked =
     use(TaskLoopRefreshingContext) ||
@@ -121,77 +120,43 @@ export function useTaskLoopComposer(input: {
     const live = useComposerDraftStore.getState();
     if (text && live.getComposerDraft(threadRef)?.prompt === prompt) live.setPrompt(threadRef, "");
   };
-  const label = hasHistory && !input.collapsed ? gt`Review and draft a plan` : gt`Review first`;
-  const launchLabel = gt`Launch directly`;
-  const developer = presetName(recipe, "developerPresetId", modelSelection.model);
-  const reviewer = presetName(recipe, "reviewerPresetId", gt`Reviewer`);
-  const summary = [
-    `${developer} → ${reviewer}`,
-    m(modeLabel[recipe.config.reviewMode]),
-    recipe.config.useWorktree ? gt`Separate branch` : null,
-    m(targetLabel[recipe.config.deliveryTarget]),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const label = hasHistory ? gt`Draft plan` : gt`Review first`;
+  const hint = hasHistory
+    ? gt`Review the conversation and draft a plan.`
+    : gt`Check your requirement for blind spots before starting.`;
+  const count = hasHistory
+    ? gt`${plural({ turns }, { one: part`${{ turns }} turn`, other: part`${{ turns }} turns` })}`
+    : null;
   return {
     challenge: () => void start(true),
-    left: (
-      <SharedTooltipTrigger
-        label={`${label} · Alt+Shift+K`}
-        render={
+    control: (
+      <div
+        data-composer-context-control
+        data-testid="task-loop-control"
+        className="me-1 flex shrink-0 items-center overflow-hidden rounded-lg border border-border/75 bg-muted/25"
+      >
+        <SharedTooltipTrigger
+          label={[hint, count, "Alt+Shift+K"].filter(Boolean).join(" · ")}
+          render={<span className="flex" />}
+        >
           <ComposerControl
-            type="button"
             size="xs"
-            data-composer-context-control
             data-testid="task-loop-challenge"
             disabled={disabled}
             aria-label={label}
             aria-keyshortcuts="Alt+Shift+K"
-            className="me-1 h-7 rounded-full bg-task-loop/10 font-medium text-task-loop-foreground hover:bg-task-loop/20 disabled:bg-transparent disabled:text-muted-foreground"
+            className="rounded-e-none"
             onClick={() => void start(true)}
-          />
-        }
-      >
-        <ScanSearchIcon className="size-3.5" />
-        <span
-          className={cn(
-            "hidden max-w-12 truncate text-xs @[420px]/actions:inline @[420px]/actions:max-w-24 @[510px]/actions:max-w-36",
-            input.collapsed && "@[340px]/actions:inline",
-          )}
-        >
-          {label}
-        </span>
-        {turns >= 8 && (
-          <span className="hidden font-normal opacity-80 @[650px]/actions:inline">
-            · {gt`${{ turns }} turns`}
-          </span>
-        )}
-      </SharedTooltipTrigger>
-    ),
-    right: (
-      <div
-        data-composer-context-control
-        className="flex shrink-0 items-center overflow-hidden rounded-full bg-task-loop text-white shadow-xs"
-      >
-        <SharedTooltipTrigger
-          label={summary}
-          render={
-            <button
-              type="button"
-              disabled={disabled}
-              aria-label={launchLabel}
-              data-testid="task-loop-launch"
-              className="flex h-7 items-center justify-center gap-1 px-2.5 text-xs font-medium hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-inset disabled:opacity-60"
-              onClick={() => void start(false)}
-            />
-          }
-        >
-          <RocketIcon className="size-3.5" />
-          <span className="hidden max-w-14 truncate @[340px]/actions:inline @[420px]/actions:max-w-16 @[510px]/actions:max-w-28">
-            {launchLabel}
-          </span>
+          >
+            <ScanSearchIcon className="hidden size-3.5 @[420px]/actions:block" />
+            <span className="max-w-20 truncate text-xs @[420px]/actions:max-w-36">{label}</span>
+          </ComposerControl>
         </SharedTooltipTrigger>
-        <RecipePopover recipe={recipe} disabled={blocked} />
+        <RecipePopover
+          recipe={recipe}
+          disabled={blocked}
+          direct={{ hasText: !!text, launch: () => void start(false) }}
+        />
       </div>
     ),
   };
