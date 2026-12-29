@@ -8,6 +8,7 @@ import type {
   ChallengeQuestion,
   TaskCardContent,
   TaskLoopConfig,
+  TaskLoopReviewFinding,
   TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
 import {
@@ -18,6 +19,8 @@ import {
   taskLoopHistoryCutoff,
   taskLoopPriority,
   taskLoopRecipe,
+  taskLoopReview,
+  taskLoopReviewResponse,
   taskLoopTargets,
   taskPlanMarkdown,
   taskPlanQuote,
@@ -537,5 +540,164 @@ describe("task loop status presentation", () => {
     expect(taskLoopColor(completed)).toBe("green");
     expect(taskLoopPriority(completed)).toBe(3);
     expect(taskLoopHistoryCutoff(completed)).toBe(through);
+  });
+});
+
+describe("task loop review decisions", () => {
+  const snapshot = {
+    id: "candidate-2",
+    round: 2,
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    treeOid: "c".repeat(40),
+    diffDigest: "d".repeat(64),
+    changedPaths: ["src/filter.ts"],
+    truncated: false,
+    createdAt: timestamp,
+  };
+  const finding = (overrides: Partial<TaskLoopReviewFinding> = {}): TaskLoopReviewFinding => ({
+    id: "defect",
+    kind: "defect",
+    severity: "high",
+    path: "src/filter.ts",
+    side: "new",
+    line: 3,
+    title: "丢失筛选条件",
+    reason: "状态筛选覆盖了项目筛选。",
+    impact: "用户无法找到原有对话。",
+    round: 2,
+    snapshotId: snapshot.id,
+    cardRevision: 1,
+    reviewerSelection: { instanceId: ProviderInstanceId.make("codex"), model: "reviewer" },
+    disposition: "open",
+    ...overrides,
+  });
+  const check = (id: string, snapshotId: string, passed: boolean) => ({
+    id,
+    name: "Web tests",
+    command: "pnpm test",
+    snapshotId,
+    round: snapshotId === snapshot.id ? 2 : 1,
+    exitCode: passed ? 0 : 1,
+    timedOut: false,
+    passed,
+    durationMs: 1200,
+    outputTail: passed ? "ok" : "失败日志",
+  });
+  const decision = finding({
+    id: "decision",
+    kind: "decision",
+    severity: "low",
+    title: "选择筛选策略",
+    optionA: "组合现有筛选",
+    optionB: "替换现有筛选",
+  });
+  const defect = finding();
+  const low = finding({ id: "low", severity: "low", title: "提示文本可以更清楚" });
+  const review = (overrides: Partial<TaskLoopRun> = {}) =>
+    run({
+      phase: "awaiting_decision",
+      statusReason: { code: "review_decision" },
+      latestSnapshot: snapshot,
+      localChecks: [check("current", snapshot.id, true)],
+      findings: [decision, defect, low],
+      ...overrides,
+    });
+
+  it("separates current checks and blockers from low findings and earlier rounds", () => {
+    const oldCheck = check("old", "candidate-1", false);
+    const oldFinding = finding({ id: "old", snapshotId: "candidate-1", round: 1 });
+    const resolved = finding({
+      id: "resolved",
+      snapshotId: "candidate-1",
+      round: 1,
+      disposition: "resolved",
+      resolvedInRound: 2,
+    });
+    const current = review({
+      localChecks: [oldCheck, check("current", snapshot.id, true)],
+      findings: [oldFinding, resolved, decision, defect, low],
+    });
+    const result = taskLoopReview(current);
+    expect(result.checks.map((item) => item.id)).toEqual(["current"]);
+    expect(result.historyChecks.map((item) => item.id)).toEqual(["old"]);
+    expect(result.checksPassed).toBe(true);
+    expect(result.blockers.map((item) => item.id)).toEqual(["decision", "defect"]);
+    expect(result.low.map((item) => item.id)).toEqual(["low"]);
+    expect(result.history.map((item) => item.id)).toContain("old");
+    expect(result.resolved).toBe(1);
+    expect(taskLoopReview(review({ localChecks: [oldCheck] })).checksPassed).toBe(false);
+    expect(
+      taskLoopReview(
+        review({
+          localChecks: [check("current", snapshot.id, true), check("failed", snapshot.id, false)],
+        }),
+      ).checksPassed,
+    ).toBe(false);
+  });
+
+  it("requires every blocker to be decided and forbids delivery of either decision option", () => {
+    const current = review();
+    expect(taskLoopReviewResponse(current, "proceed_delivery", new Map())).toBeNull();
+    for (const disposition of ["choose_a", "choose_b"] as const) {
+      const choices = new Map([
+        [decision.id, { disposition }],
+        [defect.id, { disposition: "ignore" as const, note: "已有其他保护" }],
+      ]);
+      expect(taskLoopReviewResponse(current, "proceed_delivery", choices)).toBeNull();
+      expect(taskLoopReviewResponse(current, "fix_selected", choices)).toMatchObject({
+        kind: "review_response",
+        snapshotId: snapshot.id,
+        action: "fix_selected",
+        dispositions: expect.arrayContaining([
+          { findingId: decision.id, disposition },
+          { findingId: defect.id, disposition: "ignore", note: "已有其他保护" },
+        ]),
+      });
+    }
+  });
+
+  it("requires a nonblank reason for ignored or false-positive findings and passed current checks", () => {
+    const current = review({ statusReason: { code: "manual_review" }, findings: [defect] });
+    for (const disposition of ["ignore", "false_positive"] as const) {
+      expect(
+        taskLoopReviewResponse(
+          current,
+          "proceed_delivery",
+          new Map([[defect.id, { disposition, note: "  " }]]),
+        ),
+      ).toBeNull();
+      const choices = new Map([[defect.id, { disposition, note: "需求明确允许" }]]);
+      expect(taskLoopReviewResponse(current, "proceed_delivery", choices)).toMatchObject({
+        kind: "review_response",
+        snapshotId: snapshot.id,
+        action: "proceed_delivery",
+        dispositions: [{ findingId: defect.id, disposition, note: "需求明确允许" }],
+      });
+      expect(
+        taskLoopReviewResponse(
+          { ...current, localChecks: [check("failed", snapshot.id, false)] },
+          "proceed_delivery",
+          choices,
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it("requires guidance for a circuit-breaker repair and still permits stopping", () => {
+    const current = review({ statusReason: { code: "circuit_breaker" }, findings: [defect] });
+    const choices = new Map([[defect.id, { disposition: "fix" as const }]]);
+    expect(taskLoopReviewResponse(current, "fix_selected", choices, "  ")).toBeNull();
+    expect(taskLoopReviewResponse(current, "fix_selected", choices, "保留旧筛选")).toMatchObject({
+      kind: "review_response",
+      snapshotId: snapshot.id,
+      action: "fix_selected",
+      userGuidance: "保留旧筛选",
+    });
+    expect(taskLoopReviewResponse(current, "stop_here", new Map())).toMatchObject({
+      kind: "review_response",
+      snapshotId: snapshot.id,
+      action: "stop_here",
+    });
   });
 });

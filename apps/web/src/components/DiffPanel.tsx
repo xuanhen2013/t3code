@@ -7,7 +7,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { CHECKPOINT_DIFF_TRUNCATED_MARKER } from "@t3tools/contracts/checkpointDiff";
@@ -50,6 +50,7 @@ import {
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import {
+  type DiffInspectionRequest,
   type DiffPanelSelection,
   resolveToolCallDiffTarget,
   selectThreadBranchBaseRef,
@@ -329,6 +330,7 @@ function useRetainedScopedValue<T>(
 
 interface DiffPanelProps {
   mode?: DiffPanelMode;
+  inspectionRequest?: DiffInspectionRequest | null;
   /**
    * The thread whose checkout is diffed; null for a new thread, whose draft names it. The chat
    * passes its own thread: the route names the main window's, and a thread pop-out is off it.
@@ -343,6 +345,7 @@ interface DiffPanelProps {
 
 export default function DiffPanel({
   mode = "inline",
+  inspectionRequest = null,
   threadRef,
   fallbackWorkspace = null,
   composerDraftTarget,
@@ -438,6 +441,13 @@ export default function DiffPanel({
   const storedDiffSelection = useDiffPanelStore((state) =>
     selectThreadDiffPanelSelection(state, panelThreadRef),
   );
+  const inspection =
+    inspectionRequest?.selection === storedDiffSelection &&
+    panelThreadRef &&
+    inspectionRequest.threadKey === scopedThreadKey(panelThreadRef)
+      ? inspectionRequest
+      : null;
+  const [missingInScope, setMissingInScope] = useState<DiffInspectionRequest | null>(null);
   const threadFolderIsRepo = gitStatusData?.isRepo ?? true;
   // The checkout the Git scopes read: the thread's folder, or a repository the thread changed.
   // A plain folder has no history of its own, so it starts on the latest one changed.
@@ -523,7 +533,7 @@ export default function DiffPanel({
   const rememberedBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, panelThreadRef),
   );
-  const diffSelection: DiffPanelSelection =
+  const currentSelection: DiffPanelSelection =
     latestTurn !== undefined &&
     (storedDiffSelection.kind === "latest-turn" ||
       (turnDiffsOnly &&
@@ -533,6 +543,12 @@ export default function DiffPanel({
       : storedDiffSelection.kind === "latest-turn"
         ? { kind: "branch", baseRef: rememberedBaseRef }
         : storedDiffSelection;
+  const diffSelection: DiffPanelSelection =
+    inspection &&
+    !turnDiffsOnly &&
+    (inspection === missingInScope || currentSelection.kind === "tool-call")
+      ? { kind: "branch", baseRef: rememberedBaseRef }
+      : currentSelection;
   const toolCallSelection = diffSelection.kind === "tool-call" ? diffSelection : null;
   // Turn and git diffs name files from the repository root; a tool call's diff names them as
   // its provider recorded them, absolute or relative to the workspace.
@@ -611,9 +627,6 @@ export default function DiffPanel({
     diffSelection.kind === "branch" || diffSelection.kind === "commit"
       ? diffSelection.baseRef
       : null;
-  const selectedFilePath = diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null;
-  const selectedFileRevealRequestId =
-    diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0;
   const selectedTurn =
     selectedRunId === null
       ? undefined
@@ -843,7 +856,7 @@ export default function DiffPanel({
   } = readTurnDiffView(
     selectedTurn ? checkpointDiffData : null,
     threadFolderName,
-    diffSelection.kind === "turn" ? (diffSelection.repository ?? null) : null,
+    diffSelection.kind === "turn" && !inspection ? (diffSelection.repository ?? null) : null,
   );
   const checkpointPatchSource: CheckpointFilePatchSource | null =
     selectedTurn &&
@@ -1079,15 +1092,45 @@ export default function DiffPanel({
     return { ...entry, fileKey: `${pathKey}:${occurrence}` };
   });
   const diffFileKeys = renderableFileEntries.map((file) => file.fileKey);
+  const inspectedFile = inspection
+    ? (renderableFiles.find((file) => resolveFileDiffPath(file) === inspection.path) ??
+      renderableFiles.find((file) => file.prevName === inspection.path))
+    : undefined;
+  // A remembered commit or turn may predate the reviewed change. Fall back for this visit only.
+  if (
+    inspection &&
+    inspection !== missingInScope &&
+    !inspectedFile &&
+    !turnDiffsOnly &&
+    diffSelection.kind !== "branch" &&
+    !selectedPatchQuery.isPending &&
+    (selectedPatchData != null || selectedPatchError)
+  )
+    setMissingInScope(inspection);
+  const selectedFilePath = inspectedFile
+    ? resolveFileDiffPath(inspectedFile)
+    : (inspection?.path ??
+      (diffSelection.kind === "turn" ? (diffSelection.filePath ?? null) : null));
+  const selectedFileRevealRequestId =
+    inspection?.requestId ?? (diffSelection.kind === "turn" ? diffSelection.revealRequestId : 0);
   const testFileCount = renderableFiles.filter((file) =>
     isTestChangedFile(resolveFileDiffPath(file)),
   ).length;
   // Hiding is display-only: lazy loading indexes into the full list. A requested file stays visible.
+  const forcedPaths = inspection?.forceVisiblePaths && new Set(inspection.forceVisiblePaths);
   const isFileShown = (file: FileDiffMetadata) => {
     const path = resolveFileDiffPath(file);
-    return !hideTestFiles || path === selectedFilePath || !isTestChangedFile(path);
+    return (
+      !hideTestFiles ||
+      path === selectedFilePath ||
+      !isTestChangedFile(path) ||
+      forcedPaths?.has(path)
+    );
   };
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
+  const hiddenTestCount = inspection
+    ? renderableFileEntries.length - shownFileEntries.length
+    : testFileCount;
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
   const fileStatHeaderKeys = new Map<string, string>();
   if (hasLazyFiles) {
@@ -1183,7 +1226,7 @@ export default function DiffPanel({
     codeViewScroll.flushAfterRender();
     codeViewReveal.flush();
   });
-  const revealDiffFile = (filePath: string) => {
+  const revealDiffFile = (filePath: string, target?: DiffInspectionRequest | null) => {
     const index = renderableFileEntries.findIndex(
       (candidate) => resolveFileDiffPath(candidate.fileDiff) === filePath,
     );
@@ -1206,25 +1249,44 @@ export default function DiffPanel({
       return next;
     });
     if (hasLazyFiles) requestFile(filePath);
-    codeViewReveal.request(file.fileKey);
+    const line = target?.line;
+    const side = target?.side === "old" ? "deletions" : "additions";
+    codeViewReveal.request(
+      file.fileKey,
+      line ? { start: line, end: Math.max(line, target?.endLine ?? line), side } : undefined,
+      !!target,
+    );
     return true;
   };
 
   // A file another view asked to reveal (a chat diff link): retried as the diff loads until it
   // holds the file, then not again until a new request, so it does not undo what the user did since.
-  const externalRevealRef = useRef<string | null>(null);
+  const externalRevealRef = useRef<{ key: string; review: boolean } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reveals an externally requested file in the diff viewer, retrying as the diff DOM loads
   useEffect(() => {
     if (!selectedFilePath) {
+      if (externalRevealRef.current?.review) codeViewReveal.cancel();
       externalRevealRef.current = null;
       return;
     }
-    const key = JSON.stringify([collapseScopeKey, selectedFilePath, selectedFileRevealRequestId]);
-    if (externalRevealRef.current === key) return;
-    if (revealDiffFile(selectedFilePath)) {
-      externalRevealRef.current = key;
+    const key = JSON.stringify([
+      collapseScopeKey,
+      selectedFilePath,
+      selectedFileRevealRequestId,
+      !!inspection,
+    ]);
+    if (externalRevealRef.current?.key === key) return;
+    if (revealDiffFile(selectedFilePath, inspection)) {
+      externalRevealRef.current = { key, review: !!inspection };
     }
-  }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
+  }, [
+    collapseScopeKey,
+    selectedFilePath,
+    selectedFileRevealRequestId,
+    revealDiffFile,
+    inspection,
+    codeViewReveal,
+  ]);
 
   // A tracked repository's file is named from the thread's folder; on disk it belongs to the
   // repository's own folder, which may sit outside the thread's.
@@ -2028,15 +2090,17 @@ export default function DiffPanel({
               />
             }
             label={
-              hideTestFiles
-                ? gt`${plural(
-                    { count: testFileCount },
-                    {
-                      one: part`Show ${{ count: testFileCount }} hidden test file`,
-                      other: part`Show ${{ count: testFileCount }} hidden test files`,
-                    },
-                  )}`
-                : gt`Hide test files`
+              !hideTestFiles
+                ? gt`Hide test files`
+                : hiddenTestCount === 0
+                  ? gt`Show test files`
+                  : gt`${plural(
+                      { count: hiddenTestCount },
+                      {
+                        one: part`Show ${{ count: hiddenTestCount }} hidden test file`,
+                        other: part`Show ${{ count: hiddenTestCount }} hidden test files`,
+                      },
+                    )}`
             }
           >
             <FlaskConicalOffIcon className="size-3.5" />
@@ -2254,7 +2318,7 @@ export default function DiffPanel({
                     imagePreviewPath={imagePreviewPath}
                     renderImagePreview={renderImagePreview}
                     renderHeaderPrefix={(fileDiff, fileKey, collapsed) => {
-                      return (
+                      const toggle = (
                         <DiffFileCollapseToggle
                           filePath={resolveFileDiffPath(fileDiff)}
                           fileKey={fileKey}
@@ -2266,6 +2330,13 @@ export default function DiffPanel({
                           onToggle={toggleDiffFileCollapsed}
                           onLoadFile={loadUnfoldedFile}
                         />
+                      );
+                      return inspection && fileDiff === inspectedFile ? (
+                        <span className="flex rounded-md bg-warning/15 text-warning-foreground">
+                          {toggle}
+                        </span>
+                      ) : (
+                        toggle
                       );
                     }}
                     options={{

@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { useGT, useMessages } from "gt-react";
+import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import { msg, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftRightIcon,
   ArrowUpRightIcon,
@@ -17,6 +18,30 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TaskLoopPlanContext } from "./TaskLoopPlanState";
 import { ManagePresets, RecipePopover, presetName } from "./TaskLoopRecipe";
 import { modeLabel, taskLoopReason } from "./taskLoopCopy";
+
+const statusDot = {
+  amber: "bg-warning",
+  blue: "bg-info",
+  violet: "bg-task-loop",
+  green: "bg-success",
+  none: "hidden",
+};
+
+const decisionLabels: Partial<Record<TaskLoopRun["statusReason"]["code"], string>> = {
+  test_protected: msg("Test protection"),
+  checks_unconfigured: msg("No local checks"),
+  review_decision: msg("Design choice · Your decision"),
+  manual_review: msg("Review findings"),
+  circuit_breaker: msg("Automatic fixes paused"),
+  review_timeout: msg("Review timed out"),
+  review_failed: msg("Review failed"),
+  workspace_changed: msg("Workspace changed"),
+  snapshot_incomplete: msg("Incomplete snapshot"),
+  ready_to_commit: msg("Confirm local commit"),
+  commit_failed: msg("Commit failed"),
+  gitee_remote_unavailable: msg("Gitee remote unavailable"),
+  push_failed: msg("Gitee push failed"),
+};
 
 export function TaskLoopRunwayBar({
   onOpen,
@@ -55,6 +80,7 @@ export function TaskLoopRunwayBar({
       ? presetName(recipe, "developerPresetId", run.developerSelection?.model ?? "")
       : "";
   const status = m(taskLoopReason[run.statusReason.code]);
+  const decision = phase === "awaiting_decision" && decisionLabels[run.statusReason.code];
   const branch = phase === "developing" && run.config.useWorktree ? gt`Separate branch` : "";
   const mode = m(modeLabel[recipe.config.reviewMode]);
   const planLabel = gt`Task plan`;
@@ -66,22 +92,22 @@ export function TaskLoopRunwayBar({
       data-testid="task-loop-runway"
       className="@container/runway pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-full border border-border/75 bg-muted/30 px-1 py-0.5 text-xs"
     >
-      <span
-        className={cn(
-          "mx-1.5 size-1.5 shrink-0 rounded-full bg-info",
-          phase === "checking" && "bg-task-loop",
-          badge.needsAttention && "bg-warning",
-          phase === "completed" && "bg-success",
-          phase === "failed" && "bg-destructive",
-        )}
-      />
+      <span className={cn("mx-1.5 size-1.5 shrink-0 rounded-full", statusDot[badge.color])} />
       <SharedTooltipTrigger
         label={[developer, status, branch].filter(Boolean).join(" · ")}
         render={
-          <div
-            role="status"
-            className={cn("min-w-0 flex-1", showReason ? "leading-4 wrap-anywhere" : "truncate")}
-          />
+          phase === "awaiting_decision" ? (
+            <button
+              type="button"
+              className="min-w-0 flex-1 cursor-pointer truncate text-start text-warning-foreground hover:underline"
+              onClick={plan.openReview}
+            />
+          ) : (
+            <div
+              role="status"
+              className={cn("min-w-0 flex-1", showReason ? "leading-4 wrap-anywhere" : "truncate")}
+            />
+          )
         }
       >
         {developer && (
@@ -89,7 +115,7 @@ export function TaskLoopRunwayBar({
             {developer}
           </bdi>
         )}
-        {status}
+        {decision ? m(decision) : status}
         {branch && (
           <span className="hidden text-muted-foreground @[470px]/runway:inline"> · {branch}</span>
         )}

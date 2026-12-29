@@ -136,6 +136,12 @@ import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { taskLoopHistoryCutoff } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { TaskLoopPlanProvider } from "./taskLoop/TaskLoopPlanState";
+import {
+  type DiffInspection,
+  type DiffInspectionRequest,
+  selectThreadDiffPanelSelection,
+  useDiffPanelStore,
+} from "~/diffPanelStore";
 import { useTaskLoopRecipe } from "./taskLoop/TaskLoopRecipe";
 import { TaskLoopRunwayBar } from "./taskLoop/TaskLoopRunwayBar";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
@@ -2969,6 +2975,25 @@ export default function ChatView(props: ChatViewProps) {
   });
   const [dismissedLoop, setDismissedLoop] = useState<string | null>(null);
   const dismissLoop = useStableCallback(() => setDismissedLoop(taskLoop?.id ?? null));
+  const [inspection, setInspection] = useState<DiffInspectionRequest | null>(null);
+  const inspectedThread = executionRef ?? routeThreadRef;
+  if (inspection && (!diffOpen || inspection.threadKey !== scopedThreadKey(inspectedThread)))
+    setInspection(null);
+  const inspectDiff = useStableCallback((target: DiffInspection) => {
+    const panels = useRightPanelStore.getState();
+    // A closed panel can still remember that it was maximized. Keep the review accessible.
+    if (rightPanelState.maximized) panels.setMaximized(routeThreadRef, false);
+    panels.open(routeThreadRef, "diff");
+    onDiffPanelOpen?.();
+    const selection = selectThreadDiffPanelSelection(useDiffPanelStore.getState(), inspectedThread);
+    const threadKey = scopedThreadKey(inspectedThread);
+    setInspection((previous) => ({
+      ...target,
+      requestId: (previous?.requestId ?? 0) + 1,
+      threadKey,
+      selection,
+    }));
+  });
   const quotePlan = useStableCallback((text: string) => {
     const composer = composerRef.current;
     const context = composer?.getSendContext();
@@ -4151,6 +4176,7 @@ export default function ChatView(props: ChatViewProps) {
       activeSurfaceId={activeRightPanelSurface?.id ?? null}
       threadRef={activeThreadRef}
       serverThreadRef={routeKind === "server" ? (executionRef ?? routeThreadRef) : null}
+      diffInspection={inspection}
       diffWorkspace={
         executionRef && taskLoop && taskLoop.worktreePath !== undefined
           ? { projectId: taskLoop.projectId, worktreePath: taskLoop.worktreePath }
@@ -5163,6 +5189,7 @@ export default function ChatView(props: ChatViewProps) {
         threadRef={routeThreadRef}
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
+        onInspectDiff={inspectDiff}
         planLayout={
           prefersPlanSidebarSheet
             ? "sheet"

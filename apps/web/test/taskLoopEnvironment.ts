@@ -9,6 +9,7 @@ import {
   type TaskLoopEvent,
   type TaskLoopLaunchInput,
   type TaskLoopMutationInput,
+  type TaskLoopResolveDecisionInput,
   type TaskLoopRun,
   type TaskLoopSetReviewModeInput,
   type TaskLoopUpdateCardInput,
@@ -141,6 +142,7 @@ export function installTaskLoops(
     pause: [] as Array<typeof TaskLoopMutationInput.Type>,
     resume: [] as Array<typeof TaskLoopMutationInput.Type>,
     cancel: [] as Array<typeof TaskLoopMutationInput.Type>,
+    resolve: [] as Array<TaskLoopResolveDecisionInput>,
     order: [] as Array<"challenge" | "update" | "launch" | "cancel">,
   };
   const publish = (run: TaskLoopRun) => {
@@ -327,6 +329,82 @@ export function installTaskLoops(
       }),
     ),
   );
+  stack.use(
+    answerRpc(WS_METHODS.taskLoopResolveDecision, (input: TaskLoopResolveDecisionInput) =>
+      Effect.suspend(() => {
+        calls.resolve.push(input);
+        return current(input).pipe(
+          Effect.flatMap((run) => {
+            if (input.kind === "review_response" && input.snapshotId !== run.latestSnapshot?.id)
+              return Effect.fail(new TaskLoopError({ code: "revision_conflict" }));
+            const stop = "action" in input && input.action === "stop_here";
+            const localAfterFailedPush =
+              input.kind === "confirm_delivery" &&
+              input.action === "commit_now" &&
+              run.statusReason.code === "push_failed" &&
+              run.deliveryReceipt;
+            const phase: TaskLoopRun["phase"] = stop
+              ? "paused"
+              : localAfterFailedPush
+                ? "completed"
+                : input.kind === "confirm_delivery" ||
+                    (input.kind === "review_response" && input.action === "proceed_delivery")
+                  ? "delivering"
+                  : input.kind === "allow_test_changes"
+                    ? "checking"
+                    : "developing";
+            const next: TaskLoopRun = {
+              ...run,
+              revision: run.revision + 1,
+              phase,
+              statusReason: {
+                code: stop
+                  ? "user_paused"
+                  : localAfterFailedPush
+                    ? "delivered_local"
+                    : phase === "delivering"
+                      ? "delivering"
+                      : phase === "checking"
+                        ? "checking"
+                        : "running",
+              },
+              ...(localAfterFailedPush
+                ? { deliveryReceipt: { ...localAfterFailedPush, target: "local_commit" as const } }
+                : {}),
+              ...(input.kind === "allow_test_changes"
+                ? {
+                    allowedTestPaths: [
+                      ...new Set([
+                        ...(run.allowedTestPaths ?? []),
+                        ...(run.protectionViolations ?? []).map((item) => item.path),
+                      ]),
+                    ],
+                  }
+                : {}),
+              ...(input.kind === "review_response" && !stop
+                ? {
+                    findings: (run.findings ?? []).map((finding) => {
+                      const choice = input.dispositions.find(
+                        (item) => item.findingId === finding.id,
+                      );
+                      return choice
+                        ? {
+                            ...finding,
+                            disposition: choice.disposition,
+                            dispositionNote: choice.note?.trim() || null,
+                          }
+                        : finding;
+                    }),
+                  }
+                : {}),
+            };
+            publish(next);
+            return Effect.succeed(next);
+          }),
+        );
+      }),
+    ),
+  );
   const mutation = (
     method: string,
     recorded: Array<typeof TaskLoopMutationInput.Type>,
@@ -339,13 +417,16 @@ export function installTaskLoops(
           if (phase === "cancelled") calls.order.push("cancel");
           return current(input).pipe(
             Effect.map((run) => {
+              const rechecking =
+                method === WS_METHODS.taskLoopResume && run.phase === "awaiting_decision";
               const next: TaskLoopRun = {
                 ...run,
                 revision: run.revision + 1,
-                phase,
+                phase: rechecking ? "checking" : phase,
                 statusReason: {
-                  code:
-                    phase === "paused"
+                  code: rechecking
+                    ? "checking"
+                    : phase === "paused"
                       ? "user_paused"
                       : phase === "cancelled"
                         ? "user_cancelled"

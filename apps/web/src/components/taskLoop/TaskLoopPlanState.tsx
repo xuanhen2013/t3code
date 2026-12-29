@@ -9,11 +9,13 @@ import {
   TASK_CARD_DETAILS_MAX_LENGTH,
   TaskCardContent,
   type TaskLoopConfigPatch,
+  type TaskLoopResolveDecisionInput,
   type TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
 import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react";
 import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { DiffInspection } from "~/diffPanelStore";
 import { randomUUID } from "~/lib/utils";
 import {
   buildProposedPlanMarkdownFilename,
@@ -29,7 +31,10 @@ import { cardLabel, taskLoopFailure, taskLoopReason } from "./taskLoopCopy";
 
 const validCard = Schema.is(TaskCardContent);
 type Draft = ReturnType<typeof editTaskCard>;
-type Action = "save" | "launch" | "refresh" | "cancel" | "resume" | "pause" | "mode";
+type Decision<T = TaskLoopResolveDecisionInput> = T extends TaskLoopResolveDecisionInput
+  ? Omit<T, "runId" | "expectedRevision">
+  : never;
+type Action = "save" | "launch" | "refresh" | "cancel" | "resume" | "pause" | "mode" | Decision;
 interface PlanState {
   run: TaskLoopRun;
   replaces?: string;
@@ -55,6 +60,7 @@ interface PlanProps {
   recipe: Recipe;
   cwd: string | undefined;
   onQuote: (text: string) => boolean;
+  onInspectDiff: (target: DiffInspection) => void;
   planLayout: "sheet" | "open" | "closed";
   hasPlanTab: boolean;
 }
@@ -70,9 +76,13 @@ function usePlanState(props: PlanProps) {
   const mode = useAtomCommand(serverEnvironment.setTaskLoopReviewMode, { reportFailure: false });
   const pause = useAtomCommand(serverEnvironment.pauseTaskLoop, { reportFailure: false });
   const resume = useAtomCommand(serverEnvironment.resumeTaskLoop, { reportFailure: false });
+  const resolve = useAtomCommand(serverEnvironment.resolveTaskLoopDecision, {
+    reportFailure: false,
+  });
   const [local, setLocal] = useState<PlanState | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
   const inFlight = useRef(false);
+  const reviewRef = useRef<HTMLElement>(null);
 
   if (!snapshot) return { pending, plan: null };
   // RPCs can arrive before their feed events. Keep the latest revision and bridge the cancelled
@@ -154,6 +164,8 @@ function usePlanState(props: PlanProps) {
   const { environmentId } = threadRef;
   const input = { runId: run.id, expectedRevision: run.revision };
   const perform = async (action: Action) => {
+    if (typeof action !== "string")
+      return resolve({ environmentId, input: { ...action, ...input } });
     if (action === "resume" && editable && !run.card && Object.keys(changes).length) {
       const saved = await update({ environmentId, input: { ...input, config } });
       if (saved._tag === "Failure") return saved;
@@ -252,6 +264,13 @@ function usePlanState(props: PlanProps) {
       threadRef,
       cwd,
       onQuote,
+      onInspectDiff: props.onInspectDiff,
+      reviewRef,
+      openReview: () => {
+        const element = reviewRef.current;
+        element?.scrollIntoView({ block: "start" });
+        element?.focus({ preventScroll: true });
+      },
       draft,
       document,
       download,

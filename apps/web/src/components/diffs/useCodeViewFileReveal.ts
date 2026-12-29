@@ -12,6 +12,7 @@ interface FileRevealHandle {
         getScrollTop?(): number;
         getRenderedItems?(): readonly {
           id: string;
+          element?: HTMLElement;
           instance: {
             getDiffForSearch?(): FileDiffMetadata | undefined;
             revealLine?(line: number, side?: SelectionSide): boolean;
@@ -55,6 +56,27 @@ function expandPartialDiffToLine(
 
 const REVEAL_CONTEXT_LINES = 10;
 
+// A review focus is independent of the selection the reader may be quoting or commenting on.
+function focusReviewLines(root: ShadowRoot, range: SelectedLineRange) {
+  const old = range.side === "deletions";
+  const rows: HTMLElement[] = [];
+  for (const row of root.querySelectorAll<HTMLElement>("[data-line]")) {
+    const deletion =
+      row.dataset.lineType === "change-deletion" || !!row.closest("[data-deletions]");
+    const number =
+      old === deletion
+        ? row.dataset.line
+        : old && !row.closest("[data-additions]")
+          ? row.dataset.altLine
+          : undefined;
+    if (number && Number(number) >= range.start && Number(number) <= range.end) {
+      row.dataset.taskLoopFocus = "";
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
 /**
  * Scrolls a code view to a file. `attach` is the viewer's ref and `flush` its post-render
  * handler, so a reveal asked before the viewer mounts, or for a file it does not hold yet, is
@@ -66,10 +88,24 @@ export function createCodeViewFileReveal(
   afterDraw: (run: () => void) => void = (run) => run(),
 ) {
   let viewer: FileRevealHandle | null = null;
+  let focus: {
+    id: string;
+    range: SelectedLineRange;
+    rows: HTMLElement[];
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  const clearFocus = () => {
+    if (!focus) return;
+    clearTimeout(focus.timer);
+    for (const row of focus.rows) delete row.dataset.taskLoopFocus;
+    focus = null;
+  };
   let detachedInstance: object | undefined;
   let pending: {
     id: string;
     range?: SelectedLineRange;
+    focus: boolean;
+    draws: number;
     positionedFile?: boolean;
     loadingFile?: boolean;
     scrolledFrom?: number | undefined;
@@ -78,6 +114,19 @@ export function createCodeViewFileReveal(
   let commitsDone = 0;
   let flushQueued = false;
   const position = () => {
+    // Highlighting workers replace the initial plaintext rows after the first paint. Reattach on
+    // the viewer's own draw notifications, without prolonging the focus or moving the reader.
+    if (focus && viewer && (!focus.rows.length || !focus.rows.every((row) => row.isConnected))) {
+      const { id, range, rows } = focus;
+      const root = viewer
+        .getInstance()
+        ?.getRenderedItems?.()
+        .find((entry) => entry.id === id)?.element?.shadowRoot;
+      if (root) {
+        for (const row of rows) delete row.dataset.taskLoopFocus;
+        focus.rows = focusReviewLines(root, range);
+      }
+    }
     if (pending === null || viewer === null || commitsDone < commitsAsked) return;
     const item = viewer.getItem(pending.id);
     if (!viewer.getInstance() || item === undefined || item.collapsed === true) return;
@@ -92,6 +141,23 @@ export function createCodeViewFileReveal(
         return;
       }
       const diff = rendered.instance.getDiffForSearch?.();
+      if (pending.focus) {
+        const { range } = pending;
+        const inPatch = (line: number) =>
+          diff?.hunks.some((hunk) =>
+            range.side === "deletions"
+              ? line >= hunk.deletionStart && line < hunk.deletionStart + hunk.deletionCount
+              : line >= hunk.additionStart && line < hunk.additionStart + hunk.additionCount,
+          );
+        if (
+          !diff?.hunks.length ||
+          (diff.isPartial && (!inPatch(range.start) || !inPatch(range.end)))
+        ) {
+          viewer.scrollTo({ type: "item", id: pending.id, align: "start" });
+          pending = null;
+          return;
+        }
+      }
       const additionLine = (line: number, side: SelectionSide | undefined) => {
         if (side !== "deletions" || !diff) return line;
         const next = diff.hunks.find((hunk) => line < hunk.deletionStart + hunk.deletionCount);
@@ -139,8 +205,13 @@ export function createCodeViewFileReveal(
       if (
         !rendered.instance.getLinePosition(range.start, range.side) ||
         !rendered.instance.getLinePosition(range.end, range.endSide ?? range.side)
-      )
+      ) {
+        if (pending.focus) {
+          viewer.scrollTo({ type: "item", id: pending.id, align: "start" });
+          pending = null;
+        }
         return;
+      }
     }
     const { id, range } = pending;
     if (range === undefined) {
@@ -152,6 +223,13 @@ export function createCodeViewFileReveal(
     // can remount the viewer. Repeat until a scroll leaves the view where it was.
     const top = viewer.getInstance()?.getScrollTop?.();
     if ("scrolledFrom" in pending && pending.scrolledFrom === top) {
+      if (pending.focus) {
+        const root = renderedItems?.find((entry) => entry.id === id)?.element?.shadowRoot;
+        const rows = root ? focusReviewLines(root, range) : [];
+        if (rows.length) focus = { id, range, rows, timer: setTimeout(clearFocus, 2500) };
+        else if (++pending.draws < 4) return flush();
+        else viewer.scrollTo({ type: "item", id, align: "start" });
+      }
       pending = null;
       return;
     }
@@ -188,8 +266,9 @@ export function createCodeViewFileReveal(
       }
       viewer = next;
     },
-    request(fileKey: string, range?: SelectedLineRange) {
-      pending = { id: fileKey, ...(range ? { range } : {}) };
+    request(fileKey: string, range?: SelectedLineRange, focus = false) {
+      clearFocus();
+      pending = { id: fileKey, focus, draws: 0, ...(range ? { range } : {}) };
       // The viewer commits pending React state while it draws a scroll, then restores the position
       // from before it, so nothing scrolls until the selection that comes with a range commits.
       if (range && commit) {
@@ -200,6 +279,7 @@ export function createCodeViewFileReveal(
     /** The user scrolled; a reveal still being positioned must not pull them back. */
     cancel() {
       pending = null;
+      clearFocus();
     },
     flush,
     committed(count: number) {

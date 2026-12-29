@@ -213,7 +213,12 @@ vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null 
 
 import DiffPanel from "./DiffPanel";
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
+import {
+  selectThreadDiffPanelSelection,
+  useDiffPanelSessionStore,
+  useDiffPanelStore,
+  type DiffInspectionRequest,
+} from "~/diffPanelStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
 const cwd = "/project-worktree";
@@ -510,6 +515,147 @@ it.each([false])(
 );
 
 const longFileLines = Array.from({ length: 300 }, (_, index) => `SELECT ${index + 1};`);
+
+it.each([
+  { scope: "turn", side: "new", line: 241, endLine: 243 },
+  { scope: "unstaged", side: "old", line: 242, endLine: 244 },
+  { scope: "commit", side: "new", line: 245, endLine: 246 },
+] as const)(
+  "reveals a review range in a collapsed, unloaded $scope diff",
+  async ({ scope, side, line, endLine }) => {
+    using context = setup(null);
+    state.diffFilesCollapsed = true;
+    const path = "finding.sql";
+    const file = {
+      path,
+      previousPath: null,
+      additions: longFileLines.length,
+      deletions: longFileLines.length,
+    };
+    const diff =
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n` +
+      `@@ -1,${longFileLines.length} +1,${longFileLines.length} @@\n` +
+      longFileLines.map((value) => `-old ${value}\n`).join("") +
+      longFileLines.map((value) => `+new ${value}\n`).join("");
+    let loadPatch: () => void;
+    if (scope === "turn") {
+      const turnId = RunId.make("review-turn");
+      state.checkpoints = [
+        {
+          runId: turnId,
+          checkpointTurnCount: 1,
+          checkpointRef: CheckpointRef.make("refs/t3/review-turn"),
+          status: "ready",
+          files: [],
+          assistantMessageId: null,
+          completedAt: "2026-01-01T00:00:00Z",
+        },
+      ];
+      const checkpoint = {
+        threadId: context.threadRef.threadId,
+        fromTurnCount: 0,
+        toTurnCount: 1,
+        diff: "",
+        files: [file],
+      };
+      state.checkpointDiff = checkpoint;
+      const patch = Atom.make<AsyncResult.AsyncResult<OrchestrationGetTurnDiffResult, Error>>(
+        AsyncResult.initial(),
+      );
+      state.checkpointPatches.set(path, patch);
+      useDiffPanelStore.getState().selectTurn(context.threadRef, turnId);
+      loadPatch = () => context.registry.set(patch, AsyncResult.success({ ...checkpoint, diff }));
+    } else {
+      const metadata = preview();
+      const source = {
+        ...metadata.sources[0]!,
+        id: scope,
+        kind: scope === "unstaged" ? ("working-tree" as const) : ("commit" as const),
+        headRef: scope === "commit" ? "abc1234" : "dev",
+        files: [file],
+      };
+      state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+      if (scope === "unstaged") {
+        useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
+      } else {
+        useDiffPanelStore.getState().selectCommit(context.threadRef, "abc1234", null);
+      }
+      loadPatch = () =>
+        context.registry.set(context.patch, AsyncResult.success({ ...source, diff }));
+    }
+    const request: DiffInspectionRequest = {
+      requestId: 1,
+      threadKey: scopedThreadKey(context.threadRef),
+      selection: selectThreadDiffPanelSelection(useDiffPanelStore.getState(), context.threadRef),
+      path,
+      side,
+      line,
+      endLine,
+    };
+    const panel = (inspectionRequest: DiffInspectionRequest) => (
+      <RegistryContext.Provider value={context.registry}>
+        <div style={{ height: 600, width: 900, display: "flex", flexDirection: "column" }}>
+          <DiffPanel
+            threadRef={context.threadRef}
+            composerDraftTarget={context.threadRef}
+            workspaceMutationId={null}
+            inspectionRequest={inspectionRequest}
+            visible
+          />
+        </div>
+      </RegistryContext.Provider>
+    );
+    await using screen = await render(panel(request));
+    await vi.waitFor(() => {
+      if (scope === "turn") {
+        expect(
+          state.checkpointPatchRequests.some(
+            (input) => input.view?.kind === "file" && input.view.path === path,
+          ),
+        ).toBe(true);
+      } else {
+        expect(state.patchRequests.has(path)).toBe(true);
+      }
+    });
+    await act(loadPatch);
+    const expanded = screen.getByRole("button", { name: `Collapse ${path}`, exact: true });
+    await expect.element(expanded).toHaveAttribute("aria-expanded", "true");
+    const root = () => expanded.element().closest("diffs-container")?.shadowRoot;
+    const focusedRows = () => [
+      ...(root()?.querySelectorAll<HTMLElement>("[data-line][data-task-loop-focus]") ?? []),
+    ];
+    await vi.waitFor(() => {
+      const rows = focusedRows();
+      expect(rows.map((row) => Number(row.dataset.line))).toEqual(
+        Array.from({ length: endLine - line + 1 }, (_, index) => line + index),
+      );
+      expect(
+        rows.every(
+          (row) =>
+            (row.dataset.lineType === "change-deletion" || !!row.closest("[data-deletions]")) ===
+            (side === "old"),
+        ),
+      ).toBe(true);
+      const scroller = screen.container.querySelector<HTMLElement>(".diff-render-surface")!;
+      expect(rows[0]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        scroller.getBoundingClientRect().top,
+      );
+      expect(rows[0]!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        scroller.getBoundingClientRect().bottom,
+      );
+    });
+    if (scope === "commit") {
+      await screen.rerender(panel({ ...request, requestId: 2, line: 9999, endLine: 9999 }));
+      await vi.waitFor(() => {
+        expect(focusedRows()).toEqual([]);
+        expect(screen.container.querySelector<HTMLElement>(".diff-render-surface")!.scrollTop).toBe(
+          0,
+        );
+      });
+      await expect.element(expanded).toHaveAttribute("aria-expanded", "true");
+    }
+  },
+);
 
 async function renderLongFileDiff(context: ReturnType<typeof setup>, path: string) {
   const metadata = preview();
@@ -1034,6 +1180,10 @@ it("continues loading an open Git directory while a sibling directory is folded"
   expect(state.patchRequests.has(openPaths.at(-1)!)).toBe(false);
   expect(state.patchRequests.has(foldedPaths.at(-1)!)).toBe(false);
   await userEvent.click(folded);
+  // Resolve only after the newly visible files have subscribed to their patch atoms.
+  await vi.waitFor(() =>
+    expect(openPaths.every((path) => state.patchRequests.has(path))).toBe(true),
+  );
   await act(() => {
     for (const path of openPaths) {
       context.registry.set(state.patches.get(path)!, AsyncResult.success(loadedPatch(path)));

@@ -16,6 +16,11 @@
   --diffs-fg-search-match-override: currentColor;
 }
 
+[data-line][data-task-loop-focus] {
+  --diffs-line-bg: color-mix(in srgb, var(--primary) 17%, var(--code-background)) !important;
+  box-shadow: inset 3px 0 var(--primary);
+}
+
 :is(
   [data-line],
   [data-line-annotation],

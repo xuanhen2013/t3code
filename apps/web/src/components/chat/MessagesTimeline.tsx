@@ -85,6 +85,7 @@ import {
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
 import { TaskLoopPlanCard } from "../taskLoop/TaskLoopPlanCard";
+import { TaskLoopReviewCard } from "../taskLoop/TaskLoopReviewCard";
 import { taskLoopHistory } from "../taskLoop/taskLoop.logic";
 import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
@@ -1910,6 +1911,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     >
       {gapControls(null)}
       {!planAfter && !planAtStart && planCard}
+      {taskPlan && <TaskLoopReviewCard key={taskPlan.id} />}
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>

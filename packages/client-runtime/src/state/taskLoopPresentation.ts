@@ -7,6 +7,8 @@ import type {
   TaskLoopConfig,
   TaskLoopConfigPatch,
   TaskLoopDeliveryTarget,
+  TaskLoopResolveDecisionInput,
+  TaskLoopReviewFinding,
   TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
 
@@ -114,6 +116,93 @@ export function taskLoopColor(run: TaskLoopRun) {
 const priority = { amber: 0, blue: 1, violet: 2, green: 3, none: 4 };
 export function taskLoopPriority(run: TaskLoopRun) {
   return priority[taskLoopColor(run)];
+}
+
+export function taskLoopReview(run: TaskLoopRun) {
+  const snapshotId = run.latestSnapshot?.id;
+  const allChecks = run.localChecks ?? [];
+  const checkSnapshot = snapshotId ?? allChecks.at(-1)?.snapshotId;
+  const checks = allChecks.filter((check) => check.snapshotId === checkSnapshot);
+  const blockers: TaskLoopReviewFinding[] = [];
+  const low: TaskLoopReviewFinding[] = [];
+  const history: TaskLoopReviewFinding[] = [];
+  for (const finding of run.findings ?? []) {
+    if (
+      finding.snapshotId !== snapshotId ||
+      finding.disposition !== "open" ||
+      finding.resolvedInRound != null
+    ) {
+      history.push(finding);
+    } else if (finding.kind !== "decision" && finding.severity === "low") {
+      low.push(finding);
+    } else {
+      blockers.push(finding);
+    }
+  }
+  return {
+    checks,
+    historyChecks: allChecks.filter((check) => check.snapshotId !== checkSnapshot),
+    checksPassed: !!snapshotId && checks.length > 0 && checks.every((check) => check.passed),
+    blockers,
+    low,
+    history,
+    resolved: history.filter(
+      (finding) => finding.resolvedInRound != null || finding.disposition === "resolved",
+    ).length,
+  };
+}
+
+type ReviewResponse = Extract<TaskLoopResolveDecisionInput, { kind: "review_response" }>;
+export type TaskLoopChoice = Omit<ReviewResponse["dispositions"][number], "findingId">;
+
+export function taskLoopReviewResponse(
+  run: TaskLoopRun,
+  action: ReviewResponse["action"],
+  choices: ReadonlyMap<string, TaskLoopChoice>,
+  guidance = "",
+): Omit<ReviewResponse, "runId" | "expectedRevision"> | null {
+  const snapshotId = run.latestSnapshot?.id;
+  const code = run.statusReason.code;
+  if (
+    !snapshotId ||
+    run.phase !== "awaiting_decision" ||
+    !["manual_review", "review_decision", "circuit_breaker"].includes(code)
+  )
+    return null;
+  const dispositions: ReviewResponse["dispositions"][number][] = [];
+  const response = { kind: "review_response" as const, action, snapshotId, dispositions };
+  if (action === "stop_here") return response;
+  const { blockers, checksPassed, history } = taskLoopReview(run);
+  const deliver = action === "proceed_delivery";
+  if (
+    deliver &&
+    (!checksPassed ||
+      history.some(
+        (f) =>
+          f.snapshotId === snapshotId && ["fix", "choose_a", "choose_b"].includes(f.disposition),
+      ))
+  )
+    return null;
+  const userGuidance = code === "circuit_breaker" && !deliver ? guidance.trim() : "";
+  if (code === "circuit_breaker" && !deliver && !userGuidance) return null;
+  let fixing = false;
+  for (const finding of blockers) {
+    const choice = choices.get(finding.id);
+    const disposition = choice?.disposition ?? "fix";
+    const chosen = disposition === "choose_a" || disposition === "choose_b";
+    if ((finding.kind === "decision") !== chosen) return null;
+    if (disposition === "ignore" || disposition === "false_positive") {
+      const note = choice?.note?.trim();
+      if (!note) return null;
+      dispositions.push({ findingId: finding.id, disposition, note });
+    } else {
+      if (deliver) return null;
+      fixing = true;
+      dispositions.push({ findingId: finding.id, disposition });
+    }
+  }
+  if (!deliver && !fixing && !userGuidance) return null;
+  return userGuidance ? { ...response, userGuidance } : response;
 }
 
 function taskCardFields(card: TaskCardContent) {

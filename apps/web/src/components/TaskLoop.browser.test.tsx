@@ -6,9 +6,16 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import type { ReviewDiffPreviewInput } from "@t3tools/contracts/review";
+import type {
+  ReviewDiffFileContentsInput,
+  ReviewDiffPreviewInput,
+} from "@t3tools/contracts/review";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
-import type { TaskLoopChallengeInput, TaskLoopRun } from "@t3tools/contracts/taskLoop";
+import type {
+  TaskLoopChallengeInput,
+  TaskLoopReviewFinding,
+  TaskLoopRun,
+} from "@t3tools/contracts/taskLoop";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,6 +45,7 @@ import {
   type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { act } from "../../test/render";
 import {
   developerPreset,
   historyThrough,
@@ -115,7 +123,120 @@ const richPlanGoal = [
   "回到「全部」时，所有可见任务都能找到原始对话。",
 ].join("\n");
 
-function installDiffFixture(isGit = true) {
+const reviewPath = "src/task-filter.ts";
+const protectedPath = "src/task-filter.test.ts";
+const candidate = {
+  id: "candidate-2",
+  round: 2,
+  baseSha: "a".repeat(40),
+  headSha: "b".repeat(40),
+  treeOid: "c".repeat(40),
+  diffDigest: "d".repeat(64),
+  changedPaths: [reviewPath, protectedPath],
+  truncated: false,
+  createdAt: "2026-11-01T00:00:00.000Z",
+};
+const reviewCheck = (overrides: Partial<NonNullable<TaskLoopRun["localChecks"]>[number]> = {}) => ({
+  id: "web-tests-2",
+  name: "Web 测试",
+  command: "pnpm --filter web test",
+  snapshotId: candidate.id,
+  round: 2,
+  exitCode: 0,
+  timedOut: false,
+  passed: true,
+  durationMs: 2350,
+  outputTail: "全部检查通过",
+  ...overrides,
+});
+const reviewFinding = (overrides: Partial<TaskLoopReviewFinding> = {}): TaskLoopReviewFinding => ({
+  id: "finding-defect",
+  kind: "defect",
+  severity: "high",
+  path: reviewPath,
+  side: "new",
+  line: 3,
+  title: "项目筛选被状态筛选覆盖",
+  reason: "新逻辑只保留状态条件，没有组合已有项目条件。",
+  impact: "用户切换状态后会看到不属于当前项目的对话。",
+  round: 2,
+  snapshotId: candidate.id,
+  cardRevision: 1,
+  reviewerSelection: { instanceId: reviewerPreset.providerInstanceId, model: reviewerPreset.model },
+  disposition: "open",
+  ...overrides,
+});
+const reviewFindings = [
+  reviewFinding({
+    id: "finding-decision",
+    kind: "decision",
+    severity: "medium",
+    line: 2,
+    title: "如何处理旧筛选条件？",
+    reason: "组合筛选会保留现有行为，替换筛选则更简单。",
+    impact: "不同选择会改变用户查找对话的方式。",
+    optionA: "组合项目筛选与状态筛选",
+    optionB: "只使用新的状态筛选",
+  }),
+  reviewFinding({ side: "old", line: 2 }),
+  reviewFinding({
+    id: "finding-drift",
+    kind: "drift",
+    severity: "medium",
+    line: 4,
+    title: "旧线程未保留在全部列表",
+    reason: "没有状态的线程被排除。",
+    impact: "旧对话可能暂时无法找到。",
+    taskAnchor: "验收：旧线程仍显示在全部列表",
+  }),
+  reviewFinding({
+    id: "finding-low",
+    severity: "low",
+    line: 5,
+    title: "空列表提示可以更清楚",
+    reason: "当前提示未说明筛选条件。",
+    impact: "用户可能误以为没有对话。",
+  }),
+];
+const testProtection = {
+  id: "protected-test",
+  path: protectedPath,
+  kind: "skipped_test" as const,
+  summary: "已有测试被跳过，无法确认筛选行为。",
+  line: 1,
+  revertible: true,
+};
+const reviewDiffFiles = [
+  {
+    path: reviewPath,
+    oldContents: "export function visible(tasks) {\n  return tasks.filter(matchesProject);\n}\n",
+    newContents:
+      "export function visible(tasks) {\n  const status = selectedStatus();\n  const filtered = tasks.filter(matchesStatus(status));\n  const current = filtered.filter(hasStatus);\n  return current;\n}\n",
+  },
+  {
+    path: protectedPath,
+    oldContents: "test('组合筛选', () => {\n  expect(visible(tasks)).toEqual(expected);\n});\n",
+    newContents:
+      "test.skip('组合筛选', () => {\n  expect(visible(tasks)).toEqual(expected);\n});\n",
+  },
+];
+const reviewDiff = reviewDiffFiles
+  .map(({ path, oldContents, newContents }) => {
+    const oldLines = oldContents.trimEnd().split("\n");
+    const newLines = newContents.trimEnd().split("\n");
+    return [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      `@@ -1,${oldLines.length} +1,${newLines.length} @@`,
+      ...oldLines.map((line) => `-${line}`),
+      ...newLines.map((line) => `+${line}`),
+      "",
+    ].join("\n");
+  })
+  .join("");
+
+function installDiffFixture(isGit = true, review = false) {
   const stack = new DisposableStack();
   const previews: ReviewDiffPreviewInput[] = [];
   stack.use(
@@ -169,18 +290,28 @@ function installDiffFixture(isGit = true) {
               title: "任务分支变更",
               baseRef: "main",
               headRef: "task/closed-loop",
-              diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-const filter = 'all';\n+const filter = 'attention';\n+showTaskLoop(filter);\n`,
+              diff: review
+                ? reviewDiff
+                : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-const filter = 'all';\n+const filter = 'attention';\n+showTaskLoop(filter);\n`,
               diffHash: "fixture-diff",
               truncated: false,
-              files: [
-                {
-                  path,
-                  previousPath: null,
-                  changeType: "change" as const,
-                  additions: 2,
-                  deletions: 1,
-                },
-              ],
+              files: review
+                ? reviewDiffFiles.map((file) => ({
+                    path: file.path,
+                    previousPath: null,
+                    changeType: "change" as const,
+                    additions: file.newContents.trimEnd().split("\n").length,
+                    deletions: file.oldContents.trimEnd().split("\n").length,
+                  }))
+                : [
+                    {
+                      path,
+                      previousPath: null,
+                      changeType: "change" as const,
+                      additions: 2,
+                      deletions: 1,
+                    },
+                  ],
             },
           ],
         };
@@ -188,11 +319,13 @@ function installDiffFixture(isGit = true) {
     ),
   );
   stack.use(
-    answerRpc(WS_METHODS.reviewGetDiffFileContents, () =>
-      Effect.succeed({
-        oldContents: "const filter = 'all';\n",
-        newContents: "const filter = 'attention';\nshowTaskLoop(filter);\n",
-      }),
+    answerRpc(WS_METHODS.reviewGetDiffFileContents, (input: ReviewDiffFileContentsInput) =>
+      Effect.succeed(
+        (review && reviewDiffFiles.find((file) => file.path === input.newPath)) || {
+          oldContents: "const filter = 'all';\n",
+          newContents: "const filter = 'attention';\nshowTaskLoop(filter);\n",
+        },
+      ),
     ),
   );
   return { previews, [Symbol.dispose]: () => stack.dispose() };
@@ -207,6 +340,7 @@ async function mount(options: {
   taskLoopV1?: boolean;
   extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
+  reviewDiff?: boolean;
   managedPolicy?: ServerConfig["managedPolicy"];
   requireComposerVisible?: boolean;
   draft?: { id: DraftId; threadId: ThreadId };
@@ -220,6 +354,15 @@ async function mount(options: {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   stack.defer(() => page.viewport(viewport.width, viewport.height));
   await page.viewport(options.width ?? 1400, options.height ?? 900);
+  if (options.reviewDiff) {
+    const key = "t3code.diffHideTestFiles";
+    const previous = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    stack.defer(() => {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    });
+  }
   const draftState = useComposerDraftStore.getState();
   const rightPanelState = useRightPanelStore.getState();
   stack.defer(() => void useComposerDraftStore.setState(draftState, true));
@@ -262,7 +405,7 @@ async function mount(options: {
       options.holdRefreshedChallengeFeed,
     ),
   );
-  const diff = stack.use(installDiffFixture(options.isGit));
+  const diff = stack.use(installDiffFixture(options.isGit, options.reviewDiff));
   stack.use(
     answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (input: OrchestrationV2ThreadLaunchInput) =>
       Effect.suspend(() => {
@@ -337,6 +480,7 @@ function expectNoHorizontalOverflow() {
     "task-loop-plan-card",
     "task-loop-plan-panel",
     "task-loop-runway",
+    "task-loop-review",
     "task-loop-filters",
   ]) {
     const element = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -420,6 +564,84 @@ async function expectTextContaining(
 
 async function capture(name: string) {
   await page.screenshot({ path: `../../../../.t3/task-loop-ui/m1-5/${name}.png` });
+}
+
+// Copy these unmodified Chromium captures to /tmp/t3-m2-2-ui after the targeted run.
+async function captureReview(name: string) {
+  await page.screenshot({ path: `../../../../.t3/task-loop-ui/m2-2/${name}.png` });
+}
+
+async function mountReview(
+  id: string,
+  overrides: Partial<TaskLoopRun>,
+  viewport: { width?: number; height?: number } = {},
+) {
+  const source = { ...chineseThread(id, "侧栏任务筛选"), worktreePath: "/workspace/source" };
+  const execution = {
+    ...chineseThread(`${id}-execution`, "筛选任务执行", 0),
+    // Preview atoms are cached by cwd across app mounts; each scenario needs its own candidate.
+    worktreePath: `/workspace/${id}-execution`,
+  };
+  const run = taskLoopRun(source.id, {
+    phase: "awaiting_decision",
+    statusReason: { code: "manual_review" },
+    badge: { color: "amber", needsAttention: true, round: 2, maxRounds: 2 },
+    executionThreadId: execution.id,
+    throughMessageId: historyThrough(source.id, 2),
+    worktreePath: execution.worktreePath,
+    branch: "task/sidebar-filters",
+    latestSnapshot: candidate,
+    localChecks: [reviewCheck()],
+    findings: reviewFindings,
+    questions: [],
+    ...overrides,
+  });
+  const mounted = await mount({
+    path: `/${ENVIRONMENT_ID}/${source.id}`,
+    threads: [source, execution],
+    runs: [run],
+    reviewDiff: true,
+    width: viewport.width ?? 1440,
+    height: viewport.height ?? 900,
+    requireComposerVisible: viewport.width !== 390,
+  });
+  return { ...mounted, source, execution, run };
+}
+
+function focusedDiffLine() {
+  return (
+    document.querySelector("[data-task-loop-focus]") ??
+    Array.from(document.querySelectorAll("diffs-container"))
+      .map((element) => element.shadowRoot?.querySelector("[data-task-loop-focus]"))
+      .find(Boolean) ??
+    null
+  );
+}
+
+async function expectFocusedDiffLine(number: number, side: "old" | "new") {
+  await vi.waitFor(() => {
+    const line = focusedDiffLine();
+    expect(line).not.toBeNull();
+    expect(line!.getAttribute("data-line")).toBe(String(number));
+    expect(
+      line!.getAttribute("data-line-type") === "change-deletion" ||
+        line!.closest("[data-deletions]") !== null,
+    ).toBe(side === "old");
+    expect(getComputedStyle(line!).boxShadow).not.toBe("none");
+    const diff = line!.closest<HTMLElement>("[data-diff]");
+    expect(diff).not.toBeNull();
+    expect(Number(getComputedStyle(diff!).opacity)).toBe(1);
+  });
+}
+
+async function expectRunPhase(
+  taskLoops: ReturnType<typeof installTaskLoops>,
+  run: TaskLoopRun,
+  phase: TaskLoopRun["phase"],
+) {
+  await vi.waitFor(() =>
+    expect(taskLoops.runs().find((item) => item.id === run.id)?.phase).toBe(phase),
+  );
 }
 
 it("keeps the saved Antigravity thought level when reviewing a cold zero-turn draft", async () => {
@@ -1227,6 +1449,523 @@ it("disables mode changes and pause while delivery is in progress", async () => 
   await expect.element(runway.getByRole("button", { name: "暂停", exact: true })).toBeDisabled();
   expect(taskLoops.calls.mode).toHaveLength(0);
   expect(taskLoops.calls.pause).toHaveLength(0);
+});
+
+it("rechecks an unconfigured candidate instead of silently delivering it", async () => {
+  const { app, run, taskLoops } = await mountReview("review-checks-unconfigured", {
+    statusReason: { code: "checks_unconfigured" },
+    localChecks: [],
+    findings: [],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review).toBeVisible();
+  await review.getByRole("button", { name: "重新检查" }).click();
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.resume).toEqual([{ runId: run.id, expectedRevision: run.revision }]),
+  );
+  await expectRunPhase(taskLoops, run, "checking");
+  expect(taskLoops.calls.resolve).toHaveLength(0);
+});
+
+it("shows the incomplete snapshot reason and rechecks it through resume", async () => {
+  const reason = "无法读取 src/sidebar.ts，候选快照不完整。";
+  const { app, run, taskLoops } = await mountReview("review-snapshot-incomplete", {
+    statusReason: { code: "snapshot_incomplete" },
+    latestSnapshot: { ...candidate, truncated: true, incompleteReason: reason },
+    localChecks: [],
+    findings: [],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review.getByText(reason)).toBeVisible();
+  await review.getByRole("button", { name: "重新检查" }).click();
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.resume).toEqual([{ runId: run.id, expectedRevision: run.revision }]),
+  );
+  expect(taskLoops.calls.resolve).toHaveLength(0);
+  await expectRunPhase(taskLoops, run, "checking");
+});
+
+it("reveals a protected test in the diff even when test files are hidden, then restores it", async () => {
+  const { app, run, taskLoops } = await mountReview("review-test-protection", {
+    statusReason: { code: "test_protected" },
+    protectionViolations: [testProtection],
+    localChecks: [],
+    findings: [],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review).toBeVisible();
+  await expect.element(review.getByText(testProtection.summary)).toBeVisible();
+  await page.getByTestId("task-loop-runway").getByRole("button", { name: "变更" }).click();
+  const hide = page.getByRole("button", { name: "隐藏测试文件" });
+  await hide.click();
+  await expect.element(hide).toHaveAttribute("aria-pressed", "true");
+  expect(localStorage.getItem("t3code.diffHideTestFiles")).toBe("true");
+  for (const verb of ["展开", "折叠"]) {
+    await expect
+      .element(page.getByRole("button", { name: `${verb} ${protectedPath}` }))
+      .not.toBeInTheDocument();
+  }
+  await review.getByText(`${protectedPath}:1`, { exact: false }).click();
+  await expectFocusedDiffLine(1, "new");
+  await expect.element(hide).toHaveAttribute("aria-pressed", "true");
+  expect(localStorage.getItem("t3code.diffHideTestFiles")).toBe("true");
+  await expect
+    .element(page.getByRole("button", { name: `折叠 ${protectedPath}` }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("test.skip('组合筛选'", { exact: false })).toBeVisible();
+  await captureReview("test-protection-diff-zh");
+  await review.getByRole("button", { name: "还原老测试，只改业务代码" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "revert_tests_and_fix",
+  });
+  await expectRunPhase(taskLoops, run, "developing");
+});
+
+it("can allow protected test changes or pause without making a decision", async () => {
+  const { app, run, taskLoops } = await mountReview("review-allow-tests", {
+    statusReason: { code: "test_protected" },
+    protectionViolations: [testProtection],
+    localChecks: [],
+    findings: [],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await review.getByRole("button", { name: "改动合理，继续检查" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "allow_test_changes",
+  });
+  await expectRunPhase(taskLoops, run, "checking");
+  const retried = { ...run, revision: run.revision + 2 };
+  taskLoops.publish(retried);
+  await expect.element(review.getByRole("button", { name: "先暂停" })).toBeVisible();
+  await review.getByRole("button", { name: "先暂停" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.pause).toHaveLength(1));
+  expect(taskLoops.calls.pause[0]).toEqual({ runId: run.id, expectedRevision: retried.revision });
+  await expectRunPhase(taskLoops, retried, "paused");
+});
+
+it("only permits pausing when a test-protection decision has no listed violations", async () => {
+  const { app, run, taskLoops } = await mountReview("review-empty-test-protection", {
+    statusReason: { code: "test_protected" },
+    protectionViolations: [],
+    localChecks: [],
+    findings: [],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect
+    .element(review.getByRole("button", { name: "还原老测试，只改业务代码" }))
+    .toBeDisabled();
+  await expect.element(review.getByRole("button", { name: "改动合理，继续检查" })).toBeDisabled();
+  await review.getByRole("button", { name: "先暂停" }).click();
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.pause).toEqual([{ runId: run.id, expectedRevision: run.revision }]),
+  );
+  expect(taskLoops.calls.resolve).toHaveLength(0);
+  await expectRunPhase(taskLoops, run, "paused");
+});
+
+it("requires a decision and reveals its finding in the diff before submitting review choices", async () => {
+  const { app, run, taskLoops } = await mountReview("review-findings", {
+    statusReason: { code: "review_decision" },
+    localChecks: [
+      reviewCheck({
+        id: "old-check",
+        name: "上一轮检查",
+        snapshotId: "candidate-1",
+        round: 1,
+        passed: false,
+        exitCode: 1,
+        outputTail: "上一轮失败日志",
+      }),
+      reviewCheck(),
+    ],
+    findings: [
+      reviewFinding({
+        id: "old-finding",
+        title: "上一轮的问题",
+        snapshotId: "candidate-1",
+        round: 1,
+        disposition: "resolved",
+        resolvedInRound: 2,
+      }),
+      ...reviewFindings,
+    ],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review).toBeVisible();
+  await expectTextContaining(review, "Web 测试");
+  await expect.element(review.getByText("上一轮失败日志")).not.toBeInTheDocument();
+  await expect.element(review.getByText("上一轮的问题")).not.toBeInTheDocument();
+  await review.getByText(/历史轮次记录/).click();
+  await expect.element(review.getByText("上一轮的问题")).toBeVisible();
+  await review.getByText("上一轮检查").click();
+  await expect.element(review.getByText("上一轮失败日志")).toBeVisible();
+  await review.getByText(/历史轮次记录/).click();
+  const low = Array.from(review.element().querySelectorAll("details")).find((item) =>
+    item.textContent?.includes("空列表提示可以更清楚"),
+  );
+  expect(low?.open).toBe(false);
+  const proceed = review.getByRole("button", { name: "继续交付" });
+  await review.getByRole("radio", { name: /组合项目筛选与状态筛选/ }).click();
+  await expect.element(proceed).not.toBeInTheDocument();
+  await review.getByRole("radio", { name: /只使用新的状态筛选/ }).click();
+  await expect.element(proceed).not.toBeInTheDocument();
+  await review.getByRole("radio", { name: /组合项目筛选与状态筛选/ }).click();
+  await review.getByRole("button", { name: /忽略/ }).first().click();
+  await userEvent.fill(review.getByRole("textbox", { name: "处理理由" }), "已有产品侧约束。");
+  const defect = review.getByText("项目筛选被状态筛选覆盖").element().closest("article");
+  expect(defect).not.toBeNull();
+  await page.elementLocator(defect!).getByText(`${reviewPath}:2`, { exact: false }).click();
+  await expectFocusedDiffLine(2, "old");
+  await captureReview("review-findings-diff-zh");
+  await review.getByRole("button", { name: "修复所选项" }).click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "review_response",
+    snapshotId: candidate.id,
+    action: "fix_selected",
+    dispositions: [
+      { findingId: "finding-decision", disposition: "choose_a" },
+      { findingId: "finding-defect", disposition: "ignore", note: "已有产品侧约束。" },
+      { findingId: "finding-drift", disposition: "fix" },
+    ],
+  });
+  await expectRunPhase(taskLoops, run, "developing");
+});
+
+it("shows the current failure and requires guidance before a circuit-breaker repair", async () => {
+  const { app, run, taskLoops } = await mountReview("review-circuit-breaker", {
+    statusReason: { code: "circuit_breaker" },
+    localChecks: [
+      reviewCheck({
+        id: "old-check",
+        name: "旧轮检查",
+        snapshotId: "candidate-1",
+        round: 1,
+        outputTail: "上一轮日志",
+      }),
+      reviewCheck({
+        id: "failed-check",
+        exitCode: 1,
+        passed: false,
+        outputTail: "筛选测试失败：项目条件丢失",
+      }),
+    ],
+    findings: [reviewFinding()],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review).toBeVisible();
+  await expectTextContaining(review, "筛选测试失败：项目条件丢失");
+  await expect
+    .element(review.getByRole("button", { name: "忽略剩余直接交付" }))
+    .not.toBeInTheDocument();
+  const fix = review.getByRole("button", { name: "指导一句，再跑 1 轮" });
+  await expect.element(fix).toBeDisabled();
+  const guidance = review.getByRole("textbox", { name: "下一轮指导" });
+  await userEvent.fill(guidance, "   ");
+  await expect.element(fix).toBeDisabled();
+  await userEvent.fill(guidance, "保留项目筛选，并先修复失败的测试。");
+  await expect.element(fix).toBeEnabled();
+  await fix.click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "review_response",
+    snapshotId: candidate.id,
+    action: "fix_selected",
+    dispositions: [{ findingId: "finding-defect", disposition: "fix" }],
+    userGuidance: "保留项目筛选，并先修复失败的测试。",
+  });
+  await expectRunPhase(taskLoops, run, "developing");
+});
+
+it("summarizes resolved and remaining findings with all circuit-breaker actions", async () => {
+  const { app } = await mountReview("review-circuit-summary", {
+    statusReason: { code: "circuit_breaker" },
+    findings: [
+      reviewFinding({
+        id: "previous-resolved",
+        snapshotId: "candidate-1",
+        round: 1,
+        disposition: "resolved",
+        resolvedInRound: 2,
+      }),
+      reviewFinding(),
+    ],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await expectTextContaining(review, "已解决 1 项");
+  await expectTextContaining(review, "仍有 1 项待处理");
+  await review.getByRole("button", { name: "忽略" }).click();
+  await userEvent.fill(review.getByRole("textbox", { name: "处理理由" }), "产品侧已有保护。");
+  await userEvent.fill(review.getByRole("textbox", { name: "下一轮指导" }), "保留原有项目筛选。");
+  for (const name of ["指导一句，再跑 1 轮", "停在这里，我手动改", "忽略剩余直接交付"]) {
+    await expect.element(review.getByRole("button", { name })).toBeVisible();
+    await expect.element(review.getByRole("button", { name })).toBeEnabled();
+  }
+  await captureReview("circuit-breaker-zh");
+});
+
+it("can stop a circuit-breaker review without guidance", async () => {
+  const { app, run, taskLoops } = await mountReview("review-stop-circuit", {
+    statusReason: { code: "circuit_breaker" },
+    localChecks: [reviewCheck({ passed: false, exitCode: 1 })],
+    findings: [reviewFinding()],
+  });
+  await using _app = app;
+  await page
+    .getByTestId("task-loop-review")
+    .getByRole("button", { name: "停在这里，我手动改" })
+    .click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "review_response",
+    snapshotId: candidate.id,
+    action: "stop_here",
+    dispositions: [],
+  });
+  await expectRunPhase(taskLoops, run, "paused");
+});
+
+it.each([
+  { label: /忽略/, disposition: "ignore" as const },
+  { label: /误报/, disposition: "false_positive" as const },
+])("requires a reason before delivery for $disposition", async ({ label, disposition }) => {
+  const { app, run, taskLoops } = await mountReview(`review-${disposition}`, {
+    statusReason: { code: "manual_review" },
+    findings: [reviewFinding()],
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await review.getByRole("button", { name: label }).click();
+  const proceed = review.getByRole("button", { name: "继续交付" });
+  const note = review.getByRole("textbox", { name: "处理理由" });
+  await expect.element(proceed).toBeDisabled();
+  await userEvent.fill(note, "   ");
+  await expect.element(proceed).toBeDisabled();
+  expect(taskLoops.calls.resolve).toHaveLength(0);
+  await userEvent.fill(note, "产品约定已有其他保护。");
+  await expect.element(proceed).toBeEnabled();
+  await proceed.click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "review_response",
+    snapshotId: candidate.id,
+    action: "proceed_delivery",
+    dispositions: [{ findingId: "finding-defect", disposition, note: "产品约定已有其他保护。" }],
+  });
+  await expectRunPhase(taskLoops, run, "delivering");
+});
+
+it.each([
+  { code: "ready_to_commit" as const, existingCommit: false },
+  { code: "push_failed" as const, existingCommit: true },
+])("allows local delivery from $code", async ({ code, existingCommit }) => {
+  const config = {
+    ...taskLoopRun(ThreadId.make("delivery-config")).config,
+    deliveryTarget: "gitee_push" as const,
+  };
+  const { app, run, taskLoops } = await mountReview(`review-${code}`, {
+    statusReason: { code },
+    config,
+    findings: [],
+    ...(existingCommit
+      ? {
+          deliveryReceipt: {
+            target: "gitee_push" as const,
+            snapshotId: candidate.id,
+            commitSha: "e".repeat(40),
+            treeOid: candidate.treeOid,
+            branch: "task/sidebar-filters",
+            pushedRemote: null,
+            prSummaryMarkdown: null,
+            completedAt: "2026-11-01T00:00:00.000Z",
+          },
+        }
+      : {}),
+  });
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  await review
+    .getByRole("button", { name: existingCommit ? "保留本地提交并完成" : "确认本地提交" })
+    .click();
+  await vi.waitFor(() => expect(taskLoops.calls.resolve).toHaveLength(1));
+  expect(taskLoops.calls.resolve[0]).toEqual({
+    runId: run.id,
+    expectedRevision: run.revision,
+    kind: "confirm_delivery",
+    action: "commit_now",
+  });
+  await expectRunPhase(taskLoops, run, existingCommit ? "completed" : "delivering");
+});
+
+it.each([
+  { code: "ready_to_commit" as const, label: "提交并推送 Gitee", existingCommit: false },
+  { code: "push_failed" as const, label: "重试推送 Gitee", existingCommit: true },
+])("confirms or retries a Gitee push from $code", async ({ code, label, existingCommit }) => {
+  const config = {
+    ...taskLoopRun(ThreadId.make("push-config")).config,
+    deliveryTarget: "gitee_push" as const,
+  };
+  const { app, run, taskLoops } = await mountReview(`review-push-${code}`, {
+    statusReason: { code },
+    config,
+    findings: [],
+    ...(existingCommit
+      ? {
+          deliveryReceipt: {
+            target: "gitee_push" as const,
+            snapshotId: candidate.id,
+            commitSha: "e".repeat(40),
+            treeOid: candidate.treeOid,
+            branch: "task/sidebar-filters",
+            pushedRemote: null,
+            prSummaryMarkdown: null,
+            completedAt: "2026-11-01T00:00:00.000Z",
+          },
+        }
+      : {}),
+  });
+  await using _app = app;
+  await page.getByTestId("task-loop-review").getByRole("button", { name: label }).click();
+  await vi.waitFor(() =>
+    expect(taskLoops.calls.resolve).toEqual([
+      {
+        runId: run.id,
+        expectedRevision: run.revision,
+        kind: "confirm_delivery",
+        action: "commit_and_push",
+      },
+    ]),
+  );
+  await expectRunPhase(taskLoops, run, "delivering");
+});
+
+it.each([
+  { label: "确认本地提交", action: "commit_now" as const, phase: "delivering" as const },
+  { label: "先停下，不提交", action: "stop_here" as const, phase: "paused" as const },
+])(
+  "offers only local commit or stopping when Gitee is unavailable: $action",
+  async ({ label, action, phase }) => {
+    const config = {
+      ...taskLoopRun(ThreadId.make("unavailable-config")).config,
+      deliveryTarget: "gitee_push" as const,
+    };
+    const { app, run, taskLoops } = await mountReview(`review-unavailable-${action}`, {
+      statusReason: { code: "gitee_remote_unavailable" },
+      config,
+      findings: [],
+    });
+    await using _app = app;
+    const review = page.getByTestId("task-loop-review");
+    await expect.element(review.getByRole("button", { name: "确认本地提交" })).toBeVisible();
+    await expect.element(review.getByRole("button", { name: "先停下，不提交" })).toBeVisible();
+    await expect
+      .element(review.getByRole("button", { name: "提交并推送 Gitee" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(review.getByRole("button", { name: "重试推送 Gitee" }))
+      .not.toBeInTheDocument();
+    await review.getByRole("button", { name: label }).click();
+    await vi.waitFor(() =>
+      expect(taskLoops.calls.resolve).toEqual([
+        {
+          runId: run.id,
+          expectedRevision: run.revision,
+          kind: "confirm_delivery",
+          action,
+        },
+      ]),
+    );
+    await expectRunPhase(taskLoops, run, phase);
+  },
+);
+
+it("keeps the review card and task capsule usable at 390 pixels", async () => {
+  const { app, source } = await mountReview(
+    "review-mobile",
+    { statusReason: { code: "review_decision" }, findings: reviewFindings.slice(0, 2) },
+    { width: 390, height: 844 },
+  );
+  await using _app = app;
+  const review = page.getByTestId("task-loop-review");
+  const runway = page.getByTestId("task-loop-runway");
+  await expect.element(review).toBeVisible();
+  await expect.element(runway).toBeVisible();
+  await expectTextContaining(review, "如何处理旧筛选条件？");
+  expectNoHorizontalOverflow();
+  expectWithinViewport(runway.element());
+  await captureReview("mobile-review-zh");
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, source.id);
+  await act(() => {
+    useRightPanelStore.getState().open(threadRef, "diff");
+    useRightPanelStore.getState().setMaximized(threadRef, true);
+    useRightPanelStore.getState().close(threadRef);
+  });
+  const panelState = () =>
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+  expect(panelState().isOpen).toBe(false);
+  expect(panelState().maximized).toBe(true);
+  await review.getByText(`${reviewPath}:2`, { exact: false }).first().click();
+  await vi.waitFor(() => {
+    expect(panelState().isOpen).toBe(true);
+    expect(panelState().maximized).not.toBe(true);
+    expect(panelState().activeSurfaceId).toBe("diff");
+  });
+  await expect
+    .element(page.getByRole("button", { name: `折叠 ${reviewPath}` }))
+    .toHaveAttribute("aria-expanded", "true");
+});
+
+it("shows the completed receipt and copies its PR summary", async () => {
+  const summary = "## 交付摘要\n\n- 保留项目筛选\n- Web 测试通过";
+  const commitSha = "e".repeat(40);
+  const { app } = await mountReview("review-delivered", {
+    phase: "completed",
+    statusReason: { code: "ready_for_pr" },
+    badge: { color: "green", needsAttention: false, round: 2, maxRounds: 2 },
+    findings: [reviewFinding({ disposition: "resolved", resolvedInRound: 2 })],
+    deliveryReceipt: {
+      target: "pull_request",
+      snapshotId: candidate.id,
+      commitSha,
+      treeOid: candidate.treeOid,
+      branch: "task/sidebar-filters",
+      pushedRemote: null,
+      prSummaryMarkdown: summary,
+      completedAt: "2026-11-01T00:00:00.000Z",
+    },
+  });
+  await using _app = app;
+  using copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const review = page.getByTestId("task-loop-review");
+  await expect.element(review).toBeVisible();
+  await expectTextContaining(review, commitSha.slice(0, 7));
+  await expectTextContaining(review, "task/sidebar-filters");
+  await expectTextContaining(review, "Web 测试");
+  await captureReview("delivery-receipt-zh");
+  await review.getByRole("button", { name: "复制 PR / Gitee 摘要" }).click();
+  await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(summary));
 });
 
 it("uses the run workspace for the diff when the execution thread is not in the loaded shell", async () => {

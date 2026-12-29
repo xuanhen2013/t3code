@@ -1,9 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  taskLoopColor,
-  taskLoopPriority,
-} from "@t3tools/client-runtime/state/taskLoopPresentation";
+import { taskLoopPriority } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
@@ -145,18 +142,17 @@ const badgeClasses = {
 export function TaskLoopMarker({ run }: { run: TaskLoopRun }) {
   const gt = useGT();
   const m = useMessages();
-  const color = taskLoopColor(run);
+  const { color, needsAttention } = run.badge;
   const reason = m(taskLoopReason[run.statusReason.code]);
-  const label =
-    color === "amber"
-      ? gt`Needs a decision`
-      : color === "green"
-        ? gt`Completed`
-        : color === "violet"
-          ? gt`Checking`
-          : run.phase === "developing"
-            ? m(taskLoopReason.running)
-            : reason;
+  const label = needsAttention
+    ? gt`Needs a decision`
+    : color === "green"
+      ? gt`Completed`
+      : color === "violet"
+        ? gt`Checking`
+        : run.phase === "developing"
+          ? m(taskLoopReason.running)
+          : reason;
   return (
     <SharedTooltipTrigger
       label={reason}

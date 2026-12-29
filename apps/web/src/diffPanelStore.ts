@@ -20,6 +20,21 @@ export interface ToolCallDiffTarget {
   readonly revision: string;
 }
 
+export interface DiffInspection {
+  readonly path: string;
+  readonly side?: "old" | "new";
+  readonly line?: number;
+  readonly endLine?: number;
+  readonly forceVisiblePaths?: readonly string[];
+}
+
+/** One visit to Changes. Never persist a review's file exceptions or line focus. */
+export interface DiffInspectionRequest extends DiffInspection {
+  readonly requestId: number;
+  readonly threadKey: string;
+  readonly selection: DiffPanelSelection;
+}
+
 export type DiffPanelSelection =
   | ({ kind: "tool-call" } & ToolCallDiffTarget)
   | { kind: "branch"; baseRef: string | null }

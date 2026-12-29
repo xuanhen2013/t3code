@@ -17,6 +17,7 @@ import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
+import type { DiffInspectionRequest } from "../../diffPanelStore";
 import type { ShortcutMatchContext } from "../../keybindings";
 import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import { lazyPanel } from "../../lib/lazyPanel";
@@ -86,6 +87,7 @@ interface RightPanelSurfaceContentProps {
   readonly threadRef: ScopedThreadRef;
   /** Null for a new thread that has no server thread yet. */
   readonly serverThreadRef: ScopedThreadRef | null;
+  readonly diffInspection?: DiffInspectionRequest | null;
   readonly diffWorkspace: {
     readonly projectId: ProjectId;
     readonly worktreePath: string | null;
@@ -289,6 +291,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             key={scopedThreadKey(props.serverThreadRef ?? threadRef)}
             mode="embedded"
             threadRef={props.serverThreadRef}
+            inspectionRequest={props.diffInspection ?? null}
             fallbackWorkspace={props.diffWorkspace}
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
