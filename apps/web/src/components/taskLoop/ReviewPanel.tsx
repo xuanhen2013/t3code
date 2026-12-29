@@ -1,6 +1,20 @@
 import { taskLoopReviewers } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT } from "gt-react";
+import { ChevronRightIcon } from "lucide-react";
 import type { TaskPlan } from "./TaskLoopPlanState";
+
+export function ReviewDetailsSummary() {
+  const gt = useGT();
+  return (
+    <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+      <ChevronRightIcon
+        aria-hidden="true"
+        className="size-3.5 shrink-0 group-open/details:rotate-90"
+      />
+      {gt`View details`}
+    </summary>
+  );
+}
 
 export function Consensus({ count }: { count: number | undefined }) {
   const gt = useGT();
@@ -50,8 +64,8 @@ export function ReviewPanel({
   return (
     <div className="space-y-1 text-xs text-muted-foreground">
       {note}
-      <details>
-        <summary className="cursor-pointer hover:text-foreground">{gt`View details`}</summary>
+      <details className="group/details">
+        <ReviewDetailsSummary />
         {list}
       </details>
     </div>

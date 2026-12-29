@@ -77,6 +77,20 @@ export function taskLoopRecipe(input: {
   };
 }
 
+// Repairs retain the previous candidate while the developer works. A check retry can
+// even reuse the same round number, and reviewer receipts carry no snapshot id.
+function currentSnapshot(run: TaskLoopRun) {
+  return run.phase !== "challenging" &&
+    run.phase !== "developing" &&
+    run.latestSnapshot?.round === run.badge.round
+    ? run.latestSnapshot
+    : null;
+}
+
+function reviewSnapshot(run: TaskLoopRun) {
+  return run.phase === "checking" ? null : currentSnapshot(run);
+}
+
 export function taskLoopReviewers(
   run: TaskLoopRun,
   presets: ServerSettings["modelPresets"],
@@ -107,7 +121,8 @@ export function taskLoopReviewers(
     name: name(selection),
     status: null,
   }));
-  const entries = (run.reviewPanel ?? [])
+  const receipts = stage === "challenge" || reviewSnapshot(run) ? run.reviewPanel : null;
+  const entries = (receipts ?? [])
     .filter((entry) => entry.stage === stage)
     .map((entry) => ({ ...entry, name: name(entry.selection) }));
   const succeeded = entries.filter((entry) => entry.status === "succeeded");
@@ -129,7 +144,11 @@ export function taskLoopReviewProgress(run: TaskLoopRun, presets: ServerSettings
       ({ selection }) => !entries.some((entry) => modelSelectionsEqual(entry.selection, selection)),
     ),
   ];
-  const findings = run.findings?.filter((item) => item.snapshotId === run.latestSnapshot?.id) ?? [];
+  const snapshot = reviewSnapshot(run);
+  const findings =
+    run.findings?.filter(
+      (item) => item.snapshotId === snapshot?.id && item.round === snapshot.round,
+    ) ?? [];
   return panel.map((member) => ({
     name: member.name,
     status: member.status,
@@ -168,11 +187,28 @@ export function taskLoopDevelopment(run: TaskLoopRun, presets: ServerSettings["m
       conflicts,
     };
   });
+  const snapshot = currentSnapshot(run);
+  const parallel = children.length > 0 && !run.messageId;
+  const done = children.filter((item) => item.status === "completed").length;
+  const stopped = run.phase === "paused" || run.phase === "failed";
+  const subtaskIssue =
+    run.statusReason.code === "subtask_scope_violation" ||
+    run.statusReason.code === "subtask_merge_conflict" ||
+    (parallel &&
+      (!!run.subtaskConflictPaths?.length ||
+        (run.phase !== "developing" && done !== children.length) ||
+        children.some(
+          (child) =>
+            child.scopeViolationPaths?.length ||
+            ["failed", "paused", "cancelled"].includes(child.status),
+        )));
   return {
     children,
     lead: developer(run.config.developerPresetId, run.developerSelection),
-    parallel: children.length > 0 && !run.messageId,
-    done: children.filter((item) => item.status === "completed").length,
+    parallel,
+    snapshot,
+    attention: subtaskIssue || (stopped && !snapshot),
+    done,
   };
 }
 
@@ -207,7 +243,8 @@ export function taskLoopPreview(text: string | null | undefined) {
       /(?:-----BEGIN |\b(?:Bearer|Basic)\s|(?:api[_-]?key|password|passwd|token|secret|authorization|cookie|access[_-]?key)["']?\s*[:=\s]).*/i,
       "…",
     );
-  return truncate(scrubFeedback(safe, []).replaceAll("[redacted]", "…"), 100) || null;
+  const preview = truncate(scrubFeedback(safe, []).replaceAll("[redacted]", "…"), 100);
+  return /[\p{L}\p{N}]/u.test(preview) ? preview : null;
 }
 
 export function taskLoopIsRunning(run: TaskLoopRun) {
@@ -261,16 +298,19 @@ export function taskPlanQuote(text: string, question: string) {
 }
 
 export function taskLoopReview(run: TaskLoopRun) {
-  const snapshotId = run.latestSnapshot?.id;
+  const snapshot = currentSnapshot(run);
+  const reviewed = reviewSnapshot(run);
   const allChecks = run.localChecks ?? [];
-  const checkSnapshot = snapshotId ?? allChecks.at(-1)?.snapshotId;
-  const checks = allChecks.filter((check) => check.snapshotId === checkSnapshot);
+  const currentCheck = (check: (typeof allChecks)[number]) =>
+    check.snapshotId === snapshot?.id && check.round === snapshot.round;
+  const checks = allChecks.filter(currentCheck);
   const blockers: TaskLoopReviewFinding[] = [];
   const low: TaskLoopReviewFinding[] = [];
   const history: TaskLoopReviewFinding[] = [];
   for (const finding of run.findings ?? []) {
     if (
-      finding.snapshotId !== snapshotId ||
+      finding.snapshotId !== reviewed?.id ||
+      finding.round !== reviewed.round ||
       finding.disposition !== "open" ||
       finding.resolvedInRound != null
     ) {
@@ -282,9 +322,10 @@ export function taskLoopReview(run: TaskLoopRun) {
     }
   }
   return {
+    snapshot,
     checks,
-    historyChecks: allChecks.filter((check) => check.snapshotId !== checkSnapshot),
-    checksPassed: !!snapshotId && checks.length > 0 && checks.every((check) => check.passed),
+    historyChecks: allChecks.filter((check) => !currentCheck(check)),
+    checksPassed: checks.length > 0 && checks.every((check) => check.passed),
     blockers,
     low,
     history,
@@ -303,7 +344,7 @@ export function taskLoopReviewResponse(
   choices: ReadonlyMap<string, TaskLoopChoice>,
   text = "",
 ): Omit<ReviewResponse, "runId" | "expectedRevision"> | null {
-  const snapshotId = run.latestSnapshot?.id;
+  const snapshotId = reviewSnapshot(run)?.id;
   if (!snapshotId || !taskLoopAcceptsGuidance(run)) return null;
   const dispositions: ReviewResponse["dispositions"][number][] = [];
   const response = { kind: "review_response" as const, action, snapshotId, dispositions };

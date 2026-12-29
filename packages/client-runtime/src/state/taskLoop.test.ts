@@ -38,6 +38,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { createTaskLoopAtoms } from "./taskLoop.ts";
+import { taskLoopPreview, taskLoopReview, taskLoopReviewProgress } from "./taskLoopPresentation.ts";
 
 const activeEnvironment = EnvironmentId.make("task-loop-active");
 const legacyEnvironment = EnvironmentId.make("task-loop-legacy");
@@ -602,4 +603,97 @@ describe("task-loop environment atoms", () => {
       }
     }),
   );
+});
+
+describe("task-loop presentation across rounds", () => {
+  const reviewer = { instanceId: ProviderInstanceId.make("reviewer"), model: "review-model" };
+  const snapshot = {
+    id: "round-one",
+    round: 1,
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    treeOid: "c".repeat(40),
+    diffDigest: "d".repeat(64),
+    changedPaths: ["src/feature.ts"],
+    truncated: false,
+    createdAt: "2026-11-01T00:00:00.000Z",
+  };
+  const check = {
+    id: "check-one",
+    name: "previous checks",
+    command: "test",
+    snapshotId: snapshot.id,
+    round: 1,
+    exitCode: 0,
+    timedOut: false,
+    passed: true,
+    durationMs: 1,
+    outputTail: "passed",
+  };
+  const finding: NonNullable<TaskLoopRun["findings"]>[number] = {
+    id: "previous-finding",
+    kind: "defect",
+    severity: "high",
+    path: "src/feature.ts",
+    side: "new",
+    line: 1,
+    title: "Previous defect",
+    reason: "The previous candidate was incorrect.",
+    impact: "The previous candidate could break a task.",
+    round: 1,
+    snapshotId: snapshot.id,
+    cardRevision: 1,
+    reviewerSelection: reviewer,
+    disposition: "open",
+  };
+  const retry = run({
+    id: "retry",
+    phase: "developing",
+    statusReason: { code: "running" },
+    badge: { color: "blue", needsAttention: false, round: 2, maxRounds: 3 },
+    latestSnapshot: snapshot,
+    localChecks: [check],
+    findings: [finding],
+    reviewerSelection: reviewer,
+    reviewPanel: [{ stage: "review", selection: reviewer, status: "succeeded" }],
+  });
+
+  it("keeps old checks and findings in history and hides old reviewer results during a retry", () => {
+    for (const current of [
+      retry,
+      { ...retry, phase: "checking" as const, statusReason: { code: "checking" as const } },
+    ]) {
+      const review = taskLoopReview(current);
+      expect(review.checks).toEqual([]);
+      expect(review.checksPassed).toBe(false);
+      expect(review.blockers).toEqual([]);
+      expect(review.historyChecks).toEqual([check]);
+      expect(review.history).toEqual([finding]);
+      expect(taskLoopReviewProgress(current, [])).toEqual([
+        { name: reviewer.model, status: null, count: 0 },
+      ]);
+    }
+
+    // A fresh snapshot does not make the previous round's unversioned panel current.
+    const checkingNewSnapshot: TaskLoopRun = {
+      ...retry,
+      phase: "checking",
+      statusReason: { code: "checking" },
+      latestSnapshot: { ...snapshot, id: "round-two", round: 2 },
+    };
+    expect(taskLoopReview(checkingNewSnapshot).checks).toEqual([]);
+    expect(taskLoopReview(checkingNewSnapshot).blockers).toEqual([]);
+    expect(taskLoopReviewProgress(checkingNewSnapshot, [])).toEqual([
+      { name: reviewer.model, status: null, count: 0 },
+    ]);
+  });
+
+  it("omits previews made empty by secret scrubbing", () => {
+    expect(taskLoopPreview("token: a-very-secret-value")).toBeNull();
+    expect(taskLoopPreview("  token: a-very-secret-value")).toBeNull();
+    expect(taskLoopPreview("... token: a-very-secret-value")).toBeNull();
+    expect(taskLoopPreview(" … ， … ")).toBeNull();
+    expect(taskLoopPreview("   ")).toBeNull();
+    expect(taskLoopPreview("Editing src/feature.ts")).toBe("Editing src/feature.ts");
+  });
 });

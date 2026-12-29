@@ -49,6 +49,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
+  /** The chat owns the panel tabs, but Changes can inspect a task's execution thread. */
+  readonly diffThreadRef: ScopedThreadRef;
   readonly activeProject: EnvironmentProject | null;
   readonly activeRightPanelSurface: RightPanelSurface | null;
   readonly serverSettings: ServerSettings | null;
@@ -91,6 +93,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const m = useMessages();
   const {
     activeThreadRef,
+    diffThreadRef,
     activeProject,
     activeRightPanelSurface,
     serverSettings,
@@ -124,7 +127,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     // Without a Git diff, only a retained tool-call diff still has something to show.
     const retainsToolCallDiff =
       surfaces.some((surface) => surface.kind === "diff") &&
-      useDiffPanelStore.getState().byThreadKey[scopedThreadKey(activeThreadRef)]?.kind ===
+      useDiffPanelStore.getState().byThreadKey[scopedThreadKey(diffThreadRef)]?.kind ===
         "tool-call";
     if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
     if (diffOpen) return close(activeThreadRef);
@@ -162,7 +165,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const createBrowserSurfaceStable = useStableCallback(createBrowserSurface);
   const addDiffSurface = () => {
     if (!activeThreadRef || !diffAvailable) return;
-    useDiffPanelStore.getState().selectDefaultScope(activeThreadRef);
+    useDiffPanelStore.getState().selectDefaultScope(diffThreadRef);
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   };
@@ -342,7 +345,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const addPullRequestSurfaceStable = useStableCallback(addPullRequestSurface);
   const onOpenToolDiffStable = useStableCallback((target: ToolCallDiffTarget) => {
     if (!isServerThread || !activeThreadRef) return;
-    useDiffPanelStore.getState().selectToolCall(activeThreadRef, target);
+    useDiffPanelStore.getState().selectToolCall(diffThreadRef, target);
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   });

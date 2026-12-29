@@ -67,6 +67,7 @@ interface PlanProps {
   recipe: Recipe;
   cwd: string | undefined;
   onQuote: (text: string) => boolean;
+  activeExecutionThreadId: ThreadId | null;
   onOpenExecutionThread: (threadId: ThreadId) => void;
   onInspectDiff: (target: DiffInspection) => void;
   onDiff: (() => void) | undefined;
@@ -308,6 +309,7 @@ function usePlanState(props: PlanProps) {
       threadRef,
       cwd,
       onQuote,
+      activeExecutionThreadId: props.activeExecutionThreadId,
       onOpenExecutionThread: props.onOpenExecutionThread,
       onInspectDiff: props.onInspectDiff,
       onDiff: props.onDiff,

@@ -2180,6 +2180,7 @@ export default function ChatView(props: ChatViewProps) {
   const executionRef = taskLoop?.executionThreadId
     ? scopeThreadRef(environmentId, taskLoop.executionThreadId)
     : null;
+  const diffThreadRef = executionRef ?? routeThreadRef;
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
   const diffAvailable =
     isGitRepo ||
@@ -2943,6 +2944,7 @@ export default function ChatView(props: ChatViewProps) {
     shortcuts: rightPanelShortcuts,
   } = useRightPanelActions({
     activeThreadRef,
+    diffThreadRef,
     activeProject,
     activeRightPanelSurface,
     serverSettings: serverConfig?.settings ?? null,
@@ -2984,8 +2986,7 @@ export default function ChatView(props: ChatViewProps) {
         void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
     });
   });
-  const inspectedThread = executionRef ?? routeThreadRef;
-  if (inspection && (!diffOpen || inspection.threadKey !== scopedThreadKey(inspectedThread)))
+  if (inspection && (!diffOpen || inspection.threadKey !== scopedThreadKey(diffThreadRef)))
     setInspection(null);
   const inspectDiff = useStableCallback((target: DiffInspection) => {
     const panels = useRightPanelStore.getState();
@@ -2993,8 +2994,8 @@ export default function ChatView(props: ChatViewProps) {
     if (rightPanelState.maximized) panels.setMaximized(routeThreadRef, false);
     panels.open(routeThreadRef, "diff");
     onDiffPanelOpen?.();
-    const selection = selectThreadDiffPanelSelection(useDiffPanelStore.getState(), inspectedThread);
-    const threadKey = scopedThreadKey(inspectedThread);
+    const selection = selectThreadDiffPanelSelection(useDiffPanelStore.getState(), diffThreadRef);
+    const threadKey = scopedThreadKey(diffThreadRef);
     setInspection((previous) => ({
       ...target,
       requestId: (previous?.requestId ?? 0) + 1,
@@ -4183,7 +4184,7 @@ export default function ChatView(props: ChatViewProps) {
       surfaces={renderedRightPanelSurfaces}
       activeSurfaceId={activeRightPanelSurface?.id ?? null}
       threadRef={activeThreadRef}
-      serverThreadRef={routeKind === "server" ? (executionRef ?? routeThreadRef) : null}
+      serverThreadRef={routeKind === "server" ? diffThreadRef : null}
       diffInspection={inspection}
       diffWorkspace={
         executionRef && taskLoop && taskLoop.worktreePath !== undefined
@@ -5180,6 +5181,9 @@ export default function ChatView(props: ChatViewProps) {
         threadRef={routeThreadRef}
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
+        activeExecutionThreadId={
+          activeRightPanelSurface?.kind === "thread" ? activeRightPanelSurface.threadId : null
+        }
         onOpenExecutionThread={openExecutionThread}
         onInspectDiff={inspectDiff}
         onDiff={diffAvailable ? addDiffSurfaceStable : undefined}

@@ -563,6 +563,7 @@ describe("task loop review decisions", () => {
     run({
       phase: "awaiting_decision",
       statusReason: { code: "review_decision" },
+      badge: { color: "amber", needsAttention: true, round: 2, maxRounds: 3 },
       latestSnapshot: snapshot,
       localChecks: [check("current", snapshot.id, true)],
       findings: [decision, defect, low],

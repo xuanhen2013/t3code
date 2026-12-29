@@ -87,7 +87,6 @@ import {
   useProject,
   useThreadCheckpointSummaries,
   useThreadWorkspace,
-  useQuietThreadVisibleTurnItems,
   useQuietThreadProjection,
 } from "../state/entities";
 import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
@@ -557,11 +556,25 @@ export default function DiffPanel({
     diffSelection.kind === "branch" ||
     diffSelection.kind === "unstaged" ||
     diffSelection.kind === "commit";
-  const toolCallItems = useQuietThreadVisibleTurnItems(toolCallSelection ? threadRef : null);
+  // A side chat can own both the recorded edit and a checkout separate from the panel's.
+  const otherThreadRef =
+    toolCallSelection && threadRef && toolCallSelection.threadId !== threadRef.threadId
+      ? scopeThreadRef(threadRef.environmentId, toolCallSelection.threadId)
+      : null;
+  const otherThread = useQuietThreadProjection(otherThreadRef);
+  const toolCallThread = otherThreadRef ? otherThread : repositoryStructure;
+  const otherWorkspace = useThreadWorkspace(otherThreadRef);
+  const diffWorkspaceRoot = otherThreadRef
+    ? ((otherThread?.projection.thread ?? otherWorkspace)?.worktreePath ??
+      activeProject?.workspaceRoot)
+    : activeCwd;
   const toolCallTarget =
     toolCallSelection && threadRef
       ? {
-          ...resolveToolCallDiffTarget(toolCallSelection, toolCallItems),
+          ...resolveToolCallDiffTarget(
+            toolCallSelection,
+            toolCallThread?.projection.visibleTurnItems ?? [],
+          ),
           environmentId: threadRef.environmentId,
         }
       : null;
@@ -590,12 +603,6 @@ export default function DiffPanel({
     );
   }, [storedDiffSelection, orderedTurnDiffSummaries, threadRef, threadLoaded]);
 
-  // A side chat's or subagent's tool call lives on its own thread, whose runs the parent lacks.
-  const toolCallThread = useQuietThreadProjection(
-    toolCallSelection && threadRef && toolCallSelection.threadId !== threadRef.threadId
-      ? scopeThreadRef(threadRef.environmentId, toolCallSelection.threadId)
-      : null,
-  );
   const runRolledBack = (
     thread: EnvironmentThreadStructure | null,
     runId: RunId | null | undefined,
@@ -604,7 +611,7 @@ export default function DiffPanel({
     false;
   const toolCallRolledBack =
     toolCallSelection !== null &&
-    (runRolledBack(toolCallThread ?? repositoryStructure, toolCallItem?.runId) ||
+    (runRolledBack(toolCallThread, toolCallItem?.runId) ||
       (repositoryStructure?.projection.subagents.some(
         (subagent) =>
           subagent.childThreadId === toolCallSelection.threadId &&
@@ -845,7 +852,7 @@ export default function DiffPanel({
 
   const toolCallPreview =
     toolCallSelection && toolCallItem?.type === "file_change"
-      ? toolCallDiff(toolCallItem, activeCwd, messages)
+      ? toolCallDiff(toolCallItem, diffWorkspaceRoot, messages)
       : null;
   const [readTurnDiffView] = useState(createTurnDiffViewCache);
   const {
@@ -1378,10 +1385,13 @@ export default function DiffPanel({
     const repositoryFile = repositoryFileTarget(filePath);
     openDiffFilePrimaryAction({
       // The file viewer reads below the thread's folder; a repository outside it opens in the editor.
-      threadRef: repositoryFile?.threadPath === null ? null : panelThreadRef,
+      threadRef:
+        repositoryFile?.threadPath === null || diffWorkspaceRoot !== activeCwd
+          ? null
+          : panelThreadRef,
       filePath:
         repositoryFile === null ? filePath : (repositoryFile.threadPath ?? repositoryFile.path),
-      activeCwd: repositoryFile?.threadPath === null ? repositoryFile.cwd : activeCwd,
+      activeCwd: repositoryFile?.threadPath === null ? repositoryFile.cwd : diffWorkspaceRoot,
       repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
       openInEditor: (targetPath, options) => {
         void (async () => {
@@ -2128,7 +2138,7 @@ export default function DiffPanel({
 
   return (
     <DiffPanelShell mode={mode} header={headerRow}>
-      {!activeThread ? (
+      {!activeThread && !toolCallSelection ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Select a thread to inspect turn diffs.</T>
         </div>
@@ -2247,7 +2257,7 @@ export default function DiffPanel({
                         ? {
                             environmentId: activeThread?.environmentId ?? null,
                             filePath,
-                            workspaceRoot: activeCwd,
+                            workspaceRoot: diffWorkspaceRoot,
                             repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
                           }
                         : {
@@ -2287,7 +2297,7 @@ export default function DiffPanel({
                       return (
                         <DiffFileHeaderSuffix
                           filePath={path}
-                          workspaceRoot={activeCwd}
+                          workspaceRoot={diffWorkspaceRoot}
                           hasStat={fileStats.has(path)}
                           error={state?.error ?? false}
                           truncated={state?.truncated ?? false}

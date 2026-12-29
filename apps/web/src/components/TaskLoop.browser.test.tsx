@@ -35,6 +35,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
@@ -162,6 +163,31 @@ function updateExecutionActivity(thread: FakeThread, text: string, event = "acti
     occurredAt: item.updatedAt,
     payload: { ...item, text },
   });
+}
+
+function withReportFileChange(thread: FakeThread): FakeThread {
+  const first = thread.items[0]!;
+  if (first.type !== "user_message") throw new Error("Missing execution instruction");
+  const path = "/workspace/web/web/reports/preview.tsx";
+  const fileChange = {
+    ...first,
+    id: TurnItemId.make(`${thread.id}-file-change`),
+    type: "file_change" as const,
+    ordinal: 2,
+    fileName: path,
+    additions: 1,
+    deletions: 1,
+    diffStr: `--- ${path}\n+++ ${path}\n@@ -1 +1 @@\n-const reportAccess = false;\n+const reportAccess = 'child worktree only';\n`,
+  };
+  return {
+    ...thread,
+    worktreePath: "/workspace/web",
+    items: [
+      ...thread.items.slice(0, 2),
+      fileChange,
+      ...thread.items.slice(2).map((item) => ({ ...item, ordinal: item.ordinal + 1 })),
+    ],
+  };
 }
 
 const richPlanGoal = [
@@ -344,13 +370,16 @@ function installDiffFixture(isGit = true, review = false) {
     answerRpc(WS_METHODS.reviewGetDiffPreview, (input: ReviewDiffPreviewInput) =>
       Effect.sync(() => {
         previews.push(input);
-        const path = [
-          "/workspace/execution",
-          "/workspace/fallback-execution",
-          "/workspace/plan-sync-execution",
-        ].includes(input.cwd)
-          ? "src/execution-only.ts"
-          : "src/source-only.ts";
+        const path =
+          input.cwd === "/workspace/report-child-diff"
+            ? "src/integrated-report.ts"
+            : [
+                  "/workspace/execution",
+                  "/workspace/fallback-execution",
+                  "/workspace/plan-sync-execution",
+                ].includes(input.cwd)
+              ? "src/execution-only.ts"
+              : "src/source-only.ts";
         return {
           cwd: input.cwd,
           generatedAt: DateTime.makeUnsafe("2026-11-01T00:00:00Z"),
@@ -602,6 +631,14 @@ function expectExpandedProgress(progress: Element) {
   ].entries()) {
     expect(steps[index]!.textContent).toContain(label);
   }
+}
+
+function progressStep(progress: Element, index: number) {
+  const list = Array.from(progress.querySelectorAll("ol")).find(
+    (item) => item.querySelectorAll(":scope > li").length === 5,
+  );
+  expect(list).toBeDefined();
+  return list!.querySelectorAll(":scope > li")[index]!;
 }
 
 function expectCollapsedProgress(progress: Element) {
@@ -2083,6 +2120,7 @@ it.each(["unavailable", "running", "compaction"] as const)(
     const run = taskLoopRun(source.id, {
       phase: "awaiting_decision",
       statusReason: { code: "manual_review" },
+      badge: { color: "amber", needsAttention: true, round: 2, maxRounds: 2 },
       latestSnapshot: candidate,
       findings: [reviewFinding()],
       questions: [],
@@ -2997,7 +3035,11 @@ const reportParts = [
   },
 ];
 
-async function mountReport(stage: "plan" | "running" | "review", locked = false) {
+async function mountReport(
+  stage: "plan" | "running" | "review",
+  locked = false,
+  editedFile = false,
+) {
   const id = "report-" + stage + (locked ? "-locked" : "");
   const turns = stage === "running" ? 3 : 1;
   const thread = threadWithHistory(id, turns);
@@ -3027,20 +3069,24 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
           : item,
     ),
   };
+  const previewExecution = {
+    ...executionThread(
+      id + "-2",
+      "预览执行线程",
+      "正在开发周报预览，并检查项目权限。",
+      stage === "running",
+      internalInstruction,
+      opus,
+    ),
+    ...(stage === "running" ? { activeRun: true as const } : {}),
+  };
   const background = [
-    chineseThread(id + "-0", "主集成线程", 0),
-    executionThread(id + "-1", "接口执行线程", "周报接口和下载数据处理已完成。", false),
     {
-      ...executionThread(
-        id + "-2",
-        "预览执行线程",
-        "正在开发周报预览，并检查项目权限。",
-        stage === "running",
-        internalInstruction,
-        opus,
-      ),
-      ...(stage === "running" ? { activeRun: true as const } : {}),
+      ...chineseThread(id + "-0", "主集成线程", 0),
+      ...(editedFile ? { worktreePath: "/workspace/report-child-diff" } : {}),
     },
+    executionThread(id + "-1", "接口执行线程", "周报接口和下载数据处理已完成。", false),
+    editedFile ? withReportFileChange(previewExecution) : previewExecution,
   ];
   const base = taskLoopRun(source.id);
   const run = taskLoopRun(source.id, {
@@ -3106,7 +3152,7 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
           },
           executionThreadId: background[0]!.id,
           branch: "task/report",
-          worktreePath: "/workspace/report",
+          worktreePath: editedFile ? "/workspace/report-child-diff" : "/workspace/report",
           badge: {
             color: stage === "review" ? ("amber" as const) : ("blue" as const),
             round: 1,
@@ -3128,10 +3174,11 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
         }),
     ...(stage === "review"
       ? {
-          latestSnapshot: candidate,
-          localChecks: [reviewCheck()],
+          latestSnapshot: { ...candidate, round: 1 },
+          localChecks: [reviewCheck({ round: 1 })],
           findings: [
             reviewFinding({
+              round: 1,
               kind: "decision",
               title: "预览后任务有更新，下载哪一版？",
               path: "web/reports/export.ts",
@@ -3143,6 +3190,7 @@ async function mountReport(stage: "plan" | "running" | "review", locked = false)
               reviewers: [carbon, gemini],
             }),
             reviewFinding({
+              round: 1,
               id: "permission",
               title: "下载时需要重新校验项目权限",
               path: "server/reports/download.ts",
@@ -3208,6 +3256,241 @@ it("subtask plan respects locked developer controls", async () => {
   await vi.waitFor(() => expect(picker.element().textContent?.trim()).toBe("Astra"));
 });
 
+it("does not show last round's checks and review as the retry progresses", async () => {
+  const source = chineseThread("retry-progress", "修复上一轮问题");
+  const execution = executionThread("retry-progress-execution", "执行线程", "正在修复问题。");
+  const oldSnapshot = { ...candidate, id: "candidate-1", round: 1 };
+  const run = taskLoopRun(source.id, {
+    phase: "developing",
+    statusReason: { code: "running" },
+    badge: { color: "blue", needsAttention: false, round: 2, maxRounds: 2 },
+    executionThreadId: execution.id,
+    latestSnapshot: oldSnapshot,
+    localChecks: [reviewCheck({ snapshotId: oldSnapshot.id, round: 1, name: "旧检查" })],
+    findings: [reviewFinding({ snapshotId: oldSnapshot.id, round: 1 })],
+    reviewPanel: [{ stage: "review", selection: opus, status: "succeeded" }],
+  });
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${source.id}`,
+    threads: [source, execution],
+    runs: [run],
+  });
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress).toBeVisible();
+  const expectWaitingForReview = (checkState: "waiting" | "current") => {
+    const checks = progressStep(progress.element(), 2);
+    const review = progressStep(progress.element(), 3);
+    expect(checks.getAttribute("data-state")).toBe(checkState);
+    expect(review.getAttribute("data-state")).toBe("waiting");
+    expect(checks.textContent).toContain(checkState === "current" ? "正在运行本地检查…" : "等待中");
+    expect(review.textContent).toContain("等待中");
+    expect(checks.textContent).not.toContain("旧检查");
+    expect(review.textContent).not.toContain("已通过");
+    expect(review.textContent).not.toContain("检出 1 项");
+  };
+  await vi.waitFor(() => expectWaitingForReview("waiting"));
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 1,
+      phase: "checking",
+      statusReason: { code: "checking" },
+    }),
+  );
+  await vi.waitFor(() => expectWaitingForReview("current"));
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 2,
+      phase: "checking",
+      statusReason: { code: "checking" },
+      latestSnapshot: candidate,
+    }),
+  );
+  await vi.waitFor(() => expectWaitingForReview("current"));
+});
+
+it("marks decisions, failed reviews and unresolved blockers as needing attention", async () => {
+  const { app, run, taskLoops } = await mountReview("review-step-attention", {
+    reviewPanel: [{ stage: "review", selection: opus, status: "succeeded" }],
+    findings: [],
+  });
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await userEvent.click(progressToggle(progress.element()));
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 3).getAttribute("data-state")).toBe("attention"),
+  );
+  for (const [index, code] of (
+    [
+      "review_decision",
+      "circuit_breaker",
+      "review_failed",
+      "review_timeout",
+      "ready_to_commit",
+    ] as const
+  ).entries()) {
+    await act(() =>
+      taskLoops.publish({
+        ...run,
+        revision: run.revision + index + 1,
+        statusReason: { code },
+        findings: code === "ready_to_commit" ? [reviewFinding()] : [],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(
+        appAtomRegistry.get(
+          serverEnvironment.taskLoopByThreadAtom(
+            scopeThreadRef(ENVIRONMENT_ID, run.sourceThreadId),
+          ),
+        )?.statusReason.code,
+      ).toBe(code);
+      expect(progressStep(progress.element(), 3).getAttribute("data-state")).toBe("attention");
+    });
+  }
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 10,
+      phase: "completed",
+      statusReason: { code: "delivered_local" },
+      badge: { ...run.badge, color: "green", needsAttention: false },
+      findings: [reviewFinding({ disposition: "ignore" })],
+    }),
+  );
+  await vi.waitFor(() => expectCollapsedProgress(progress.element()));
+  await userEvent.click(progressToggle(progress.element()));
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 3).getAttribute("data-state")).toBe("done"),
+  );
+});
+
+it.each([
+  { phase: "paused", code: "user_paused" },
+  { phase: "failed", code: "execution_failed" },
+] as const)("retains the completed development snapshot after $phase", async ({ phase, code }) => {
+  const { app, run, taskLoops } = await mountReview(`development-${phase}`, {
+    phase,
+    statusReason: { code },
+    latestSnapshot: candidate,
+    findings: [],
+  });
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await vi.waitFor(() => {
+    const development = progressStep(progress.element(), 1);
+    expect(development.getAttribute("data-state")).toBe("done");
+    expect(development.textContent).toContain("改动 2 个文件");
+  });
+  await act(() => taskLoops.publish({ ...run, revision: run.revision + 1, latestSnapshot: null }));
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 1).getAttribute("data-state")).toBe("attention"),
+  );
+});
+
+it("keeps parallel development errors visible even after a snapshot exists", async () => {
+  const { app, run, taskLoops } = await mountReport("running");
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 1,
+      phase: "awaiting_decision",
+      statusReason: { code: "subtask_scope_violation" },
+      badge: { ...run.badge, color: "amber", needsAttention: true },
+      latestSnapshot: { ...candidate, round: 1 },
+      subtaskRuns: run.subtaskRuns!.map((child, index) =>
+        index === 0
+          ? { ...child, status: "failed" as const, scopeViolationPaths: ["web/outside.ts"] }
+          : child,
+      ),
+    }),
+  );
+  await vi.waitFor(() => expectCollapsedProgress(progress.element()));
+  await userEvent.click(progressToggle(progress.element()));
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 1).getAttribute("data-state")).toBe("attention"),
+  );
+});
+
+it("opens a parallel child's real tool diff and resets the execution scope for View diff", async () => {
+  const diffState = useDiffPanelStore.getState();
+  using _restoreDiff = { [Symbol.dispose]: () => useDiffPanelStore.setState(diffState, true) };
+  const { app, run, background, taskLoops, diff } = await mountReport("running", false, true);
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  const child = background[2]!;
+  const executionRef = scopeThreadRef(ENVIRONMENT_ID, run.executionThreadId!);
+  using _itemDetails = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.getTurnItem,
+    ({ threadId, itemId }: { threadId: ThreadId; itemId: TurnItemId }) =>
+      Effect.succeed({
+        item:
+          threadId === child.id ? (child.items.find((item) => item.id === itemId) ?? null) : null,
+      }),
+  );
+  await expect.element(progress).toBeVisible();
+  const view = progress.getByRole("button", { name: "查看过程", exact: true }).nth(1).element();
+  await userEvent.click(view);
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", child.id);
+  await vi.waitFor(() => expect(view!.getAttribute("aria-current")).toBe("true"));
+  await expect.element(pane.getByText("正在开发周报预览，并检查项目权限。")).toBeVisible();
+  await pane.getByRole("button", { name: /已运行 1 条命令 和 已更改 1 个文件/ }).click();
+  const file = pane.getByRole("button", { name: /preview\.tsx/ });
+  await file.click();
+  await pane.getByRole("button", { name: "打开差异", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(
+      selectThreadDiffPanelSelection(useDiffPanelStore.getState(), executionRef),
+    ).toMatchObject({
+      kind: "tool-call",
+      threadId: child.id,
+      itemId: TurnItemId.make(`${child.id}-file-change`),
+    }),
+  );
+  await expect
+    .element(page.getByRole("button", { name: "折叠 web/reports/preview.tsx", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("child worktree only", { exact: false }).first())
+    .toBeVisible();
+  await vi.waitFor(() => {
+    expect(view!.getAttribute("aria-current")).toBeNull();
+    expect(view!.textContent).toContain("查看过程");
+  });
+
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 1,
+      phase: "checking",
+      statusReason: { code: "checking" },
+      subtaskRuns: run.subtaskRuns!.map((child) => ({ ...child, status: "completed" as const })),
+      latestSnapshot: { ...candidate, round: 1, changedPaths: ["src/integrated-report.ts"] },
+    }),
+  );
+  await progress.getByRole("button", { name: "查看差异", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState(), executionRef).kind).toBe(
+      useDiffPanelStore.getState().defaultScope,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(diff.previews.some((input) => input.cwd === "/workspace/report-child-diff")).toBe(true),
+  );
+  await expect
+    .element(page.getByText("integrated-report.ts", { exact: false }).first())
+    .toBeVisible();
+  await page.getByRole("button", { name: "展开 src/integrated-report.ts" }).click();
+  await expect
+    .element(page.getByText("showTaskLoop(filter);", { exact: false }).first())
+    .toBeVisible();
+});
+
 it("shows live parallel activity, opens the matching thread beside the conversation, and stops the group", async () => {
   // Keep the fake execution's elapsed time coherent with its fixed fixture timestamp.
   using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));
@@ -3216,6 +3499,8 @@ it("shows live parallel activity, opens the matching thread beside the conversat
   const progress = page.getByTestId("task-loop-progress");
   await expect.element(progress.getByRole("status")).toHaveTextContent("正在并行开发 · 1/2 已完成");
   expectExpandedProgress(progress.element());
+  await expectTextContaining(page.getByTestId("task-loop-plan-card"), "方案：预览并导出项目周报");
+  await expectTextContaining(progress, "等待中 · Carbon · Gemini");
   await expectTextContaining(progress, "改动 2 个文件");
   await expectTextContaining(progress, "正在开发周报预览，并检查项目权限。");
   await expectTextContaining(progress, internalInstruction, false);
@@ -3242,7 +3527,11 @@ it("shows live parallel activity, opens the matching thread beside the conversat
     [0, "周报接口和下载数据处理已完成。"],
     [1, "正在开发预览组件，准备联调下载入口。"],
   ] as const) {
-    await views.nth(index).click();
+    const button = progress
+      .getByRole("button", { name: "查看过程", exact: true })
+      .first()
+      .element();
+    await userEvent.click(button);
     const threadId = background[index + 1]!.id;
     await vi.waitFor(() => {
       const state = selectThreadRightPanelState(
@@ -3256,6 +3545,13 @@ it("shows live parallel activity, opens the matching thread beside the conversat
     });
     await expect.element(pane).toHaveAttribute("data-side-chat-pane", threadId);
     await expect.element(pane.getByText(activity)).toBeVisible();
+    await vi.waitFor(() => {
+      expect(button!.textContent).toContain("查看中");
+      expect(button!.getAttribute("aria-current")).toBe("true");
+      expect(
+        progress.getByRole("button", { name: "查看过程", exact: true }).elements(),
+      ).toHaveLength(1);
+    });
   }
   await expect.element(pane.getByText("运行中", { exact: true })).toBeVisible();
   await vi.waitFor(() => {
@@ -3305,11 +3601,13 @@ it("collapses when the run needs a decision or completes, and allows reopening",
     ],
     latestSnapshot: {
       ...candidate,
+      round: 1,
       changedPaths: ["server/reports/export.ts", "web/reports/preview.tsx"],
     },
-    localChecks: [reviewCheck()],
+    localChecks: [reviewCheck({ round: 1 })],
     findings: [
       reviewFinding({
+        round: 1,
         kind: "decision",
         severity: "medium",
         title: "预览后任务有更新，下载哪一版？",

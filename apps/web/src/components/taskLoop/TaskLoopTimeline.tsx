@@ -14,6 +14,8 @@ import type { TaskPlan } from "./TaskLoopPlanState";
 import { taskLoopReason } from "./taskLoopCopy";
 
 type StepState = "current" | "done" | "waiting" | "attention";
+type Review = ReturnType<typeof taskLoopReview>;
+
 function Step({
   label,
   state,
@@ -27,7 +29,11 @@ function Step({
 }) {
   const current = state === "current";
   return (
-    <li aria-current={current ? "step" : undefined} className="group/step flex min-w-0 gap-2">
+    <li
+      aria-current={current ? "step" : undefined}
+      data-state={state}
+      className="group/step flex min-w-0 gap-2"
+    >
       <span aria-hidden="true" className="flex w-3.5 shrink-0 flex-col items-center">
         <span className="flex h-5 items-center">
           {state === "done" ? (
@@ -87,22 +93,25 @@ function PlanStep({ plan }: { plan: TaskPlan }) {
   );
 }
 
-function ChecksStep({ run }: { run: TaskLoopRun }) {
+function ChecksStep({ run, review }: { run: TaskLoopRun; review: Review }) {
   const gt = useGT();
   const m = useMessages();
   const code = run.statusReason.code;
-  const { checks } = taskLoopReview(run);
+  const { checks, snapshot } = review;
   const failed = checks.filter((check) => !check.passed);
   const scripts = (failed.length ? failed : checks).map((check) => check.name).join(", ");
   let state: StepState = "attention";
   let detail: string;
-  if (code === "test_protected") detail = gt`Blocked changes to tests or checks`;
-  else if (code === "snapshot_incomplete" || code === "checks_unconfigured")
-    detail = m(taskLoopReason[code]);
-  else if (run.phase === "checking" && code !== "checks_failed") {
+  if (run.phase === "challenging" || run.phase === "developing") {
+    state = "waiting";
+    detail = gt`Waiting`;
+  } else if (run.phase === "checking" && (!snapshot || code !== "checks_failed")) {
     state = "current";
     detail = gt`Running local checks…`;
-  } else if (failed.length) detail = gt`Local checks failed (${{ scripts }})`;
+  } else if (code === "test_protected") detail = gt`Blocked changes to tests or checks`;
+  else if (code === "snapshot_incomplete" || code === "checks_unconfigured")
+    detail = m(taskLoopReason[code]);
+  else if (failed.length) detail = gt`Local checks failed (${{ scripts }})`;
   else if (checks.length) {
     state = "done";
     detail = gt`Local checks passed (${{ passed: checks.length - failed.length }}/${{ total: checks.length }}: ${{ scripts }})`;
@@ -120,44 +129,53 @@ function ChecksStep({ run }: { run: TaskLoopRun }) {
   );
 }
 
-function ReviewStep({ plan }: { plan: TaskPlan }) {
+function ReviewStep({ plan, review }: { plan: TaskPlan; review: Review }) {
   const gt = useGT();
   const { run, recipe } = plan;
-  const code = run.statusReason.code;
+  const code =
+    run.phase === "challenging" || run.phase === "developing" || run.phase === "checking"
+      ? null
+      : run.statusReason.code;
   const panel = taskLoopReviewProgress(run, recipe.presets);
   const reviewing = run.phase === "reviewing";
   const failed = code === "review_failed" || code === "review_timeout";
   const skipped = run.phase === "completed" && code === "development_completed";
   const hasResults = panel.some((member) => member.status === "succeeded" || member.count > 0);
+  const released = run.phase === "delivering" || (run.phase === "completed" && !skipped);
+  const attention =
+    failed ||
+    code === "manual_review" ||
+    code === "review_decision" ||
+    code === "circuit_breaker" ||
+    (!released && review.blockers.length > 0);
   const reviewed =
-    hasResults ||
-    run.phase === "delivering" ||
-    (run.phase === "completed" && !skipped) ||
-    code === "ready_to_commit";
-  const state = reviewing ? "current" : failed ? "attention" : reviewed ? "done" : "waiting";
+    !!review.snapshot && !skipped && (hasResults || released || code === "ready_to_commit");
+  const state = attention ? "attention" : reviewing ? "current" : reviewed ? "done" : "waiting";
   const fallback = skipped
     ? gt`Skipped`
     : failed
       ? gt`No response`
-      : reviewing
-        ? gt`Reviewing`
-        : reviewed
-          ? gt`Passed`
-          : gt`Waiting`;
+      : attention
+        ? gt`Waiting for your decision`
+        : reviewing
+          ? gt`Reviewing`
+          : reviewed
+            ? gt`Passed`
+            : gt`Waiting`;
   const fixes = run.autoFixCounts?.review;
   const summary =
-    panel.length && (hasResults || failed)
+    panel.length && !skipped && (hasResults || failed)
       ? panel
           .map(({ name, status, count }) => {
             let result = fallback;
             if (status === "timed_out" || status === "failed")
               result = hasResults ? gt`No response (using other reviews)` : gt`No response`;
             else if (count) result = gt`Findings: ${{ count }}`;
-            else if (status === "succeeded") result = gt`Passed`;
-            return [name, result].join(" ");
+            else if (status === "succeeded" && !attention) result = gt`Passed`;
+            return [result, name].join(" · ");
           })
           .join(" · ")
-      : [...panel.map((member) => member.name), fallback].join(" · ");
+      : [fallback, ...panel.map((member) => member.name)].join(" · ");
   return (
     <Step
       label={gt`Independent cross-review`}
@@ -222,32 +240,34 @@ export function TaskLoopTimeline({
 }) {
   const gt = useGT();
   const { run } = plan;
-  const {
-    phase,
-    statusReason: { code },
-  } = run;
+  const { phase } = run;
+  const review = taskLoopReview(run);
   const waiting =
     phase === "challenging" ||
-    (!run.executionThreadId && (phase === "paused" || phase === "failed"));
-  const problem =
-    phase === "paused" ||
-    phase === "failed" ||
-    code === "subtask_scope_violation" ||
-    code === "subtask_merge_conflict";
+    (!run.executionThreadId &&
+      !development.snapshot &&
+      !development.parallel &&
+      (phase === "paused" || phase === "failed"));
   return (
     <ol className="mt-1.5 ms-4 min-w-0 pb-1">
       <PlanStep plan={plan} />
       <Step
         label={gt({ context: "task progress step" })`Development`}
         state={
-          waiting ? "waiting" : problem ? "attention" : phase === "developing" ? "current" : "done"
+          waiting
+            ? "waiting"
+            : development.attention
+              ? "attention"
+              : phase === "developing"
+                ? "current"
+                : "done"
         }
         detail={waiting ? gt`Waiting` : run.config.useWorktree ? gt`Separate branch` : null}
       >
         {!waiting && <DevelopmentRows plan={plan} development={development} />}
       </Step>
-      <ChecksStep run={run} />
-      <ReviewStep plan={plan} />
+      <ChecksStep run={run} review={review} />
+      <ReviewStep plan={plan} review={review} />
       <DeliveryStep run={run} />
     </ol>
   );

@@ -9,6 +9,7 @@ import { fileDisplayName, isAbsolutePath, workspaceRelativeFilePath } from "@t3t
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CircleIcon, XIcon } from "lucide-react";
 import { use } from "react";
+import { cn } from "~/lib/utils";
 import {
   useAssistantMessageText,
   useQuietThreadShell,
@@ -76,16 +77,17 @@ function LiveActivity({ plan, threadId }: { plan: TaskPlan; threadId: ThreadId }
 function DevelopmentRow({
   plan,
   child,
-  lead,
+  development,
 }: {
   plan: TaskPlan;
   child?: Child;
-  lead?: string | undefined;
+  development: Development;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { run } = plan;
   const threadId = child?.executionThreadId ?? run.executionThreadId;
+  const viewing = !!threadId && plan.activeExecutionThreadId === threadId;
   const {
     phase,
     statusReason: { code },
@@ -94,13 +96,13 @@ function DevelopmentRow({
     child?.status ??
     (phase === "developing"
       ? "running"
-      : phase === "paused" || phase === "failed"
+      : !development.snapshot && (phase === "paused" || phase === "failed")
         ? phase
         : "completed");
   const violation = child?.scopeViolationPaths?.join(", ");
   const conflict = child?.conflicts?.join(", ");
   const issue = violation || conflict || status === "failed";
-  const paths = child?.changedPaths ?? run.latestSnapshot?.changedPaths;
+  const paths = child?.changedPaths ?? development.snapshot?.changedPaths;
   let detail;
   if (violation) detail = gt`Out of scope: ${{ paths: violation }}`;
   else if (conflict) detail = gt`Merge conflict: ${{ paths: conflict }}`;
@@ -113,9 +115,14 @@ function DevelopmentRow({
   else if (status === "pending") detail = gt`Waiting`;
   else if (threadId) detail = <LiveActivity plan={plan} threadId={threadId} />;
   else detail = gt`Waiting for the model to respond…`;
-  const name = child?.name ?? lead;
+  const name = child ? child.name : development.lead;
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-2",
+        viewing && "-ms-1.5 rounded-md bg-info/8 ps-1.5",
+      )}
+    >
       {child && (
         <span aria-hidden="true" className="flex w-3 shrink-0 justify-center">
           {issue ? (
@@ -157,10 +164,13 @@ function DevelopmentRow({
       {threadId && (
         <Button
           size="compact"
-          variant="ghost-muted"
+          variant={viewing ? "secondary" : "ghost-muted"}
+          aria-current={viewing ? "true" : undefined}
           onClick={() => plan.onOpenExecutionThread(threadId)}
         >
-          {gt`View activity`}
+          {viewing
+            ? gt({ context: "currently viewing the execution thread" })`Viewing`
+            : gt`View activity`}
           <ArrowUpRightIcon aria-hidden="true" />
         </Button>
       )}
@@ -175,13 +185,13 @@ export function DevelopmentRows({
   plan: TaskPlan;
   development: Development;
 }) {
-  const { children, lead, parallel } = development;
+  const { children, parallel } = development;
   return (
     <div className="min-w-0 space-y-0.5">
       {children.map((child) => (
-        <DevelopmentRow key={child.id} plan={plan} child={child} />
+        <DevelopmentRow key={child.id} plan={plan} development={development} child={child} />
       ))}
-      {!parallel && <DevelopmentRow plan={plan} lead={lead} />}
+      {!parallel && <DevelopmentRow plan={plan} development={development} />}
     </div>
   );
 }

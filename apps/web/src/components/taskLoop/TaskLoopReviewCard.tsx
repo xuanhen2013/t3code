@@ -14,7 +14,7 @@ import { Button } from "../ui/button";
 import { DeliveryActions, DeliveryDetails } from "./TaskLoopDelivery";
 import { Finding, ReviewPath, TaskLoopFindings } from "./TaskLoopFindings";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
-import { ReviewPanel } from "./ReviewPanel";
+import { ReviewDetailsSummary, ReviewPanel } from "./ReviewPanel";
 import { ManagePresets } from "./TaskLoopRecipe";
 import { taskLoopReason } from "./taskLoopCopy";
 
@@ -176,8 +176,8 @@ function ReviewDetails({ plan, review }: { plan: TaskPlan; review: Review }) {
   const low = taskLoopAcceptsGuidance(run) && !review.blockers.length ? [] : review.low;
   const historyCount = history.length + historyChecks.length;
   return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{gt`View details`}</summary>
+    <details className="group/details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <ReviewDetailsSummary />
       {open && (
         <div className="mt-2 space-y-2">
           <ReviewPanel plan={plan} stage="review" details />
