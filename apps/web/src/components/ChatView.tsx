@@ -5181,9 +5181,6 @@ export default function ChatView(props: ChatViewProps) {
         threadRef={routeThreadRef}
         cwd={activeWorkspaceRoot}
         onQuote={quotePlan}
-        activeExecutionThreadId={
-          activeRightPanelSurface?.kind === "thread" ? activeRightPanelSurface.threadId : null
-        }
         onOpenExecutionThread={openExecutionThread}
         onInspectDiff={inspectDiff}
         onDiff={diffAvailable ? addDiffSurfaceStable : undefined}

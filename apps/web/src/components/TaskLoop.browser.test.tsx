@@ -3437,7 +3437,6 @@ it("opens a parallel child's real tool diff and resets the execution scope for V
   await userEvent.click(view);
   const pane = page.getByTestId("side-thread-pane");
   await expect.element(pane).toHaveAttribute("data-side-chat-pane", child.id);
-  await vi.waitFor(() => expect(view!.getAttribute("aria-current")).toBe("true"));
   await expect.element(pane.getByText("正在开发周报预览，并检查项目权限。")).toBeVisible();
   await pane.getByRole("button", { name: /已运行 1 条命令 和 已更改 1 个文件/ }).click();
   const file = pane.getByRole("button", { name: /preview\.tsx/ });
@@ -3458,10 +3457,6 @@ it("opens a parallel child's real tool diff and resets the execution scope for V
   await expect
     .element(page.getByText("child worktree only", { exact: false }).first())
     .toBeVisible();
-  await vi.waitFor(() => {
-    expect(view!.getAttribute("aria-current")).toBeNull();
-    expect(view!.textContent).toContain("查看过程");
-  });
 
   await act(() =>
     taskLoops.publish({
@@ -3529,7 +3524,7 @@ it("shows live parallel activity, opens the matching thread beside the conversat
   ] as const) {
     const button = progress
       .getByRole("button", { name: "查看过程", exact: true })
-      .first()
+      .nth(index)
       .element();
     await userEvent.click(button);
     const threadId = background[index + 1]!.id;
@@ -3545,13 +3540,9 @@ it("shows live parallel activity, opens the matching thread beside the conversat
     });
     await expect.element(pane).toHaveAttribute("data-side-chat-pane", threadId);
     await expect.element(pane.getByText(activity)).toBeVisible();
-    await vi.waitFor(() => {
-      expect(button!.textContent).toContain("查看中");
-      expect(button!.getAttribute("aria-current")).toBe("true");
-      expect(
-        progress.getByRole("button", { name: "查看过程", exact: true }).elements(),
-      ).toHaveLength(1);
-    });
+    expect(progress.getByRole("button", { name: "查看过程", exact: true }).elements()).toHaveLength(
+      2,
+    );
   }
   await expect.element(pane.getByText("运行中", { exact: true })).toBeVisible();
   await vi.waitFor(() => {

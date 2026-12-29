@@ -9,7 +9,6 @@ import { fileDisplayName, isAbsolutePath, workspaceRelativeFilePath } from "@t3t
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CircleIcon, XIcon } from "lucide-react";
 import { use } from "react";
-import { cn } from "~/lib/utils";
 import {
   useAssistantMessageText,
   useQuietThreadShell,
@@ -87,7 +86,6 @@ function DevelopmentRow({
   const m = useMessages();
   const { run } = plan;
   const threadId = child?.executionThreadId ?? run.executionThreadId;
-  const viewing = !!threadId && plan.activeExecutionThreadId === threadId;
   const {
     phase,
     statusReason: { code },
@@ -117,12 +115,7 @@ function DevelopmentRow({
   else detail = gt`Waiting for the model to respond…`;
   const name = child ? child.name : development.lead;
   return (
-    <div
-      className={cn(
-        "flex min-w-0 items-center gap-2",
-        viewing && "-ms-1.5 rounded-md bg-info/8 ps-1.5",
-      )}
-    >
+    <div className="flex min-w-0 items-center gap-2">
       {child && (
         <span aria-hidden="true" className="flex w-3 shrink-0 justify-center">
           {issue ? (
@@ -164,13 +157,10 @@ function DevelopmentRow({
       {threadId && (
         <Button
           size="compact"
-          variant={viewing ? "secondary" : "ghost-muted"}
-          aria-current={viewing ? "true" : undefined}
+          variant="ghost-muted"
           onClick={() => plan.onOpenExecutionThread(threadId)}
         >
-          {viewing
-            ? gt({ context: "currently viewing the execution thread" })`Viewing`
-            : gt`View activity`}
+          {gt`View activity`}
           <ArrowUpRightIcon aria-hidden="true" />
         </Button>
       )}
