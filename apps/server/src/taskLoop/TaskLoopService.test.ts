@@ -44,6 +44,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -768,6 +769,68 @@ it("accepts an optional trimmed draft of at most 24,000 characters", () => {
   expect(() => decode({ ...input, draftText: "  \n  " })).toThrow();
   expect(() => decode({ ...input, draftText: "x".repeat(24_001) })).toThrow();
 });
+
+it.live("rejects challenge and direct launch from subagents and side chats", () =>
+  withFixture({}, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      for (const kind of ["subagent", "sideChat"] as const) {
+        const threadId = ThreadId.make(`thread:task-loop-${kind}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:task-loop-${kind}`),
+          threadId,
+          projectId,
+          title: kind,
+          modelSelection: developerSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "system",
+          creationSource: "server",
+          ...(kind === "subagent" ? { subagentOfThreadId: sourceId } : {}),
+        });
+        if (kind === "sideChat") {
+          const thread = yield* projections.getThread(threadId);
+          yield* projections.apply({
+            id: EventId.make("event:task-loop-side-chat"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...thread,
+              lineage: {
+                parentThreadId: sourceId,
+                rootThreadId: sourceId,
+                relationshipToParent: "fork",
+                sideChat: true,
+              },
+            },
+          });
+        }
+        const challenge = yield* service
+          .challenge({
+            requestId: `challenge-${kind}`,
+            sourceThreadId: threadId,
+            draftText: "Task",
+          })
+          .pipe(Effect.flip);
+        expect(challenge).toMatchObject({ code: "permission_denied" });
+        const launch = yield* service
+          .launch(directInput(`launch-${kind}`, threadId))
+          .pipe(Effect.flip);
+        expect(launch).toMatchObject({ code: "permission_denied" });
+      }
+      expect((yield* service.list({ projectId })).runs).toEqual([]);
+      expect(calls).toHaveLength(0);
+    }),
+  ),
+);
 
 it.live("challenges an unsent draft without adding messages to the source thread", () =>
   withFixture({}, ({ workspace, calls }) =>

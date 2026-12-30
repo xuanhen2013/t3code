@@ -2043,7 +2043,7 @@ function DeviceTabTooltip(props: {
       <span dir={textDirection(props.title)}>{props.title}</span>
       {target ? (
         <span className="text-muted-foreground">
-          {host?.label ?? gt`Device host`} –{" "}
+          {host?.label ?? gt`Device host`} ·{" "}
           {device?.version ?? (target.platform === "ios" ? "iOS" : "Android")}
         </span>
       ) : null}

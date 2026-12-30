@@ -95,7 +95,7 @@ function distinguishingInitials(
 }
 
 /**
- * Siblings sharing a logo can share initials too ("Job Harness – Owen" and "Job Harness – Angel"
+ * Siblings sharing a logo can share initials too ("Job Harness · Owen" and "Job Harness · Angel"
  * are both JH), so their badges drop the words they all start with and read OW and AN. Every
  * sibling is assigned at once, reserving each pick, so no two badges end up on the same pair.
  */

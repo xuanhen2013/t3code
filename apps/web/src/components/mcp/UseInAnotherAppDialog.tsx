@@ -66,7 +66,7 @@ import { closeUseInAnotherApp } from "./useInAnotherAppDialogStore";
 export function UseInAnotherAppDialog({ requested }: { readonly requested: EnvironmentId | null }) {
   const { environment, label } = useAccessEnvironment(requested);
   const gt = useGT();
-  const title = `${gt`Use T3 Code in another app (MCP)`} – ${label ?? "T3 Code"}`;
+  const title = `${gt`Use T3 Code in another app (MCP)`} · ${label ?? "T3 Code"}`;
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : closeUseInAnotherApp())}>
       <WizardPopup>
@@ -801,7 +801,7 @@ function ApprovalCode({
           <>
             <CopyRow label={gt({ context: "approval code" })`Code`} value={code.credential} />
             <p className="text-xs text-muted-foreground">
-              {gt`Expires ${{ time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` }} – one use`}
+              {gt`Expires ${{ time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` }} · one use`}
             </p>
           </>
         ) : (
@@ -869,7 +869,7 @@ function LinkedLine({
     // A forwarded call keeps the lower of the app's level and the link's own.
     const level =
       access === null || levelRank(link.access) < levelRank(access) ? link.access : access;
-    return `${name} – ${link.status === "expired" ? gt`Expired` : m(accessConfig[level].label)}`;
+    return `${name} · ${link.status === "expired" ? gt`Expired` : m(accessConfig[level].label)}`;
   });
   return (
     <p className="text-xs text-muted-foreground">

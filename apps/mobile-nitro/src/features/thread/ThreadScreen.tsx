@@ -68,7 +68,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import { isReadOnlySubagentThread } from "@t3tools/contracts/orchestrationV2";
 import { markdownWithCodexArtifactTemplateNames } from "@t3tools/shared/codexArtifactTemplatesMarkdown";
 import { imageMimeType } from "@t3tools/shared/image";
 import { formatModelSlugName } from "@t3tools/shared/model";
@@ -597,7 +597,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const projection = thread?.projection ?? null;
   const promptSuggestion = usePromptSuggestion(environmentId, shell, projection?.runs ?? []);
-  const isProviderSubagent = shell !== null && isProviderNativeSubagentThread(shell.source);
+  const isReadOnlySubagent = shell !== null && isReadOnlySubagentThread(shell.source);
   const handoffClosesComposer = shell !== null && threadHandoffClosesComposer(shell.handoff);
   const canMoveThreads = useCanMoveThreads(environmentId);
   const canMoveWorkspace =
@@ -750,14 +750,14 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const canContinueElsewhere =
     canMoveThreads &&
     shell !== null &&
-    !isProviderSubagent &&
+    !isReadOnlySubagent &&
     shell.handoff?.state !== "departed" &&
     shell.handoff?.state !== "departing";
 
   const sideChats = useAtomValue(environmentThreadShells.sideChatsAtom(threadRef));
   const pendingSideChats = sideChats.filter(resolveThreadRequest);
   const backgroundTasks = shell?.pendingBackgroundTasks ?? [];
-  const hasComposer = !isProviderSubagent && !handoffClosesComposer;
+  const hasComposer = !isReadOnlySubagent && !handoffClosesComposer;
   // Work waiting on the user always shows its own line; the toggle is for the rest.
   const canShowBackground =
     hasComposer && backgroundTasks.some((task) => task.needsUserAction !== true);
@@ -1231,7 +1231,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     useAtomValue(environmentThreadDetails.structureValueAtom(threadRef, selectActivity));
 
   const providerSubagentProvider =
-    isProviderSubagent && shell
+    isReadOnlySubagent && shell
       ? (providers?.find((candidate) => candidate.instanceId === shell.modelSelection.instanceId) ??
         null)
       : null;
@@ -1464,7 +1464,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             onOpen={openBrowserPreview}
           />
         ) : null}
-        {isProviderSubagent && shell ? (
+        {isReadOnlySubagent && shell ? (
           <View
             layout={{
               position: "absolute",
@@ -1475,7 +1475,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             }}
           >
             <ThreadHandoffCard thread={shell} />
-            <ChildThreadApprovals threadRef={threadRef} />
             <ProviderSubagentBar
               provider={providerSubagentProvider}
               modelLabel={

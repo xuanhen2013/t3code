@@ -391,7 +391,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const chosenLabel = props.triggerLabel ?? allModelNames ?? triggerLabel;
   const triggerTooltipContent = [chosenLabel, props.triggerDetail, shortcutLabel]
     .filter(Boolean)
-    .join(" – ");
+    .join(" · ");
 
   const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
   const triggerTextProps = {

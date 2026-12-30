@@ -1049,7 +1049,7 @@ it.each([
     if (available) {
       const commandsBefore = [...dispatchedCommands()];
       await userEvent.keyboard("{Enter}");
-      await expect.element(page.getByText("Credit balance – 53,096")).toBeVisible();
+      await expect.element(page.getByText("Credit balance · 53,096")).toBeVisible();
       expect(dispatchedCommands()).toEqual(commandsBefore);
     }
   },
@@ -1974,7 +1974,7 @@ it("keeps unavailable presets intact and hides edits without settings permission
   const retired = { ...savedPreset, model: "retired-model" };
   {
     await using app = await mountPresetSettings({ presets: [retired] });
-    await expect.element(page.getByText("Unavailable – retired-model")).toBeVisible();
+    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
     await page.getByRole("textbox", { name: "Alias" }).fill("Retired");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(app.writes.at(-1)).toEqual([{ ...retired, alias: "Retired" }]));
@@ -1984,7 +1984,7 @@ it("keeps unavailable presets intact and hides edits without settings permission
     await expect.element(page.getByRole("combobox", { name: "Developer" })).toBeDisabled();
     await expect.element(page.getByRole("radio", { name: /Fix automatically/ })).toBeDisabled();
     await expect.element(page.getByText("@Astra")).toBeVisible();
-    await expect.element(page.getByText("Unavailable – retired-model")).toBeVisible();
+    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
     await expect.element(page.getByText("Read only", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Alias" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Add preset" })).not.toBeInTheDocument();

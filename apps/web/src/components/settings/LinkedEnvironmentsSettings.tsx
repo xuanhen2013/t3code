@@ -139,7 +139,7 @@ export function LinkedEnvironmentsSettings({
         ) : (
           <>
             {search.title}
-            {" – "}
+            {" · "}
             <span dir={textDirection(environmentLabel)}>{environmentLabel}</span>
           </>
         )
@@ -214,7 +214,7 @@ function LinkedEnvironmentRow({
             </h3>
           </div>
           <p className="text-xs text-muted-foreground">
-            {m(accessConfig[link.access].label)} – {status}
+            {m(accessConfig[link.access].label)} · {status}
           </p>
           <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
         </div>
@@ -775,7 +775,7 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
         toastManager.add({
           type: "warning",
           title: gt`${{ label: link.label }} did not answer`,
-          description: gt`Revoke "T3 Code – …" in ${{ label: link.label }}'s Sharing & access to end the session there too.`,
+          description: gt`Revoke "T3 Code · …" in ${{ label: link.label }}'s Sharing & access to end the session there too.`,
         });
       }
     } else if (!isAtomCommandInterrupted(result)) {

@@ -249,7 +249,7 @@ function PullRequestFilterRadioGroup<Value extends string>({
               <PullRequestFilterOptionIcon option={option} />
               <span className="min-w-0 flex-1 truncate">{option.label}</span>
               {option.unavailable ? (
-                <span className="shrink-0">– {gt({ context: "filter option" })`Unavailable`}</span>
+                <span className="shrink-0">· {gt({ context: "filter option" })`Unavailable`}</span>
               ) : null}
               <MenuRadioItemIndicator />
             </span>

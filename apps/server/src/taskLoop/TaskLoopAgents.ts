@@ -380,13 +380,10 @@ const make = Effect.gen(function* () {
       if (!model || /^(?:default|auto)$/i.test(model.slug))
         return yield* new TaskLoopError({ code: "model_unavailable" });
       if (reviewer) {
-        // Pi and Muse reject plan turns. ACP can apply plan instructions even when the
-        // composer hides the toggle (notably Antigravity). Never fall back to write access.
-        const { driver, supportedInteractionModes, supportedRuntimeModes } = entry.snapshot;
+        // A hidden composer toggle does not rule out plan turns on ACP drivers.
+        const { supportedInteractionModes, supportedRuntimeModes } = entry.snapshot;
         const mode = reviewerMode.runtimeMode;
         if (
-          driver === "pi" ||
-          driver === "muse" ||
           (supportedInteractionModes && !supportedInteractionModes.includes("plan")) ||
           isRuntimeModeAbove(mode, context.runtimeMode) ||
           isRuntimeModeAbove(mode, frozen?.runtimeMode) ||

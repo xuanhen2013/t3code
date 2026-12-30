@@ -142,8 +142,8 @@ describe("provider accounts across environments", () => {
       ]),
     ).toEqual([
       "Claude | on | on | on | unknown",
-      "Claude – Work (mac, mini) | on | on | none | unknown",
-      "Claude – Work (box) | none | none | on | unknown",
+      "Claude · Work (mac, mini) | on | on | none | unknown",
+      "Claude · Work (box) | none | none | on | unknown",
     ]);
     // Default ones share a row under any name; an added one only when all of them have its name.
     const instances = [
@@ -166,7 +166,7 @@ describe("provider accounts across environments", () => {
         ...instances.slice(0, 2),
         environment("box", [{ auth: signedOut, name: "Alpha" }]),
       ]),
-    ).toContain("Claude – Alpha (mac, mini) | on | on | none");
+    ).toContain("Claude · Alpha (mac, mini) | on | on | none");
   });
 
   it("keeps an open page on its account while environments drop out in turn", () => {

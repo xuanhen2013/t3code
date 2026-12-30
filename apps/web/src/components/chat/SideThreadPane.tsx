@@ -444,7 +444,7 @@ export default function SideThreadPane(props: {
                   </span>
                   {showSubagentElapsed && subagentTiming !== null ? (
                     <>
-                      <span aria-hidden>–</span>
+                      <span aria-hidden>·</span>
                       <AgentElapsed
                         environmentId={parentRef.environmentId}
                         agent={subagentTiming}

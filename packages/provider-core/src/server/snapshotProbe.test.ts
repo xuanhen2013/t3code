@@ -9,12 +9,24 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
+  buildServerProvider,
   isCommandMissingCause,
   resolveProviderProbeTimeoutMs,
   parseGenericCliVersion,
   providerModelsFromSettings,
   spawnAndCollect,
 } from "./snapshotProbe.ts";
+
+it("retains explicit interaction modes in a provider snapshot", () => {
+  const snapshot = buildServerProvider({
+    presentation: { displayName: "Test", supportedInteractionModes: ["default"] },
+    enabled: true,
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [],
+    probe: { installed: true, version: "1.0.0", status: "ready", auth: { status: "unknown" } },
+  });
+  expect(snapshot.supportedInteractionModes).toEqual(["default"]);
+});
 
 const OPENCODE_CUSTOM_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [

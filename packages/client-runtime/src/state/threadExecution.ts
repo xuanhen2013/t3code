@@ -13,6 +13,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  isReadOnlySubagentThread,
   latestProviderTurnForAttempt,
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   OrchestrationV2DispatchCommandError,
@@ -297,6 +298,7 @@ export function deriveThreadActivityRun(
  * root turn whose status follows the subagent.
  */
 export function deriveRunlessWorkStartedAt(projection: ThreadStructure): string | null {
+  if (!isProviderNativeSubagentThread(projection.thread)) return null;
   const status = deriveProviderSubagentStatus(projection);
   return status !== null && isOrchestrationV2WorkActive(status.status) ? status.startedAt : null;
 }
@@ -310,15 +312,20 @@ export interface ProviderSubagentStatus {
 export function deriveProviderSubagentStatus(
   projection: ThreadStructure,
 ): ProviderSubagentStatus | null {
-  if (!isProviderNativeSubagentThread(projection.thread)) return null;
-  const node = projection.nodes.findLast(
-    (candidate) => candidate.kind === "root_turn" && candidate.runId === null,
-  );
-  if (node === undefined) return null;
+  if (!isReadOnlySubagentThread(projection.thread)) return null;
+  const work = isProviderNativeSubagentThread(projection.thread)
+    ? projection.nodes.findLast(
+        (candidate) => candidate.kind === "root_turn" && candidate.runId === null,
+      )
+    : presentedLatestRun(projection);
+  if (!work) return null;
   return {
-    status: node.status,
-    startedAt: node.startedAt === null ? null : DateTime.formatIso(node.startedAt),
-    completedAt: node.completedAt === null ? null : DateTime.formatIso(node.completedAt),
+    status:
+      work.status === "queued" || work.status === "preparing" || work.status === "starting"
+        ? "pending"
+        : work.status,
+    startedAt: work.startedAt === null ? null : DateTime.formatIso(work.startedAt),
+    completedAt: work.completedAt === null ? null : DateTime.formatIso(work.completedAt),
   };
 }
 
@@ -1063,8 +1070,8 @@ export function presentPendingBackgroundWork(
     const named = only.label !== noun;
     const title = named
       ? waiting
-        ? resolve(msg`Waiting – ${{ label: only.label }}`)
-        : resolve(msg`Running – ${{ label: only.label }}`)
+        ? resolve(msg`Waiting · ${{ label: only.label }}`)
+        : resolve(msg`Running · ${{ label: only.label }}`)
       : backgroundWorkSingleTitle(only.kind, waiting, resolve);
     return { title, items, waiting };
   }
@@ -1100,7 +1107,7 @@ export function splitPendingBackgroundWork(
         : {
             ...forUser,
             title: resolve(
-              msg`Waiting on you – ${{
+              msg`Waiting on you · ${{
                 tasks: joinWithAnd(
                   forUser.items.map((item) => item.label),
                   resolve,
@@ -1240,7 +1247,7 @@ export function presentProviderGoal(
         ? resolve(msg("Goal set"))
         : resolve(PROVIDER_GOAL_TITLES[goal.status]),
     objective: goal.objective,
-    usage: usage.length === 0 ? null : usage.join(" – "),
+    usage: usage.length === 0 ? null : usage.join(" · "),
   };
 }
 

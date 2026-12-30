@@ -11,7 +11,6 @@ import {
 import { copySorted } from "@t3tools/shared/Array";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
-import { sideThreadKindOf } from "../sideThread.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -423,7 +422,8 @@ export function resolveOverviewSubagentStopTarget(input: {
     input.active &&
     input.childThreadId !== null &&
     input.childShell !== null &&
-    sideThreadKindOf(input.childShell) === "subagent"
+    input.childShell.lineage.relationshipToParent === "subagent" &&
+    input.childShell.creationSource !== "provider"
   ) {
     return { kind: "thread", input: { threadId: input.childThreadId } };
   }

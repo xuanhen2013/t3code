@@ -22,7 +22,7 @@ function accountLabel(account: UsageLimitsReport["accounts"][number]): string {
     account.displayName?.trim() ||
     (String(account.instanceId) !== String(account.driver) ? account.instanceId : "");
   return instance && instance.toLowerCase() !== driver.toLowerCase()
-    ? `${driver} – ${instance}`
+    ? `${driver} · ${instance}`
     : driver;
 }
 
@@ -43,7 +43,7 @@ function AccountSummary({ account }: { readonly account: UsageLimitsReport["acco
       ) : (
         label
       )}
-      {account.plan ? ` – ${account.plan}` : null}
+      {account.plan ? ` · ${account.plan}` : null}
     </>
   );
 }
@@ -110,7 +110,7 @@ export function modelFallbackBannerItem(
     title: resolve(msg`Using ${{ model: fallbackModelName }}`),
     description: resetsAt
       ? resolve(
-          msg`${{ provider: defaultProviderName }} is out of usage – resets ${{
+          msg`${{ provider: defaultProviderName }} is out of usage · resets ${{
             time: formatUpcomingTimestamp(
               resetsAt,
               timestampFormat,

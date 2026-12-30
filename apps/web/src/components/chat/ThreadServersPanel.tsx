@@ -240,7 +240,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                         server.processName,
                       ]
                         .filter(Boolean)
-                        .join(" – ")}
+                        .join(" · ")}
                     </span>
                   </span>
                 </TooltipTrigger>

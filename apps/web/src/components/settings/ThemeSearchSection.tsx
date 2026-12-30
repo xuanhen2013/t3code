@@ -455,7 +455,7 @@ export function ThemeSearchSection({
                         {extension.name}
                       </h4>
                       <p className="truncate text-muted-foreground text-xs">
-                        {extension.publisher} –{" "}
+                        {extension.publisher} ·{" "}
                         {gt`${plural(
                           { count: extension.downloadCount },
                           {

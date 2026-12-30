@@ -140,10 +140,10 @@ export function issueTrackerSummary(
   ).length;
   return linked === 0
     ? knownTrackerSentence(
-        `Connected as ${tracker.account} – no projects linked yet. Link one to a ${tracker.displayName} ${tracker.scopeNoun} to list its issues.`,
+        `Connected as ${tracker.account} · no projects linked yet. Link one to a ${tracker.displayName} ${tracker.scopeNoun} to list its issues.`,
         [
-          msg`Connected as ${{ account: tracker.account }} – no projects linked yet. Link one to a Linear team to list its issues.`,
-          msg`Connected as ${{ account: tracker.account }} – no projects linked yet. Link one to a Jira project to list its issues.`,
+          msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Link one to a Linear team to list its issues.`,
+          msg`Connected as ${{ account: tracker.account }} · no projects linked yet. Link one to a Jira project to list its issues.`,
         ],
         resolve,
       )
@@ -151,8 +151,8 @@ export function issueTrackerSummary(
         msg`${plural(
           { count: linked },
           {
-            one: part`Connected as ${{ account: tracker.account }} – ${{ count: linked }} project linked`,
-            other: part`Connected as ${{ account: tracker.account }} – ${{ count: linked }} projects linked`,
+            one: part`Connected as ${{ account: tracker.account }} · ${{ count: linked }} project linked`,
+            other: part`Connected as ${{ account: tracker.account }} · ${{ count: linked }} projects linked`,
           },
         )}`,
       );

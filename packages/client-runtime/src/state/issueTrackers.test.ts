@@ -51,6 +51,6 @@ it("lists a tracker once and never offers to replace an environment's credential
     ),
   );
   expect(others).toEqual([]);
-  expect(issueTrackerStatus(row!, mSource)).toBe("Mixed – not connected on server");
+  expect(issueTrackerStatus(row!, mSource)).toBe("Mixed · not connected on server");
   expect(issueTrackerConnectTargets(row!, () => true)?.environments).toEqual([environments[1]]);
 });

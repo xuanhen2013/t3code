@@ -567,7 +567,7 @@ export function PullRequestActorLabel({
       label={
         <>
           {actor?.name && actor.name !== login ? `${actor.name} (@${login})` : login}
-          {profileUrl ? ` – ${gt`Open profile`}` : ""}
+          {profileUrl ? ` · ${gt`Open profile`}` : ""}
         </>
       }
     >
@@ -630,7 +630,7 @@ export function PullRequestMetaLine({
                 className="shrink-0 text-muted-foreground/50"
                 key={separatorKey(segment)}
               >
-                –
+                ·
               </span>,
               segment,
             ],

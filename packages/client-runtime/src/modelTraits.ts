@@ -170,5 +170,5 @@ export function buildTraitsTriggerDisplay(
       labels.push(speedLabel);
     }
   }
-  return { label: labels.join(" – "), speedIcon, ultracode };
+  return { label: labels.join(" · "), speedIcon, ultracode };
 }

@@ -270,6 +270,33 @@ describe("acpPermissionDisposition", () => {
     }
   });
 
+  it("denies file mutations and command execution directly in plan mode", () => {
+    for (const plan of [
+      {
+        runtimeMode: "approval-required",
+        approvalPolicy: "on-request",
+        sandboxPolicy: { type: "readOnly" },
+      },
+      {
+        runtimeMode: "full-access",
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "dangerFullAccess" },
+      },
+    ] satisfies ReadonlyArray<Omit<AcpRuntimePolicy, "cwd">>) {
+      const policy: AcpRuntimePolicy = { ...plan, cwd, interactionMode: "plan" };
+      for (const kind of ["read", "search", "think"] as const) {
+        assert.equal(acpPermissionDisposition(policy, permissionRequest(kind)), "allow");
+      }
+      for (const kind of ["edit", "delete", "move", "execute"] as const) {
+        assert.equal(
+          acpPermissionDisposition(policy, permissionRequest(kind, [{ path: "src/a.ts" }])),
+          "deny",
+        );
+      }
+      assert.equal(acpClientExecuteDisposition(policy), "deny");
+    }
+  });
+
   it.effect("denies mutations through workspace symlinks that escape the writable roots", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

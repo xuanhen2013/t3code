@@ -154,7 +154,7 @@ it("offers Details for a task the line already shows only when the line is cut o
     </div>
   );
   await using screen = await render(view(600));
-  await expect.element(page.getByText("Waiting – sleep 600 && echo done")).toBeVisible();
+  await expect.element(page.getByText("Waiting · sleep 600 && echo done")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Details", exact: true }))

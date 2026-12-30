@@ -185,7 +185,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<Strained> }) 
           </p>
           {kinds.length > 1 ? (
             <p className="mt-0.5 text-2xs text-muted-foreground">
-              {entry.kinds.map((kind) => m(hostPressureTitle(kind, null))).join(" – ")}
+              {entry.kinds.map((kind) => m(hostPressureTitle(kind, null))).join(" · ")}
             </p>
           ) : null}
           {entry.kinds.includes("memory") && entry.pressure.macOSMemory ? (

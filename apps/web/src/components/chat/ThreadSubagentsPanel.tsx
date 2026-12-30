@@ -229,7 +229,7 @@ function SubagentRowTrailing(props: {
       ) : null}
       {hasElapsed ? (
         <>
-          {props.active || failed || props.attention ? <span aria-hidden>–</span> : null}
+          {props.active || failed || props.attention ? <span aria-hidden>·</span> : null}
           <span className="text-muted-foreground">
             <AgentElapsed environmentId={props.environmentId} agent={props.timing} compact />
           </span>
@@ -708,7 +708,7 @@ function SubagentRowItem(props: {
                     failed ? "text-destructive/90" : "text-muted-foreground/85",
                   )}
                 >
-                  {modelLabel || branchLabel ? `– ${preview}` : preview}
+                  {modelLabel || branchLabel ? `· ${preview}` : preview}
                 </span>
               ) : null}
             </>
@@ -1114,7 +1114,7 @@ function EnabledThreadSubagentsPanel({
           <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate tabular-nums">
               {summarizeSubagentStatuses(overview.statuses, m)}
-              {" – "}
+              {" · "}
               {gt`${plural(
                 { count: overview.totalCount },
                 {

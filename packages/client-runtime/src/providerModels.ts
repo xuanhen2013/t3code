@@ -223,7 +223,7 @@ const canReorderModels = (rows: ReadonlyArray<ListedModel>): boolean =>
     (row) => !row.hidden && rows.some((other) => other !== row && other.group === row.group),
   );
 
-/** "40 models – 3 favorites – 28 hidden" */
+/** "40 models · 3 favorites · 28 hidden" */
 export function providerModelCounts(
   models: ReadonlyArray<ServerProviderModel>,
   { favoriteCount, hiddenCount }: ProviderModelListing,
@@ -253,7 +253,7 @@ export function providerModelCounts(
       : []),
   ]
     .map((text) => resolve(text))
-    .join(" – ");
+    .join(" · ");
 }
 
 type SavedModelLists = Pick<ServerSettings, "favorites" | "providerModelPreferences">;

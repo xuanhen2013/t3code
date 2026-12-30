@@ -225,7 +225,7 @@ function IssueLabelPicker({
               {candidate.description ? (
                 <span className="text-muted-foreground">
                   {" "}
-                  – <bdi dir={textDirection(candidate.description)}>{candidate.description}</bdi>
+                  · <bdi dir={textDirection(candidate.description)}>{candidate.description}</bdi>
                 </span>
               ) : null}
             </span>

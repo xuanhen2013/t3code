@@ -266,7 +266,7 @@ export default function OfficeViewer(
   }[navigation];
   const sizeDetails =
     fileSize !== undefined
-      ? ` – ${fileSize === 0 ? gt`0 bytes` : formatAttachmentSize(fileSize, messages, locale)}`
+      ? ` · ${fileSize === 0 ? gt`0 bytes` : formatAttachmentSize(fileSize, messages, locale)}`
       : "";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -323,7 +323,7 @@ export default function OfficeViewer(
           className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground tabular-nums"
           role="status"
         >
-          {gt`Sheet ${{ page: String(page + 1) }} of ${{ count: String(count) }}`} –{" "}
+          {gt`Sheet ${{ page: String(page + 1) }} of ${{ count: String(count) }}`} ·{" "}
           {gt`${plural(
             { count: sheet.rowCount },
             {
@@ -331,7 +331,7 @@ export default function OfficeViewer(
               other: part`${{ formatted: sheet.rowCount.toLocaleString(locale) }} rows`,
             },
           )}`}{" "}
-          –{" "}
+          ·{" "}
           {gt`${plural(
             { count: sheet.columns },
             {

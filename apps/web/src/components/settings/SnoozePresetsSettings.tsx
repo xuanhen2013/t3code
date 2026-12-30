@@ -340,7 +340,7 @@ function SnoozePresetList(props: {
       <p className="text-xs text-muted-foreground">
         {menuOrder.length === 0
           ? gt`Menus offer only Custom…`
-          : gt`Menu now: ${{ options: menuOrder.join(" – ") }}`}
+          : gt`Menu now: ${{ options: menuOrder.join(" · ") }}`}
       </p>
       <div>
         <Button

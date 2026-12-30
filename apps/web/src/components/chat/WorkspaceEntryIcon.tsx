@@ -38,7 +38,7 @@ export function WorkspaceEntryTooltip(props: {
       <TooltipPath>{props.label ?? props.path}</TooltipPath>
       {metadata?.byteLength === undefined
         ? null
-        : ` – ${formatAttachmentSize(metadata.byteLength, messages, locale)}`}
+        : ` · ${formatAttachmentSize(metadata.byteLength, messages, locale)}`}
     </>
   );
 }

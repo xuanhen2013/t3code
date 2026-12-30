@@ -256,7 +256,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }
     if (surface.kind === "thread") {
       const kind = sideThreadKindOf(
-        readThreadShell(scopeThreadRef(activeThreadRef.environmentId, surface.threadId)),
+        readThreadShell(scopeThreadRef(activeThreadRef.environmentId, surface.threadId))?.source,
       );
       // A thread with no composer, or one not known yet, takes focus as any other tab does.
       requestWorkspaceFocus(

@@ -1759,6 +1759,18 @@ function reviewButtons(step: Element) {
   );
 }
 
+async function expectReadOnlyReviewPane(pane: ReturnType<typeof page.getByTestId>) {
+  const bar = pane.element().querySelector<HTMLElement>('[data-chat-composer-overlay="true"]');
+  expect(bar).not.toBeNull();
+  expect(bar!.textContent).toContain("独立运行");
+  expect(pane.element().querySelector('[contenteditable="true"]')).toBeNull();
+  await vi.waitFor(() => expect(bar!.textContent).toContain("工作中"));
+  await expect.element(page.elementLocator(bar!)).toBeVisible();
+  await expect
+    .element(pane.getByRole("button", { name: "停止子智能体", exact: true }))
+    .toBeVisible();
+}
+
 function reportReviewThread(id: string, title: string) {
   const thread = chineseThread(id, title);
   const requests = [
@@ -1894,7 +1906,35 @@ it("streams both plan reviewers and opens their real threads beside the conversa
   const pane = page.getByTestId("side-thread-pane");
   await expect.element(pane).toHaveAttribute("data-side-chat-pane", carbonThread.id);
   await expect.element(pane.getByText("已确认权限边界，正在检查导出范围。")).toBeVisible();
+  await expectReadOnlyReviewPane(pane);
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+
+  await pane.getByRole("button", { name: "在主视图中打开" }).click();
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${carbonThread.id}`),
+  );
+  await expect.element(page.getByText("已确认权限边界，正在检查导出范围。")).toBeVisible();
+  const mainBar = document.querySelector<HTMLElement>('[data-chat-composer-overlay="true"]');
+  expect(mainBar?.textContent).toContain("独立运行");
+  expect(document.querySelector('[contenteditable="true"]')).toBeNull();
+  await page.elementLocator(mainBar!).getByRole("button", { name: "打开父会话" }).click();
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`),
+  );
+  await act(() =>
+    updateExecutionActivity(
+      astraThread,
+      "已核对预览数据，正在检查下载一致性。",
+      "activity-after-main-view",
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 0).textContent).toContain(
+      "已核对预览数据，正在检查下载一致性。",
+    ),
+  );
+  await userEvent.click(reviewButtons(progressStep(progress.element(), 0))[0]!);
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", carbonThread.id);
 
   await pane.getByRole("button", { name: "返回子智能体列表" }).click();
   const agents = page.getByTestId("thread-subagents-panel");
@@ -1910,6 +1950,7 @@ it("streams both plan reviewers and opens their real threads beside the conversa
   await userEvent.click(reviewButtons(progressStep(progress.element(), 0))[1]!);
   await expect.element(pane).toHaveAttribute("data-side-chat-pane", astraThread.id);
   await expect.element(pane.getByText("已核对预览数据，正在检查下载一致性。")).toBeVisible();
+  await expectReadOnlyReviewPane(pane);
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
 
   await page.getByRole("button", { name: "切换会话详情面板" }).first().click();
@@ -1962,6 +2003,7 @@ it("shows live code-review activity and the skipped developer model without mobi
     statusReason: { code: "reviewing" },
     badge: { color: "blue", needsAttention: false, round: 2, maxRounds: 2 },
     latestSnapshot: candidate,
+    localChecks: [reviewCheck()],
     card: { ...taskCard, title: "预览并导出项目周报" },
     config: {
       ...taskLoopRun(source.id).config,
@@ -1987,6 +2029,9 @@ it("shows live code-review activity and the skipped developer model without mobi
   await expect.element(progress.getByRole("status")).toHaveTextContent("正在交叉审查改动");
   await vi.waitFor(() => {
     const review = progressStep(progress.element(), 3);
+    const checks = progressStep(progress.element(), 2);
+    expect(checks.getAttribute("data-state")).toBe("done");
+    expect(checks.textContent).toContain("本地检查通过");
     for (const text of ["Carbon", "Astra", "正在检查导出时的项目权限。", "与开发模型相同，已跳过"])
       expect(review.textContent).toContain(text);
     expect(reviewButtons(review)).toHaveLength(1);
@@ -1999,7 +2044,15 @@ it("shows live code-review activity and the skipped developer model without mobi
   const pane = page.getByTestId("side-thread-pane");
   await expect.element(pane).toHaveAttribute("data-side-chat-pane", carbonThread.id);
   await expect.element(pane.getByText("正在核对下载前的权限校验。")).toBeVisible();
+  await expectReadOnlyReviewPane(pane);
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+
+  await pane.getByRole("button", { name: "停止子智能体", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "thread.stop", threadId: carbonThread.id }),
+    ),
+  );
 
   await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, source.id)));
   await page.viewport(390, 844);

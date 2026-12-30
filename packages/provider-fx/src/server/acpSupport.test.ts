@@ -40,6 +40,20 @@ describe("fx permission prompts", () => {
       ),
       "ask",
     );
+    const plan = ProviderAdapterRuntimePolicy.make({
+      runtimeMode: "auto",
+      interactionMode: "plan",
+      cwd: "/work",
+    });
+    for (const kind of ["edit", "delete", "move", "execute"] as const) {
+      assert.equal(
+        fxPermissionDisposition(plan, {
+          ...editRequest,
+          toolCall: { ...editRequest.toolCall, kind },
+        }),
+        "deny",
+      );
+    }
   });
 
   it("answers Full access prompts itself unless an explicit policy confines them", () => {

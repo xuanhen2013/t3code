@@ -40,7 +40,7 @@ export function settingsScopeEnvironmentLabel(
   environments: readonly ScopeEnvironment[],
 ) {
   const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
-  return secondary ? `${primary} – ${secondary}` : primary;
+  return secondary ? `${primary} · ${secondary}` : primary;
 }
 
 export function countProjectDisplayNames(
@@ -64,7 +64,7 @@ export function settingsScopeProjectMachines(
     const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
     const address =
       secondary || (includeAddresses ? settingsScopeEnvironmentAddress(environment) : "");
-    return includeAddresses || address ? `${primary} – ${address}` : primary;
+    return includeAddresses || address ? `${primary} · ${address}` : primary;
   });
   return Array.from(new Set(machines));
 }

@@ -22,6 +22,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2Command,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
@@ -123,6 +124,336 @@ const liveSessionAdapter: typeof adapter = {
     ),
 };
 const layerLiveSessionTest = makeTestLayer(undefined, liveSessionAdapter);
+
+it.effect.each(["system-plan", "provider-native"] as const)(
+  "refuses follow-ups, queued work and approvals on a read-only %s child",
+  (kind) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const parentId = ThreadId.make(`thread:readonly-parent:${kind}`);
+      const threadId = ThreadId.make(`thread:readonly-child:${kind}`);
+      const projectId = ProjectId.make(`project:readonly:${kind}`);
+      const sessionId = ProviderSessionId.make(`session:readonly:${kind}`);
+      const now = yield* DateTime.now;
+      const create = (id: ThreadId) => ({
+        type: "thread.create" as const,
+        commandId: CommandId.make(`create:${id}`),
+        threadId: id,
+        projectId,
+        title: "Read-only test",
+        modelSelection,
+        runtimeMode: "approval-required" as const,
+        interactionMode: "plan" as const,
+        branch: null,
+        worktreePath: null,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+      });
+      yield* orchestrator.dispatch(create(parentId));
+      yield* orchestrator.dispatch(create(threadId));
+      const message = (id: string, mode: "start_immediately" | "queue_after_active") => ({
+        type: "message.dispatch" as const,
+        commandId: CommandId.make(`${kind}:${id}`),
+        threadId,
+        messageId: MessageId.make(`${kind}:${id}`),
+        text: id,
+        attachments: [],
+        dispatchMode: { type: mode },
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+      });
+      yield* orchestrator.dispatch(message("first", "start_immediately"));
+      yield* orchestrator.dispatch(message("queued", "queue_after_active"));
+      const before = yield* projections.getThreadProjection(threadId);
+      const active = before.runs.find((run) => run.status !== "queued")!;
+      const queued = before.runs.find((run) => run.status === "queued")!;
+      assert.isDefined(active);
+      assert.isDefined(queued);
+      yield* projections.apply({
+        id: EventId.make(`mark-readonly:${kind}`),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...before.thread,
+          lineage: {
+            parentThreadId: parentId,
+            rootThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+          createdBy: kind === "system-plan" ? "system" : "agent",
+          creationSource: kind === "system-plan" ? "server" : "provider",
+        },
+      });
+      yield* projections.apply({
+        id: EventId.make(`session:readonly:${kind}`),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      for (const name of ["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]) {
+        yield* projections.apply({
+          id: EventId.make(`request:${kind}:${name}`),
+          type: "runtime-request.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make(`${kind}:${name}`),
+            nodeId: NodeId.make(`${kind}:${name}`),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: sessionId,
+              supportsFeedback: false,
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        });
+      }
+      const commands: ReadonlyArray<OrchestrationV2Command> = [
+        message("user-followup", "start_immediately"),
+        {
+          ...message("system-followup", "start_immediately"),
+          createdBy: "system",
+          creationSource: "server",
+        },
+        {
+          ...message("steer", "start_immediately"),
+          dispatchMode: { type: "steer_active", targetRunId: active.id },
+        },
+        ...(kind === "system-plan"
+          ? [
+              {
+                type: "thread.interaction-mode.set" as const,
+                commandId: CommandId.make(`${kind}:leave-plan`),
+                threadId,
+                interactionMode: "default" as const,
+              },
+            ]
+          : []),
+        { type: "queue.resume", commandId: CommandId.make(`${kind}:resume`), threadId },
+        {
+          type: "queued-run.start",
+          commandId: CommandId.make(`${kind}:start`),
+          threadId,
+          runId: queued.id,
+        },
+        {
+          type: "queued-run.edit",
+          commandId: CommandId.make(`${kind}:edit`),
+          threadId,
+          runId: queued.id,
+          text: "changed",
+        },
+        {
+          type: "queued-run.reorder",
+          commandId: CommandId.make(`${kind}:reorder`),
+          threadId,
+          runId: queued.id,
+          beforeRunId: null,
+        },
+        {
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`${kind}:cancel-queue`),
+          threadId,
+          runId: queued.id,
+        },
+        {
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`${kind}:promote`),
+          threadId,
+          queuedRunId: queued.id,
+          targetRunId: active.id,
+        },
+        ...(["accept", "acceptForSession", "acceptAlways"] as const).map((decision) => ({
+          type: "runtime-request.respond" as const,
+          commandId: CommandId.make(`${kind}:respond:${decision}`),
+          threadId,
+          requestId: RuntimeRequestId.make(`${kind}:${decision}`),
+          decision,
+        })),
+      ];
+      for (const command of commands) {
+        const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(result), command.type);
+        if (Result.isFailure(result)) {
+          assert.equal(
+            result.failure._tag,
+            "OrchestratorSubagentThreadReadOnlyError",
+            command.type,
+          );
+        }
+        assert.deepEqual(yield* outbox.listByCommandId(command.commandId), []);
+      }
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(after.runs, before.runs);
+      assert.deepEqual(after.messages, before.messages);
+      for (const decision of ["decline", "cancel"] as const) {
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${kind}:respond:${decision}`),
+          threadId,
+          requestId: RuntimeRequestId.make(`${kind}:${decision}`),
+          decision,
+        });
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps the initial run and system continuation of a development child while protecting its controls",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parentId = ThreadId.make("thread:system-child-parent");
+      const threadId = ThreadId.make("thread:system-child-development");
+      const projectId = ProjectId.make("project:system-child");
+      const common = {
+        projectId,
+        title: "System child",
+        modelSelection,
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        createdBy: "system" as const,
+        creationSource: "server" as const,
+      };
+      yield* orchestrator.dispatch({
+        ...common,
+        type: "thread.create",
+        commandId: CommandId.make("create:system-child-parent"),
+        threadId: parentId,
+      });
+      yield* orchestrator.dispatch({
+        ...common,
+        type: "thread.create",
+        commandId: CommandId.make("create:system-child-development"),
+        threadId,
+        subagentOfThreadId: parentId,
+        initialMessage: {
+          messageId: MessageId.make("system-child:first"),
+          text: "Implement",
+          attachments: [],
+        },
+      });
+      const initial = yield* projections.getThreadProjection(threadId);
+      assert.lengthOf(initial.runs, 1);
+      assert.deepEqual(
+        initial.messages.map((message) => message.text),
+        ["Implement"],
+      );
+      const send = (name: string) => ({
+        type: "message.dispatch" as const,
+        commandId: CommandId.make(`system-child:${name}`),
+        threadId,
+        messageId: MessageId.make(`system-child:${name}`),
+        text: name,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" as const },
+        createdBy: "system" as const,
+        creationSource: "server" as const,
+      });
+      const commands: ReadonlyArray<OrchestrationV2Command> = [
+        { ...send("user"), createdBy: "user", creationSource: "web" },
+        {
+          ...send("user-steer"),
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "steer_active", targetRunId: initial.runs[0]!.id },
+        },
+        { ...send("agent"), createdBy: "agent", creationSource: "server" },
+        { ...send("mcp"), creationSource: "mcp" },
+        {
+          ...send("queue"),
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        },
+        {
+          type: "queue.resume",
+          commandId: CommandId.make("system-child:resume"),
+          threadId,
+          ...({ createdBy: "system", creationSource: "server" } as const),
+        },
+        {
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("system-child:runtime"),
+          threadId,
+          runtimeMode: "full-access",
+        },
+        {
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make("system-child:interaction"),
+          threadId,
+          interactionMode: "plan",
+        },
+        {
+          type: "thread.model-selection.set",
+          commandId: CommandId.make("system-child:model"),
+          threadId,
+          modelSelection: { ...modelSelection, model: "another-model" },
+        },
+        {
+          type: "provider.switch",
+          commandId: CommandId.make("system-child:provider"),
+          threadId,
+          modelSelection: { instanceId: ProviderInstanceId.make("other"), model: "other-model" },
+        },
+      ];
+      for (const command of commands) {
+        const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+        assert.isTrue(Result.isFailure(result), command.type);
+        if (Result.isFailure(result)) {
+          assert.equal(
+            result.failure._tag,
+            "OrchestratorSubagentThreadReadOnlyError",
+            command.type,
+          );
+        }
+      }
+      const now = yield* DateTime.now;
+      const first = initial.runs[0]!;
+      yield* projections.apply({
+        id: EventId.make("system-child:first-completed"),
+        type: "run.updated",
+        threadId,
+        runId: first.id,
+        occurredAt: now,
+        payload: { ...first, status: "completed", completedAt: now },
+      });
+      yield* orchestrator.dispatch(send("system-continuation"));
+      const continued = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(
+        continued.messages.map((message) => message.text),
+        ["Implement", "system-continuation"],
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("system-child:stop"),
+        threadId,
+      });
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>
@@ -2815,6 +3146,11 @@ it.effect("creates server-owned subagent lineage only under an active same-proje
       ...create(childId),
       launchedFrom: { threadId: parentId },
       subagentOfThreadId: parentId,
+      initialMessage: {
+        messageId: MessageId.make("server-subagent:first"),
+        text: "Review",
+        attachments: [],
+      },
     };
     yield* orchestrator.dispatch(child);
     const childThread = yield* projections.getThread(childId);
@@ -2825,6 +3161,17 @@ it.effect("creates server-owned subagent lineage only under an active same-proje
     });
     assert.isNull(childThread.forkedFrom);
     assert.deepEqual(childThread.launchedFrom, { threadId: parentId });
+    const initial = yield* projections.getThreadRecords(childId, ["messages", "runs"]);
+    assert.lengthOf(initial.runs, 1);
+    assert.deepEqual(
+      initial.messages.map((message) => message.text),
+      ["Review"],
+    );
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("server-subagent:stop"),
+      threadId: childId,
+    });
 
     yield* orchestrator.dispatch({
       ...create(grandchildId),

@@ -234,10 +234,10 @@ function SortableRouteRow({
         {address !== null ? (
           <p className="truncate text-2xs text-muted-foreground">
             {address}
-            {isLearned(route) ? ` – ${gt`found automatically`}` : ""}
+            {isLearned(route) ? ` · ${gt`found automatically`}` : ""}
             {isPairedOverConnect(route) ? (
               <>
-                {" – "}
+                {" · "}
                 <SharedTooltipTrigger
                   render={<span />}
                   label={<T>Removed when you sign out of T3 Connect or switch accounts.</T>}

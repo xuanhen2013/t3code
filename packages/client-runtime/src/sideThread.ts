@@ -1,29 +1,35 @@
-import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  isReadOnlySubagentThread,
+  type OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
 import type { SideThreadOpenTarget } from "@t3tools/contracts/settings";
 
 /**
  * A thread that opens beside the one you are in. `linked` lives on a linked environment this client
  * has no connection to; the others are threads of a connected environment.
  */
-export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "linked";
+export type SideThreadKind =
+  | "side-chat"
+  | "subagent"
+  | "provider-subagent"
+  | "review-subagent"
+  | "linked";
 
-/**
- * Which side thread `thread` is, or null for a thread that opens like any other. A row that does
- * not carry how the thread was created cannot tell a provider's own subagent from the app's.
- */
+/** Use the wire shell or projection, which both carry the child's origin and interaction mode. */
 export function sideThreadKindOf(
   thread:
-    | (Pick<OrchestrationV2AppThread, "lineage"> &
-        Partial<Pick<OrchestrationV2AppThread, "creationSource">>)
+    | Pick<OrchestrationV2AppThread, "lineage" | "creationSource" | "createdBy" | "interactionMode">
     | null
     | undefined,
 ): Exclude<SideThreadKind, "linked"> | null {
   if (!thread) return null;
+  if (isReadOnlySubagentThread(thread)) {
+    return thread.creationSource === "provider" ? "provider-subagent" : "review-subagent";
+  }
   if (thread.lineage.sideChat === true && thread.lineage.parentThreadId !== null) {
     return "side-chat";
   }
-  if (thread.lineage.relationshipToParent !== "subagent") return null;
-  return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+  return thread.lineage.relationshipToParent === "subagent" ? "subagent" : null;
 }
 
 export type SideThreadComposer =
@@ -40,6 +46,7 @@ export function sideThreadComposer(kind: SideThreadKind): SideThreadComposer {
     case "linked":
       return "read-only-connect";
     case "provider-subagent":
+    case "review-subagent":
       return "read-only";
     case "side-chat":
     case "subagent":

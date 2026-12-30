@@ -1974,8 +1974,8 @@ describe("ChatMarkdown inline code paths of another OS", () => {
   it.each([
     // Unlinked `C:\…` code does not make a chip with the same name show its folder.
     { host: "host-linux", labels: ["app.ts"] },
-    { host: "host-windows", labels: ["app.ts – ci/src", "app.ts – project/src"] },
-    { host: "host-older", labels: ["app.ts – ci/src", "app.ts – project/src"] },
+    { host: "host-windows", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+    { host: "host-older", labels: ["app.ts · ci/src", "app.ts · project/src"] },
   ])("names chips on $host: $labels", async ({ host, labels }) => {
     setup();
     await using screen = await renderText("See `C:\\ci\\src\\app.ts` and `src/app.ts`.", {

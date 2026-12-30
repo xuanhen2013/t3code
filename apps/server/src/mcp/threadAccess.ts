@@ -5,6 +5,7 @@ import type {
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   isProviderNativeSubagentThread,
+  isSystemSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -264,20 +265,22 @@ export const assertTargetWithinLimits = (
     ),
   );
 
-/** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
+/** Refuse sends to managed children before dispatch or an attachment claim. */
 export const assertSendableThread = (
-  target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
+  target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource" | "createdBy">,
   callerId: ThreadId | undefined,
 ) =>
-  isProviderNativeSubagentThread(target)
+  isProviderNativeSubagentThread(target) || isSystemSubagentThread(target)
     ? Effect.fail(
         new OrchestratorMcpFailure({
           code: "thread_not_sendable",
-          message: orchestratorMcpReadOnlySubagentSend({
-            threadId: target.id,
-            parentThreadId: target.lineage.parentThreadId,
-            callerIsParent: callerId === target.lineage.parentThreadId,
-          }),
+          message: isSystemSubagentThread(target)
+            ? "This subagent is managed by the server and cannot receive messages from other threads."
+            : orchestratorMcpReadOnlySubagentSend({
+                threadId: target.id,
+                parentThreadId: target.lineage.parentThreadId,
+                callerIsParent: callerId === target.lineage.parentThreadId,
+              }),
         }),
       )
     : Effect.void;

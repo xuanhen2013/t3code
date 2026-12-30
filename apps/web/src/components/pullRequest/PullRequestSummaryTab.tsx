@@ -170,7 +170,7 @@ function CommentIdentity({
         label={
           <>
             {formatFullTimestamp(comment.createdAt, timestampFormat)}
-            {url ? ` – ${gt`Open comment on host`}` : ""}
+            {url ? ` · ${gt`Open comment on host`}` : ""}
           </>
         }
       >

@@ -1654,7 +1654,7 @@ function PullRequestCodeTab({
             {hiddenTestFilesLabel !== null && (files.length > 0 || nextCursor !== null) ? (
               <span className="hidden items-center gap-1.5 @2xl:flex">
                 <span aria-hidden className="text-muted-foreground/50">
-                  –
+                  ·
                 </span>
                 <Button
                   type="button"

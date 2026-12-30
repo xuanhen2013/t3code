@@ -99,7 +99,7 @@ export function UsageProviderSettings({
               name={name}
               detail={
                 <>
-                  {usageSourceKindLabel(source.kind, m)} – <bdi dir="ltr">{source.url}</bdi>
+                  {usageSourceKindLabel(source.kind, m)} · <bdi dir="ltr">{source.url}</bdi>
                 </>
               }
               problem={

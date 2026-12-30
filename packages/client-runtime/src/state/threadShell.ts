@@ -7,7 +7,7 @@ import {
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
   isListedThreadLineage,
-  isProviderNativeSubagentThread,
+  isReadOnlySubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -175,12 +175,11 @@ const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest |
 const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
   backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
 
-/** Provider-native
-    subagents ask on their parent, so they are skipped. */
+/** Read-only children cannot offer interactive requests on the parent either. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (
     (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
-    isProviderNativeSubagentThread(thread)
+    isReadOnlySubagentThread(thread)
   ) {
     return null;
   }

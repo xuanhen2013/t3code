@@ -43,7 +43,7 @@ export default function UserMessageReviewCommentCard({
           {formatWorkspaceRelativePath(comment.filePath, ctx.workspaceRoot)}
         </div>
         <div className="text-2xs text-muted-foreground">
-          {reviewCommentSectionText(sectionTitle, m)} –{" "}
+          {reviewCommentSectionText(sectionTitle, m)} ·{" "}
           {reviewCommentRangeText(comment.rangeLabel, m)}
         </div>
       </div>

@@ -69,6 +69,8 @@ import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  isReadOnlySubagentThread,
+  isSystemSubagentThread,
   OrchestrationV2Command,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
@@ -425,7 +427,7 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
   { commandId: CommandId, threadId: ThreadId },
 ) {
   override get message(): string {
-    return "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
+    return "This subagent is managed by its provider or the server. Use the parent thread instead.";
   }
 }
 
@@ -5963,9 +5965,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
-      isProviderNativeSubagentThread(thread)
+      (command.type === "thread.pull-request.watch" &&
+        command.watching &&
+        isProviderNativeSubagentThread(thread)) ||
+      (isSystemSubagentThread(thread) &&
+        (command.type === "thread.runtime-mode.set" ||
+          command.type === "thread.interaction-mode.set" ||
+          command.type === "thread.model-selection.set" ||
+          command.type === "provider.switch"))
     ) {
       return yield* new OrchestratorSubagentThreadReadOnlyError({
         commandId: command.commandId,
@@ -9199,18 +9206,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
-  // Providers own native subagent conversations; messages cannot target them, and adapters ask questions on the parent.
-  const refuseNativeSubagentMessage = Effect.fnUntraced(function* (
-    command: Pick<OrchestrationV2Command, "commandId"> & { readonly threadId: ThreadId },
+  const readCommandThread = (threadId: ThreadId) =>
+    projectionStore
+      .getThread(threadId)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  // Only the server can continue a development child. Queue controls have no trusted sender.
+  const requireMessageTarget = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly threadId: ThreadId }>,
+    current?: OrchestrationV2AppThread,
   ) {
-    const thread = yield* projectionStore
-      .getThread(command.threadId)
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-        ),
-      );
-    if (isProviderNativeSubagentThread(thread)) {
+    const thread = current ?? (yield* readCommandThread(command.threadId));
+    if (
+      isReadOnlySubagentThread(thread) ||
+      (isSystemSubagentThread(thread) &&
+        (command.type !== "message.dispatch" ||
+          command.createdBy !== "system" ||
+          command.creationSource !== "server"))
+    ) {
       return yield* new OrchestratorSubagentThreadReadOnlyError({
         commandId: command.commandId,
         threadId: command.threadId,
@@ -9318,6 +9331,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             omitOlderCompletedRuns: "dispatch",
           },
     );
+    // Internal wakes and answers enter here without a top-level message.dispatch command.
+    if (!options?.createsThread && projection.thread.lineage.relationshipToParent === "subagent") {
+      yield* requireMessageTarget(command, projection.thread);
+    }
     // An answer declined as a steer comes back as a follow-up of its stored message.
     const askedOn =
       options?.askingProviderThreadId ??
@@ -14395,6 +14412,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      if (
+        command.decision !== "decline" &&
+        command.decision !== "cancel" &&
+        isReadOnlySubagentThread(yield* readCommandThread(command.threadId))
+      ) {
+        return yield* new OrchestratorSubagentThreadReadOnlyError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+        });
+      }
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
         .pipe(
@@ -20000,6 +20027,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     const startsQueuedRun = yield* Ref.make(false);
+    if (
+      command.type === "queued-run.start" ||
+      command.type === "queued-run.reorder" ||
+      command.type === "queued-run.edit" ||
+      command.type === "queued-run.cancel" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "queue.resume"
+    ) {
+      yield* requireMessageTarget(command);
+    }
     switch (command.type) {
       case "thread.create": {
         yield* dispatchThreadCreate(command, events, launcher);
@@ -20335,7 +20372,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         if (continuation !== undefined) {
-          const thread = yield* refuseNativeSubagentMessage(command);
+          const thread = yield* requireMessageTarget(command);
           yield* refuseMovedThread(command, thread.handoff);
         }
         yield* dispatchThreadMutation(command, events, effects);
@@ -20365,7 +20402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
       case "message.dispatch": {
-        const thread = yield* refuseNativeSubagentMessage(command);
+        const thread = yield* requireMessageTarget(command);
         yield* refuseMovedThread(command, thread.handoff);
         const guestSend =
           command.guestMessageId === undefined

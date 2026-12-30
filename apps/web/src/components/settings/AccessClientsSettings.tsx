@@ -732,7 +732,7 @@ function PlaceRow(props: {
           {props.details}
           {props.scopes.length === 0 ? null : (
             <>
-              <span aria-hidden> – </span>
+              <span aria-hidden> · </span>
               <AccessScopeSummary scopes={props.scopes} label={gt`Client scopes`} />
             </>
           )}

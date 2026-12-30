@@ -279,12 +279,12 @@ export function verifiedHostRequestCode(request: RelayHostRequest): string | nul
   return hostRequestCode(request);
 }
 
-/** Where the relay saw the request come from, e.g. `Berlin, DE – Hetzner`. */
+/** Where the relay saw the request come from, e.g. `Berlin, DE · Hetzner`. */
 export function hostRequestObservedLabel(request: RelayHostRequest): string | null {
   const observed = request.observed;
   if (!observed) return null;
   const place = [observed.city, observed.country].filter(Boolean).join(", ");
-  return [place, observed.asOrganization].filter(Boolean).join(" – ") || null;
+  return [place, observed.asOrganization].filter(Boolean).join(" · ") || null;
 }
 
 function requireClerkToken(

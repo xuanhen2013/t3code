@@ -86,8 +86,8 @@ it("lists each issues-capable project separately, keeping scratch and selected p
     selected: { environmentId: offline, projectId: ProjectId.make("p4") },
   });
   expect(choices.map((project) => [project.environmentId, project.id, project.title])).toEqual([
-    [local, "p1", "app – MacBook – /work/app-a"],
-    [local, "p2", "app – MacBook – /work/app-b"],
+    [local, "p1", "app · MacBook · /work/app-a"],
+    [local, "p2", "app · MacBook · /work/app-b"],
     [offline, "p4", "legacy"],
     [local, "scratch", "No project"],
   ]);

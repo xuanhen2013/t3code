@@ -16,6 +16,8 @@ import {
 } from "./baseSchemas.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
+  isReadOnlySubagentThread,
+  isSystemSubagentThread,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
@@ -51,6 +53,46 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("distinguishes system and read-only subagent threads from ordinary threads", () => {
+    const base = {
+      lineage: { relationshipToParent: "subagent" as const },
+      createdBy: "system" as const,
+      creationSource: "server" as const,
+      interactionMode: "plan" as const,
+    };
+    const cases = [
+      { thread: base, system: true, readOnly: true },
+      { thread: { ...base, interactionMode: "default" as const }, system: true, readOnly: false },
+      { thread: { ...base, creationSource: "provider" as const }, system: true, readOnly: true },
+      {
+        thread: {
+          ...base,
+          createdBy: "agent" as const,
+          creationSource: "provider" as const,
+          interactionMode: "default" as const,
+        },
+        system: false,
+        readOnly: true,
+      },
+      { thread: { ...base, createdBy: "agent" as const }, system: false, readOnly: false },
+      { thread: { ...base, creationSource: "mcp" as const }, system: true, readOnly: true },
+      {
+        thread: { ...base, lineage: { relationshipToParent: "fork" as const } },
+        system: false,
+        readOnly: false,
+      },
+      {
+        thread: { ...base, lineage: { relationshipToParent: null } },
+        system: false,
+        readOnly: false,
+      },
+    ];
+    for (const { thread, system, readOnly } of cases) {
+      expect(isSystemSubagentThread(thread)).toBe(system);
+      expect(isReadOnlySubagentThread(thread)).toBe(readOnly);
+    }
+  });
+
   it("preserves trailing spaces in picked repository paths", () => {
     const codec = Schema.toCodecJson(OrchestrationV2ThreadLaunchWorkspaceStrategy);
     const decode = Schema.decodeUnknownSync(codec);

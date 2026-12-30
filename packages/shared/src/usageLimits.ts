@@ -444,7 +444,7 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
     key,
     label:
       presentations.size > 1 && environmentLabels.size === 1
-        ? `${[...environmentLabels][0]} – ${source.label}`
+        ? `${[...environmentLabels][0]} · ${source.label}`
         : source.label,
   }));
 }
@@ -572,7 +572,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   for (const [environmentId, presentation] of presentations) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       const sourceLabel = labelEnvironment
-        ? `${presentation.entry.target.label} – ${source.label}`
+        ? `${presentation.entry.target.label} · ${source.label}`
         : source.label;
       for (const account of source.accounts) {
         if (limitsNotice(account.usageLimits) !== null) continue;
@@ -716,7 +716,7 @@ function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "
 } {
   // Older servers separate the family with a dot. The primary family now omits its name.
   const label = window.label.trim().toLowerCase();
-  const labelGroup = label.match(/^(.+?)(?: [·–] .+| session| weekly)$/)?.[1]?.trim();
+  const labelGroup = label.match(/^(.+?)(?: · .+| session| weekly)$/)?.[1]?.trim();
   const idPrefix = window.id.match(/^(.+)-[^-]+$/)?.[1]?.toLowerCase();
   const key =
     idPrefix ?? (labelGroup !== "antigravity" ? labelGroup : null) ?? window.id.toLowerCase();
@@ -1009,7 +1009,7 @@ export function collectLimitNotices(
   copy: LimitNoticeCopy = DEFAULT_LIMIT_NOTICE_COPY,
 ): readonly string[] {
   const label = (environmentLabel: string, subject: string) =>
-    presentations.size > 1 ? `${environmentLabel} – ${subject}` : subject;
+    presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
   const notices = new Set<string>();
   // A failed hub read needs no notice when another report already shows the account's row.
   const failedAccounts = unshownFailedHubAccounts(presentations);
@@ -1050,7 +1050,7 @@ export function collectLimitNotices(
         const name = failedAccounts.get(account);
         if (name === undefined) continue;
         const notice = limitsNotice(account.usageLimits, copy);
-        notices.add(`${label(environmentLabel, source.label)} – ${name}: ${notice}`);
+        notices.add(`${label(environmentLabel, source.label)} · ${name}: ${notice}`);
       }
     }
   }
@@ -1381,7 +1381,7 @@ export function collectProviderUsageLimits(
       accounts.push({
         id: `${source.id}:${account.id}`,
         driver: account.driver,
-        label: `${source.label} – ${hubAccountName(account)}`,
+        label: `${source.label} · ${hubAccountName(account)}`,
         sourceLabel: "CLI Proxy",
         ...(account.usageLimits.resetCredits?.nextCreditId
           ? {

@@ -2016,6 +2016,46 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("rejects ACP mutation requests directly while the active turn is in plan mode", () =>
+    Effect.gen(function* () {
+      const outcomes: Array<unknown> = [];
+      const reg = yield* openRegistryHarness({
+        continuationEnabled: false,
+        runtime: {
+          onPrompt: Effect.fn("planPermissions.onPrompt")(function* (_p, _o, ctrl) {
+            for (const kind of ["edit", "delete", "move", "execute"] as const) {
+              const reply = yield* ctrl.requestPermission({
+                sessionId: ROOT,
+                toolCall: {
+                  toolCallId: `plan-${kind}`,
+                  kind,
+                  title: kind,
+                  status: "pending",
+                  locations: [{ path: "src/a.ts" }],
+                },
+                options: [
+                  { optionId: "allow", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny", name: "Deny", kind: "reject_once" },
+                ],
+              });
+              outcomes.push(reply.outcome);
+            }
+            return END_TURN;
+          }),
+        },
+      });
+      const turn = yield* reg.thread.turn("Plan only", {
+        runtimePolicy: { interactionMode: "plan" },
+      });
+      assert.equal(turn.terminal.status, "completed");
+      assert.deepEqual(
+        outcomes,
+        Array.from({ length: 4 }, () => ({ outcome: "selected", optionId: "deny" })),
+      );
+      assert.deepEqual(reg.harness.requests(), []);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("approves Devin's plan without choosing a bypass option it lists first", () =>
     Effect.gen(function* () {
       let recordedOutcome: unknown;

@@ -46,7 +46,7 @@ it.each([
     name: "inline",
     markdown: "See `C:\\ci\\src\\app.ts`, `c:\\x\\app.ts` and `src/app.ts`.",
     windowsDrivePaths: true,
-    text: "See app.ts – ci/src, app.ts – c:/x and app.ts – repo/src.",
+    text: "See app.ts · ci/src, app.ts · c:/x and app.ts · repo/src.",
   },
   {
     name: "prose",
@@ -58,13 +58,13 @@ it.each([
     name: "prose",
     markdown: "See C:\\ci\\src\\app.ts, c:\\x\\app.ts and `src/app.ts`.",
     windowsDrivePaths: true,
-    text: "See app.ts – ci/src, app.ts – c:/x and app.ts – repo/src.",
+    text: "See app.ts · ci/src, app.ts · c:/x and app.ts · repo/src.",
   },
   {
     name: "explicit link",
     markdown: "See [C:\\ci\\src\\app.ts](file:///C:/ci/src/app.ts) and `src/app.ts`.",
     windowsDrivePaths: false,
-    text: "See app.ts – ci/src and app.ts – repo/src.",
+    text: "See app.ts · ci/src and app.ts · repo/src.",
   },
 ])(
   "handles $name drive paths when windowsDrivePaths is $windowsDrivePaths",

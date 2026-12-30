@@ -18,7 +18,7 @@ const MAX_HIGHLIGHTED_LINE_CHARS = 1_000;
 
 // JavaScript backtracks where ripgrep runs in linear time, and the work multiplies with every
 // quantifier and alternation. One quantifier (not on a group) and three `|` keep a match within
-// about 8×n² steps; other patterns could hang rendering, so they go unhighlighted.
+// about 8·n² steps; other patterns could hang rendering, so they go unhighlighted.
 function backtracksSafely(pattern: string) {
   const unescaped = pattern.replace(/\\./g, "");
   return (

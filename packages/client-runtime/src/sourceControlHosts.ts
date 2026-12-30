@@ -170,7 +170,7 @@ export function sourceControlItemStatus(
   return {
     line: [Option.getOrNull(item.version), sourceControlHostState(cell, resolve)]
       .filter(Boolean)
-      .join(" – "),
+      .join(" · "),
     details,
   };
 }
@@ -221,23 +221,23 @@ export function sourceControlHostStatus({ cells }: SourceControlHostRow, resolve
     const environment = differing.environment.label;
     switch (differing.state) {
       case "ready":
-        return resolve(msg`Mixed – signed in on ${{ environment }}`);
+        return resolve(msg`Mixed · signed in on ${{ environment }}`);
       case "signed-out":
-        return resolve(msg`Mixed – not signed in on ${{ environment }}`);
+        return resolve(msg`Mixed · not signed in on ${{ environment }}`);
       case "off":
-        return resolve(msg`Mixed – turned off on ${{ environment }}`);
+        return resolve(msg`Mixed · turned off on ${{ environment }}`);
       case "missing":
-        return resolve(msg`Mixed – not available on ${{ environment }}`);
+        return resolve(msg`Mixed · not available on ${{ environment }}`);
       case "checking":
         return resolve(msg`Checking ${{ environment }}…`);
       case "unverified":
-        return resolve(msg`Mixed – couldn't verify ${{ environment }}`);
+        return resolve(msg`Mixed · couldn't verify ${{ environment }}`);
       case "failed":
-        return resolve(msg`Mixed – couldn't check ${{ environment }}`);
+        return resolve(msg`Mixed · couldn't check ${{ environment }}`);
     }
   }
   return resolve(
-    msg`Mixed – signed in on ${{ count: cells.filter(({ state }) => state === "ready").length }} of ${{ total: cells.length }}`,
+    msg`Mixed · signed in on ${{ count: cells.filter(({ state }) => state === "ready").length }} of ${{ total: cells.length }}`,
   );
 }
 

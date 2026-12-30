@@ -239,7 +239,7 @@ export function PullRequestStackMenu({
                 View stack #<Var>{stack.number}</Var>, layer <Var>{position}</Var> of{" "}
                 <Var>{stack.layers.length}</Var>
               </T>
-              {notice ? ` – ${notice}` : null}
+              {notice ? ` · ${notice}` : null}
             </>
           }
         />

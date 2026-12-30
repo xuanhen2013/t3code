@@ -210,7 +210,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
             setEditing(null);
             if (alias !== preset.alias) persist({ alias });
           };
-          const label = unavailable ? gt`Unavailable – ${{ model }}` : undefined;
+          const label = unavailable ? gt`Unavailable · ${{ model }}` : undefined;
           return (
             <div
               key={id}

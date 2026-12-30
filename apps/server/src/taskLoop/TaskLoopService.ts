@@ -1,4 +1,4 @@
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { isListedThreadLineage, type OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   TASK_CARD_DETAILS_MAX_LENGTH,
@@ -185,6 +185,8 @@ const make = Effect.gen(function* () {
     if (yield* store.get(id)) return yield* new TaskLoopError({ code: "revision_conflict" });
     const context = yield* agents.source(input.sourceThreadId);
     const { thread, settings, cwd } = context;
+    if (!isListedThreadLineage(thread.lineage))
+      return yield* new TaskLoopError({ code: "permission_denied" });
     const recipe = (yield* store.recipe(thread.projectId))?.config;
     const defaults = {
       ...settings.taskLoopDefaults,

@@ -331,7 +331,7 @@ function DeviceMiniPlayer({
             deviceId={source.deviceId}
             hostId={source.hostId}
             deviceName={device?.name ?? source.name}
-            deviceDescription={`${hostLabel} – ${device?.version ?? source.platform}`}
+            deviceDescription={`${hostLabel} · ${device?.version ?? source.platform}`}
             visible
             viewId={viewId}
             serveSimOnly={host?.kind === "simlock"}

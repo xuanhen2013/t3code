@@ -1075,10 +1075,10 @@ function SpeechModelSummaryRow({
       title={title}
       description={
         <span aria-live="polite">
-          {model.name} – {formatSize(model.size)}
+          {model.name} · {formatSize(model.size)}
           {stateLabel ? (
             <>
-              {" – "}
+              {" · "}
               <span>{stateLabel}</span>
             </>
           ) : null}

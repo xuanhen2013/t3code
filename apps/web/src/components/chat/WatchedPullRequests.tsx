@@ -104,7 +104,7 @@ function WatchedPullRequest({
             <span className="font-medium">{title}</span>
             <span className="text-muted-foreground">
               {link.repository} #{link.number}
-              {pr.title ? ` – ${state.label}` : null}
+              {pr.title ? ` · ${state.label}` : null}
             </span>
             {pr.baseBranch && pr.headBranch ? (
               <span>

@@ -6,5 +6,5 @@ export function modelPresetSummary(preset: ModelPreset): string {
     ...preset.options.map(({ id, value }) =>
       typeof value === "boolean" ? `${id}=${value}` : value,
     ),
-  ].join(" – ");
+  ].join(" · ");
 }

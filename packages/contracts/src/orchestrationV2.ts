@@ -755,6 +755,25 @@ export function isProviderNativeSubagentThread(thread: {
   return thread.lineage.relationshipToParent === "subagent" && thread.creationSource === "provider";
 }
 
+export function isSystemSubagentThread(thread: {
+  readonly lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent">;
+  readonly createdBy: OrchestrationV2AppThread["createdBy"];
+}): boolean {
+  return thread.lineage.relationshipToParent === "subagent" && thread.createdBy === "system";
+}
+
+export function isReadOnlySubagentThread(thread: {
+  readonly lineage: Pick<OrchestrationV2AppThreadLineage, "relationshipToParent">;
+  readonly createdBy: OrchestrationV2AppThread["createdBy"];
+  readonly creationSource: OrchestrationV2AppThread["creationSource"];
+  readonly interactionMode: OrchestrationV2AppThread["interactionMode"];
+}): boolean {
+  return (
+    isProviderNativeSubagentThread(thread) ||
+    (isSystemSubagentThread(thread) && thread.interactionMode === "plan")
+  );
+}
+
 export const IDLE_COMPACTION_TEXT = "/compact";
 
 /**

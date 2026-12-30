@@ -175,7 +175,7 @@ function WindowBar({
         <div
           ref={barRef}
           role="img"
-          aria-label={spend ? `${summary} – ${spend}` : summary}
+          aria-label={spend ? `${summary} · ${spend}` : summary}
           tabIndex={0}
           className="relative h-6 cursor-default rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         />
@@ -186,10 +186,10 @@ function WindowBar({
             <span className="text-foreground">
               {showUsed
                 ? timeLeft !== null
-                  ? gt`${{ used: displayed }}% used – ${{ timeLeft }}% of the window left`
+                  ? gt`${{ used: displayed }}% used · ${{ timeLeft }}% of the window left`
                   : gt`${{ used: displayed }}% used`
                 : timeLeft !== null
-                  ? gt`${{ remaining }}% left – ${{ timeLeft }}% of the window left`
+                  ? gt`${{ remaining }}% left · ${{ timeLeft }}% of the window left`
                   : gt`${{ remaining }}% left`}
             </span>
             {spend ? <span className="tabular-nums">{spend}</span> : null}
@@ -201,7 +201,7 @@ function WindowBar({
             {resetsAt ? (
               <span className="text-muted-foreground">
                 {resetsIn
-                  ? gt`Resets ${{ resetsAt }} – ${{ resetsIn }}`
+                  ? gt`Resets ${{ resetsAt }} · ${{ resetsIn }}`
                   : gt`Resets ${{ resetsAt }}`}
               </span>
             ) : null}

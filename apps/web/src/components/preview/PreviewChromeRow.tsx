@@ -267,7 +267,7 @@ export function PreviewChromeRow({
                 disabled={captureDisabled}
               />
             }
-            label={recording ? gt`Stop recording` : gt`Screenshot – Shift-click to record`}
+            label={recording ? gt`Stop recording` : gt`Screenshot · Shift-click to record`}
           >
             <Camera className={cn(recording && "text-destructive")} />
             {recording ? (

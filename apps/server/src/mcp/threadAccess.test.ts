@@ -16,7 +16,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import { assertSendableThread, assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -35,6 +35,36 @@ const client: McpInvocationContext.McpInvocationScope = {
 
 const linksHint =
   "Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";
+
+it.effect("refuses MCP sends to system and native subagents but allows ordinary threads", () =>
+  Effect.gen(function* () {
+    const parent = ThreadId.make("thread:parent");
+    const shell = liveThreadShell(bareId, { interactionMode: "plan" });
+    const child = {
+      ...shell,
+      lineage: {
+        rootThreadId: parent,
+        parentThreadId: parent,
+        relationshipToParent: "subagent" as const,
+      },
+    };
+    for (const target of [
+      { ...child, createdBy: "system" as const, creationSource: "server" as const },
+      {
+        ...child,
+        createdBy: "system" as const,
+        creationSource: "server" as const,
+        interactionMode: "default" as const,
+      },
+      { ...child, creationSource: "provider" as const },
+    ]) {
+      const error = yield* assertSendableThread(target, parent).pipe(Effect.flip);
+      expect(error.code).toBe("thread_not_sendable");
+    }
+    yield* assertSendableThread(shell, parent);
+    yield* assertSendableThread({ ...child, createdBy: "agent", creationSource: "mcp" }, parent);
+  }),
+);
 
 const makeThreadsLayer = () => {
   const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));

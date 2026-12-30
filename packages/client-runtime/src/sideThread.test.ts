@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   resolveSideThreadOpenTarget,
+  sideThreadComposer,
   sideThreadKindOf,
   sideThreadOpenIntentOf,
 } from "./sideThread.ts";
@@ -33,10 +34,40 @@ describe("sideThreadKindOf", () => {
       { ...lineage({ relationshipToParent: "subagent" }), creationSource: "provider" as const },
       "provider-subagent",
     ],
+    [
+      "a system plan reviewer",
+      {
+        ...lineage({ relationshipToParent: "subagent" }),
+        creationSource: "server" as const,
+        createdBy: "system" as const,
+        interactionMode: "plan" as const,
+      },
+      "review-subagent",
+    ],
     ["a fork", lineage({ relationshipToParent: "fork" }), null],
   ])("classifies %s", (_name, thread, kind) => {
     expect(sideThreadKindOf(thread as Parameters<typeof sideThreadKindOf>[0])).toBe(kind);
   });
+
+  it.each([
+    ["system plan review", "server", "system", "plan", "read-only"],
+    ["native provider subagent", "provider", "agent", "default", "read-only"],
+    ["system execution", "server", "system", "default", "composer"],
+    ["agent plan", "server", "agent", "plan", "composer"],
+  ] as const)(
+    "uses the correct composer for a %s",
+    (_name, creationSource, createdBy, interactionMode, composer) => {
+      const thread = {
+        ...lineage({ relationshipToParent: "subagent" }),
+        creationSource,
+        createdBy,
+        interactionMode,
+      };
+      const kind = sideThreadKindOf(thread);
+      expect(kind).not.toBeNull();
+      expect(sideThreadComposer(kind!)).toBe(composer);
+    },
+  );
 });
 
 describe("resolveSideThreadOpenTarget", () => {

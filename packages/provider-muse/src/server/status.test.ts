@@ -85,6 +85,7 @@ it.layer(NodeServices.layer)("Muse status", (it) => {
         async () => host,
       );
       expect(snapshot.status).toBe("ready");
+      expect(snapshot.supportedInteractionModes).toEqual(["default"]);
       expect(snapshot.message).toBeUndefined();
       expect(snapshot.slashCommands).toEqual([COMPACT_SLASH_COMMAND]);
       expect(snapshot.auth).toEqual({ status: "unknown" });

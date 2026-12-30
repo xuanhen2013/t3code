@@ -688,9 +688,9 @@ export function IssuesPage() {
               <span className="shrink-0">{presentation.providerName}</span>
               <span className="min-w-0 truncate font-normal">
                 {presentation.providerName.toLowerCase() !== group.tracker.host
-                  ? `– ${group.tracker.host} `
+                  ? `· ${group.tracker.host} `
                   : null}
-                –{" "}
+                ·{" "}
                 {gt`${plural(
                   { count: group.tracker.projectCount },
                   {

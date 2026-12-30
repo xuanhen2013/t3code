@@ -116,8 +116,8 @@ export function fxSessionModeForPolicy(
 }
 
 /**
- * In automatic review fx asks only about what it refused itself, so every
- * prompt reaches the user. Full access answers by the shared ACP policy.
+ * In automatic review fx asks only about what it refused itself. Keep
+ * shared denials (including plan writes) and ask about everything else.
  */
 export function fxPermissionDisposition(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -125,7 +125,7 @@ export function fxPermissionDisposition(
 ): AcpPermissionDisposition {
   switch (fxSessionModeForPolicy(policy)) {
     case "auto":
-      return "ask";
+      return acpPermissionDisposition(policy, request) === "deny" ? "deny" : "ask";
     case FX_FULL_ACCESS_MODE_ID:
       return acpPermissionDisposition(policy, request);
     case "ask":

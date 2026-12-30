@@ -51,7 +51,7 @@ export function TriageDraftHero(props: {
           )}
         </SharedTooltipTrigger>
         <span aria-hidden className="text-muted-foreground">
-          –
+          ·
         </span>
         <SharedTooltipTrigger
           render={

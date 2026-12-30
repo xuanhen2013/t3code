@@ -217,7 +217,7 @@ function Separator() {
       data-slot="composer-banner-separator"
       className="mx-1 inline-block flex-none text-muted-foreground/40"
     >
-      –
+      ·
     </span>
   );
 }

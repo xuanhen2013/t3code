@@ -279,7 +279,7 @@ export function fileLinkLabel(
         : undefined,
     ]
       .filter(Boolean)
-      .join(" – ")
+      .join(" · ")
       // macOS stores many names in NFD; compose them for display only.
       .normalize("NFC")
   );
@@ -290,11 +290,11 @@ export function fileLinkLabel(
  * rest is the chip's own: the folder, the `L` before a line, and the column.
  */
 export function fileLinkLabelParts(label: string): Array<{ start: number; end: number }> {
-  const lines = / [·–] L(\d+)(?:–(\d+)|:C\d+)?$/.exec(label);
+  const lines = / · L(\d+)(?:–(\d+)|:C\d+)?$/.exec(label);
   const head = lines ? label.slice(0, lines.index) : label;
-  const folder = head.search(/ [·–] /);
+  const folder = head.indexOf(" · ");
   const parts = [{ start: 0, end: folder === -1 ? head.length : folder }];
-  let at = (lines?.index ?? 0) + " – L".length;
+  let at = (lines?.index ?? 0) + " · L".length;
   for (const line of lines?.slice(1) ?? []) {
     if (!line) continue;
     parts.push({ start: at, end: at + line.length });

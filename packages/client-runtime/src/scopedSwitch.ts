@@ -104,7 +104,7 @@ function mixedSwitchNote(
   const on = targets.filter((target) => target.on);
   const off = targets.filter((target) => !target.on);
   if (on.length === 0 || off.length === 0) return null;
-  if (off.length === 1) return resolve(msg`Mixed – off on ${{ environment: off[0]!.label }}`);
-  if (on.length === 1) return resolve(msg`Mixed – on for ${{ environment: on[0]!.label }}`);
-  return resolve(msg`Mixed – on for ${{ count: on.length }} of ${{ total: targets.length }}`);
+  if (off.length === 1) return resolve(msg`Mixed · off on ${{ environment: off[0]!.label }}`);
+  if (on.length === 1) return resolve(msg`Mixed · on for ${{ environment: on[0]!.label }}`);
+  return resolve(msg`Mixed · on for ${{ count: on.length }} of ${{ total: targets.length }}`);
 }

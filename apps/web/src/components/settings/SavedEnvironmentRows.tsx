@@ -260,7 +260,7 @@ export function SavedBackendListRow({
     enabled && versionMismatch ? (isConnected ? serverVersion : lastKnownVersion) : null,
   ]
     .filter((value): value is string => value !== null)
-    .join(" – ");
+    .join(" · ");
 
   const showUpdateAction =
     enabled &&
@@ -313,7 +313,7 @@ export function SavedBackendListRow({
             </TooltipPopup>
           </Tooltip>
           <span aria-hidden className="shrink-0">
-            –
+            ·
           </span>
           <button
             type="button"
@@ -339,7 +339,7 @@ export function SavedBackendListRow({
             />
           </button>
           <span aria-hidden className="shrink-0">
-            –
+            ·
           </span>
           <button
             type="button"

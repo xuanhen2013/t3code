@@ -126,7 +126,7 @@ function CheckoutWorktreeLayout({
         )}
         {showCheckout ? (
           <span dir="ltr" className="mt-1 block truncate">
-            {member.environmentLabel ?? gt`Environment`} – {member.workspaceRoot}
+            {member.environmentLabel ?? gt`Environment`} · {member.workspaceRoot}
           </span>
         ) : null}
       </p>

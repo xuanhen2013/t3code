@@ -141,7 +141,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
             {effectiveEnvMode === "worktree"
               ? resolveEnvModeLabel("worktree", m)
               : resolveCurrentWorkspaceLabel(activeWorktreePath, m)}
-            {shortcutLabel ? ` – ${shortcutLabel}` : null}
+            {shortcutLabel ? ` · ${shortcutLabel}` : null}
           </>
         }
       >

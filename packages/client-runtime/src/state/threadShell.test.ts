@@ -755,9 +755,36 @@ describe("v2 thread shell lists", () => {
     });
     expect(isThreadWorking(registry.get(parent)!)).toBe(true);
 
+    const readOnlyReview = {
+      ...child,
+      id: ThreadId.make("system-plan-review"),
+      creationSource: "server" as const,
+      createdBy: "system" as const,
+      interactionMode: "plan" as const,
+      pendingRuntimeRequest: approval,
+    };
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
-      threads: [root, child, { ...grandchild, pendingRuntimeRequest: approval }],
+      threads: [root, child, grandchild, readOnlyReview],
+    });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+    expect(registry.get(inputs)).toEqual([]);
+
+    const developer = {
+      ...readOnlyReview,
+      id: ThreadId.make("system-development"),
+      interactionMode: "default" as const,
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, grandchild, readOnlyReview, developer],
+    });
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([developer.id]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, child, { ...grandchild, pendingRuntimeRequest: approval }, readOnlyReview],
     });
     expect(registry.get(parent)?.pendingSubagentRequest).toBe("approval");
     expect(isThreadWorking(registry.get(parent)!)).toBe(false);

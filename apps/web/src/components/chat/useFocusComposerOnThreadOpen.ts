@@ -1,8 +1,12 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isReadOnlySubagentThread } from "@t3tools/contracts/orchestrationV2";
 import { useEffect } from "react";
 
 import { restoreFocusOnThreadEnter } from "../../lib/terminalFocus";
 import { canReturnFocusTo, requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import { readThreadShell } from "../../state/entities";
 
 /** Restores thread focus as soon as the composer mounts. */
 export function useFocusComposerOnThreadOpen(
@@ -24,6 +28,13 @@ export function useFocusComposerOnThreadOpen(
         // Thread pop-outs leave conversation tabs in the main window.
         if (sideChatId && root.ownerDocument === document) {
           if (window.matchMedia("(pointer: coarse)").matches) return;
+          const shell = readThreadShell(
+            scopeThreadRef(threadRef.environmentId, ThreadId.make(sideChatId)),
+          )?.source;
+          if (shell && isReadOnlySubagentThread(shell)) {
+            requestWorkspaceFocus({ area: "panel" });
+            return;
+          }
           const selector = `[data-side-chat-pane="${CSS.escape(sideChatId)}"] [data-workspace-area="composer"] [contenteditable="true"]`;
           const editor = document.querySelector<HTMLElement>(selector);
           if (editor && canReturnFocusTo(editor)) {

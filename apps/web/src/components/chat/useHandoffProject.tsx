@@ -75,7 +75,7 @@ export function useHandoffProject(
           <SelectPopup alignItemWithTrigger={false}>
             {candidates.map((candidate) => (
               <SelectItem key={candidate.id} value={candidate.id}>
-                {candidate.title} – {candidate.workspaceRoot}
+                {candidate.title} · {candidate.workspaceRoot}
               </SelectItem>
             ))}
           </SelectPopup>

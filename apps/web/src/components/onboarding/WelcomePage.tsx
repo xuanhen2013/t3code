@@ -357,7 +357,7 @@ export function WelcomePage({
                 <span />
               ) : (
                 <span className="text-sm text-muted-foreground/60">
-                  {gt`Projects – after your first agent is ready`}
+                  {gt`Projects · after your first agent is ready`}
                 </span>
               )}
               <div className="flex items-center gap-3">

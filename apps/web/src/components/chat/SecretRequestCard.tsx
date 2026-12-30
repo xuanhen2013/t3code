@@ -73,7 +73,7 @@ export function SecretRequestCard(props: {
         wrapLabel
         label={
           <>
-            <bdi dir={textDirection(item.label)}>{item.label}</bdi> – {display.label}
+            <bdi dir={textDirection(item.label)}>{item.label}</bdi> · {display.label}
           </>
         }
       />

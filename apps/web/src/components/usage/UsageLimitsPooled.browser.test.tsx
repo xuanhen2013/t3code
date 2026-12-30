@@ -40,9 +40,9 @@ it("localizes the credit balance and the individual usage tooltip", async () => 
     />,
     { locale: "zh" },
   );
-  await expect.element(screen.getByText("点数余额 – 53,096")).toBeVisible();
-  await screen.getByRole("img", { name: /已用点数 – 25 \/ 100/ }).hover();
-  await expect.element(page.getByText("已用点数 – 25 / 100")).toBeVisible();
+  await expect.element(screen.getByText("点数余额 · 53,096")).toBeVisible();
+  await screen.getByRole("img", { name: /已用点数 · 25 \/ 100/ }).hover();
+  await expect.element(page.getByText("已用点数 · 25 / 100")).toBeVisible();
 });
 
 it("shows and clears credit-only balances in the regular usage display and /usage banner", async () => {
@@ -70,7 +70,7 @@ it("shows and clears credit-only balances in the regular usage display and /usag
       now={Date.parse(checkedAt)}
     />,
   );
-  await expect.element(screen.getByText("Credit balance – 10")).toBeVisible();
+  await expect.element(screen.getByText("Credit balance · 10")).toBeVisible();
   await screen.rerender(<LimitWindows driver={driver} windows={[]} now={Date.parse(checkedAt)} />);
   await expect.element(screen.getByText(/Credit balance|Credits/)).not.toBeInTheDocument();
 

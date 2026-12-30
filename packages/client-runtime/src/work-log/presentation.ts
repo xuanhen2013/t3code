@@ -365,10 +365,10 @@ export function workEntryCommandDescription(entry: WorkLogPresentationEntry, res
   const label = item.description?.trim();
   if (!label) return undefined;
   const status = entry.toolLifecycleStatus;
-  if (status === "declined") return resolve(msg`Declined – ${{ label }}`);
-  if (status === "stopped") return resolve(msg`Stopped – ${{ label }}`);
-  if (status === "inProgress") return resolve(msg`Running – ${{ label }}`);
-  if (workEntryDisplayIndicatesToolFailure(entry)) return resolve(msg`Failed – ${{ label }}`);
+  if (status === "declined") return resolve(msg`Declined · ${{ label }}`);
+  if (status === "stopped") return resolve(msg`Stopped · ${{ label }}`);
+  if (status === "inProgress") return resolve(msg`Running · ${{ label }}`);
+  if (workEntryDisplayIndicatesToolFailure(entry)) return resolve(msg`Failed · ${{ label }}`);
   return label;
 }
 
@@ -559,8 +559,8 @@ export function workEntryFileLabel(
   const action = workEntryFileAction(entry);
   if (!action || !label) return undefined;
   const status = entry.toolLifecycleStatus;
-  if (status === "declined") return resolve(msg`Declined – ${{ path: label }}`);
-  if (status === "stopped") return resolve(msg`Stopped – ${{ path: label }}`);
+  if (status === "declined") return resolve(msg`Declined · ${{ path: label }}`);
+  if (status === "stopped") return resolve(msg`Stopped · ${{ path: label }}`);
   if (status === "failed")
     return action === "create"
       ? resolve(msg`Failed to create ${{ label }}`)
