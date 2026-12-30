@@ -59,14 +59,13 @@ function Progress({ plan }: { plan: TaskPlan }) {
   ].includes(code);
   const development = taskLoopDevelopment(run, recipe.presets);
   let status: string;
-  if (parked && !expanded)
-    status = gt`View execution history (development · checks · independent review)`;
+  if (parked && !expanded) status = gt`View execution history`;
   else if (phase === "completed") status = gt`Execution complete`;
   else if (phase === "awaiting_decision") status = gt`Waiting for your decision`;
   else if (stopped || stopping) status = m(taskLoopReason[code]);
   else if (challenging) status = gt`Cross-checking the plan`;
-  else if (phase === "developing" && development.parallel)
-    status = gt`Developing in parallel · ${{ done: development.done }}/${{ count: development.children.length }} done`;
+  else if (phase === "developing" && development.parallel) status = gt`Developing in parallel`;
+  else if (phase === "developing" && run.reviewOrigin) status = gt`Applying fixes`;
   else if (phase === "reviewing" && (run.reviewerSelections?.length ?? 0) > 1)
     status = gt`Cross-checking changes`;
   else status = m(taskLoopReason[phase === "developing" ? "running" : code]);
@@ -106,6 +105,9 @@ function Progress({ plan }: { plan: TaskPlan }) {
             >
               {status}
             </SharedTooltipTrigger>
+            {phase === "developing" && development.parallel && (
+              <span className="shrink-0 tabular-nums">{gt`${{ done: development.done }}/${{ count: development.children.length }} done`}</span>
+            )}
             {(taskLoopIsRunning(run) || badge.round > 1) && (
               <span className="shrink-0 text-2xs tabular-nums">{gt`Round ${{ round: badge.round }}/${{ max: badge.maxRounds }}`}</span>
             )}
@@ -144,7 +146,7 @@ function Progress({ plan }: { plan: TaskPlan }) {
               {(!development.parallel || run.latestSnapshot) &&
                 (!parked || expanded) &&
                 plan.onDiff &&
-                run.executionThreadId && <ViewChanges plan={plan} />}
+                (run.executionThreadId || run.reviewOrigin) && <ViewChanges plan={plan} />}
               {!parked && phase !== "delivering" && !stopping && (
                 <Button
                   size="compact"

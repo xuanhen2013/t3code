@@ -65,8 +65,9 @@ function PlanQuestions({ plan, panel }: { plan: TaskPlan; panel: boolean }) {
             <legend className="font-medium" dir={textDirection(q.question)}>
               {q.question} <Consensus count={q.consensusCount} />
             </legend>
-            <p className="text-2xs leading-relaxed text-muted-foreground">
-              {q.evidence} · {q.impact}
+            <p className="flex flex-wrap gap-x-3 text-2xs leading-relaxed text-muted-foreground">
+              <bdi>{q.evidence}</bdi>
+              <bdi>{q.impact}</bdi>
             </p>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <RadioGroup
@@ -460,9 +461,7 @@ export function PlanAnalysis({ plan }: { plan: TaskPlan }) {
   const gt = useGT();
   const { run, recipe, busy } = plan;
   const crossReview = (run.reviewerSelections?.length ?? 0) > 1;
-  const reviewer =
-    taskLoopReviewers(run, recipe.presets, "challenge").names ||
-    presetName(recipe, "reviewerPresetId", run.reviewerSelection?.model ?? gt`Reviewer`);
+  const { selected } = taskLoopReviewers(run, recipe.presets, "challenge");
   return (
     <div
       className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card/70 px-3 py-2 text-xs"
@@ -470,7 +469,15 @@ export function PlanAnalysis({ plan }: { plan: TaskPlan }) {
     >
       <ScanSearchIcon className="size-4 shrink-0 text-task-loop" />
       <span>{crossReview ? gt`Cross-checking the plan` : m(taskLoopReason.challenge_started)}</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">{reviewer}</span>
+      <span className="flex min-w-0 flex-1 flex-wrap gap-x-2.5 text-muted-foreground">
+        {selected.length
+          ? selected.map(({ name, selection }) => (
+              <bdi className="truncate" key={JSON.stringify(selection)}>
+                {name}
+              </bdi>
+            ))
+          : presetName(recipe, "reviewerPresetId", gt`Reviewer`)}
+      </span>
       <Button
         size="compact"
         variant="ghost"

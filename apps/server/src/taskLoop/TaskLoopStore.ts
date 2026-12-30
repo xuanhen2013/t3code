@@ -5,6 +5,7 @@ import {
   TaskLoopError,
   TaskLoopProjectRecipe,
   TaskLoopRun,
+  type TaskLoopConfig,
   type TaskLoopEvent,
   type TaskLoopSnapshot,
   type TaskLoopStep,
@@ -40,7 +41,7 @@ interface SaveOptions {
     entries: readonly { path: string; entry: string | null }[];
     note?: string;
   };
-  readonly rememberRecipe?: boolean;
+  readonly rememberRecipe?: boolean | TaskLoopConfig;
   readonly baseCard?: TaskCardContent;
 }
 type Filter = { readonly projectId?: ProjectId };
@@ -205,7 +206,7 @@ const make = Effect.gen(function* () {
     const projectRecipe = options.rememberRecipe
       ? {
           projectId: run.projectId,
-          config: run.config,
+          config: options.rememberRecipe === true ? run.config : options.rememberRecipe,
           updatedAt: run.updatedAt,
         }
       : undefined;
@@ -237,7 +238,7 @@ const make = Effect.gen(function* () {
             old?.workspace &&
             workspace &&
             old.workspace !== workspace &&
-            (old.execution || !execution)
+            (run.reviewOrigin || old.execution || !execution)
           )
             throw new TaskLoopError({ code: "workspace_changed" });
           const preparing =

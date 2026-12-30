@@ -36,7 +36,7 @@ function summary(run: TaskLoopRun, sha: string) {
     run.reviewPanel
       ?.filter((entry) => entry.stage === "review" && entry.status === "succeeded")
       .map((entry) => entry.selection.model)
-      .join(" · ") || run.reviewerSelection!.model;
+      .join(", ") || run.reviewerSelection!.model;
   const checks = (run.localChecks ?? []).map((check) => {
     const result = check.timedOut ? "timed out" : check.passed ? "passed" : "failed";
     return `- ${check.name} (R${check.round}): ${result} (exit ${check.exitCode})`;
@@ -44,17 +44,23 @@ function summary(run: TaskLoopRun, sha: string) {
   const findings = (run.findings ?? []).map((finding) => {
     const resolved = finding.resolvedInRound ? ` in R${finding.resolvedInRound}` : "";
     const note = finding.dispositionNote ? ` (${finding.dispositionNote})` : "";
-    return `- R${finding.round} ${finding.severity} ${finding.path}:${finding.line} ${finding.title} · ${finding.disposition}${resolved}${note}`;
+    return `- R${finding.round} ${finding.severity} ${finding.path}:${finding.line} ${finding.title} (${finding.disposition}${resolved})${note}`;
   });
   return safeText(
     [
       "## " + run.card!.title,
       run.card!.goal,
       "Commit: " + sha,
-      "## Local checks",
+      "## Local checks (" +
+        (run.localChecks ?? []).filter((c) => c.passed).length +
+        "/" +
+        checks.length +
+        " passed)",
       checks.join("\n"),
-      "## Diff review · " + reviewers + " · R" + current.round,
+      "## Diff review (R" + current.round + ")",
+      reviewers,
       current.changedPaths.join(", "),
+      "Findings: " + findings.length,
       findings.join("\n") || "No findings.",
     ].join("\n\n"),
   );
@@ -101,7 +107,7 @@ const localReceipt = Effect.fn("TaskLoopDelivery.localReceipt")(function* (
     treeOid: snapshot.treeOid,
     branch,
     pushedRemote: null,
-    prSummaryMarkdown: target === "local_commit" ? null : summary(run, sha),
+    prSummaryMarkdown: target === "local_commit" && !run.reviewOrigin ? null : summary(run, sha),
     completedAt: DateTime.formatIso(yield* DateTime.now),
   };
 });
@@ -217,7 +223,12 @@ export const makeDelivery = Effect.gen(function* () {
     )
       return yield* failed();
     const git = yield* snapshots.gitAt(manifest.root);
-    yield* snapshots.verify(manifest, run);
+    const { workingPaths } = yield* snapshots.verify(manifest, run);
+    if (!workingPaths.length) {
+      if (run.reviewOrigin !== "branch" || !snapshot.matchesHead) return yield* changed();
+      yield* checkHead(git, branch, manifest.head, snapshot.treeOid);
+      return yield* localReceipt(run, target, branch, manifest.head);
+    }
     const dir = yield* fs
       .makeTempDirectoryScoped({ prefix: "t3-loop-commit-" })
       .pipe(Effect.mapError(failed));
@@ -275,7 +286,7 @@ export const makeDelivery = Effect.gen(function* () {
             ["reset", "-q", snapshot.treeOid, "--pathspec-from-file=-", "--pathspec-file-nul"],
             {
               index: lock,
-              stdin: snapshot.changedPaths.join("\0") + "\0",
+              stdin: workingPaths.join("\0") + "\0",
             },
           );
           yield* snapshots.verify(manifest, run);
@@ -311,13 +322,18 @@ export const makeDelivery = Effect.gen(function* () {
       !snapshot ||
       snapshot.truncated ||
       snapshot.incompleteReason ||
-      snapshot.baseSha !== manifest.head ||
+      snapshot.baseSha !== (manifest.baseSha ?? manifest.head) ||
+      snapshot.headSha !== manifest.head ||
       !run.card ||
       !run.reviewerSelection
     )
       return yield* changed();
     const git = yield* snapshots.gitAt(manifest.root);
-    const sha = yield* checkHead(git, manifest.branch, null, snapshot.treeOid, manifest.head);
+    const existing = run.reviewOrigin === "branch" && snapshot.matchesHead;
+    if (existing) yield* snapshots.verify(manifest, run);
+    const sha = existing
+      ? yield* checkHead(git, manifest.branch, manifest.head, snapshot.treeOid)
+      : yield* checkHead(git, manifest.branch, null, snapshot.treeOid, manifest.head);
     return yield* localReceipt(run, run.config.deliveryTarget, manifest.branch, sha);
   });
 
@@ -336,7 +352,15 @@ export const makeDelivery = Effect.gen(function* () {
     )
       return yield* changed();
     const git = yield* snapshots.gitAt(manifest.root);
-    yield* checkHead(git, receipt.branch, receipt.commitSha, receipt.treeOid, manifest.head);
+    const existing = run.reviewOrigin === "branch" && run.latestSnapshot.matchesHead;
+    if (existing && receipt.commitSha !== manifest.head) return yield* changed();
+    yield* checkHead(
+      git,
+      receipt.branch,
+      receipt.commitSha,
+      receipt.treeOid,
+      existing ? undefined : manifest.head,
+    );
     return receipt;
   });
 

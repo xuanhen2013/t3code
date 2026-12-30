@@ -65,9 +65,12 @@ function LiveActivity({ plan, threadId }: { plan: TaskPlan; threadId: ThreadId }
         (done ? gt`Completed` : gt`Running a subagent`)
       );
     case "dynamic_tool":
-      return [taskLoopPreview(item.toolName), done ? gt`Completed` : gt`Running`]
-        .filter(Boolean)
-        .join(" · ");
+      return (
+        <span className="flex min-w-0 items-baseline gap-x-2.5">
+          <bdi className="truncate font-medium">{taskLoopPreview(item.toolName)}</bdi>
+          <span>{done ? gt`Completed` : gt`Running`}</span>
+        </span>
+      );
     default:
       return waiting;
   }

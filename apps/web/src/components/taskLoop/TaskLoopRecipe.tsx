@@ -11,7 +11,10 @@ import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { reviewerPresets, type TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
 import { useGT, useMessages } from "gt-react";
 import {
-  ArrowRightIcon,
+  ListChecksIcon,
+  ListTreeIcon,
+  PlayIcon,
+  ScanSearchIcon,
   ChevronDownIcon,
   SettingsIcon,
   LockKeyholeIcon,
@@ -22,14 +25,25 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
-import { ComposerControl } from "../chat/ComposerControl";
-import { composerFloatingLayerProps } from "../chat/composerEventScope";
+import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
+import { composerFloatingLayerProps, useComposerMenuProps } from "../chat/composerEventScope";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
+import type { TaskLoopAction } from "./taskLoop.logic";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ReviewerPicker } from "./ReviewerPicker";
-import { modeLabel, targetLabel } from "./taskLoopCopy";
+import { modeLabel, targetLabel, taskLoopReason } from "./taskLoopCopy";
 
 export function useTaskLoopRecipe(input: {
   environmentId: EnvironmentId;
@@ -149,7 +163,7 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
         composer
         presets={presets}
         config={config}
-        locked={locked.has("reviewerPresetIds")}
+        locked={locked.has("reviewerPresetId") || locked.has("reviewerPresetIds")}
         onChange={change}
       />
       {same && (
@@ -253,23 +267,132 @@ export function ManagePresets({
   );
 }
 
+export function TaskLoopMenu({
+  recipe,
+  disabled,
+  canPlan,
+  hasText,
+  reviewOrigin,
+  onStart,
+}: {
+  recipe: Recipe;
+  disabled: boolean;
+  canPlan: boolean;
+  hasText: boolean;
+  reviewOrigin: "working_tree" | "branch" | null;
+  onStart: (action: TaskLoopAction) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const menuProps = useComposerMenuProps();
+  const label = gt`Task loop`;
+  const items = [
+    {
+      action: "challenge",
+      icon: ListChecksIcon,
+      label: gt`Plan task`,
+      hint: canPlan
+        ? gt`Cross-check the plan and wait for your approval.`
+        : m(taskLoopReason.message_unavailable),
+      enabled: canPlan,
+    },
+    {
+      action: "launch",
+      icon: PlayIcon,
+      label: gt({ context: "start a task without planning" })`Start work`,
+      hint: !hasText
+        ? gt`Enter a requirement to start work.`
+        : recipe.config.useWorktree
+          ? gt`Skip planning and run the task on a separate branch.`
+          : gt`Skip planning and run the task in this workspace.`,
+      enabled: hasText,
+    },
+    {
+      action: "review_changes",
+      icon: ScanSearchIcon,
+      label: gt`Review current changes`,
+      hint: !recipe.isGit
+        ? gt`Review requires a Git repository.`
+        : !reviewOrigin
+          ? m(taskLoopReason.no_changes)
+          : reviewOrigin === "branch"
+            ? gt`Skip development and cross-check the commits on this branch.`
+            : gt`Skip development and run checks and cross-review on current changes.`,
+      enabled: !!reviewOrigin,
+    },
+  ] as const;
+  return (
+    <Menu>
+      <MenuTrigger
+        disabled={disabled}
+        render={
+          <ComposerControl
+            size="xs"
+            data-composer-context-control
+            data-testid="task-loop-control"
+            aria-label={label}
+          />
+        }
+      >
+        <ComposerControlIcon
+          icon={ListTreeIcon}
+          size="xs"
+          className="hidden @[420px]/actions:block"
+        />
+        <span data-composer-control-label className="max-w-24 truncate">
+          {label}
+        </span>
+        <ChevronDownIcon aria-hidden="true" data-composer-control-chevron className="size-3" />
+      </MenuTrigger>
+      <MenuPopup align="start" side="top" {...menuProps}>
+        <div className="w-76 max-w-full">
+          {items.map(({ action, icon: Icon, label: title, hint, enabled }) => (
+            <MenuItem
+              key={action}
+              aria-label={title}
+              aria-description={hint}
+              aria-keyshortcuts={action === "challenge" ? "Alt+Shift+K" : undefined}
+              disabled={!enabled}
+              onClick={() => onStart(action)}
+            >
+              <Icon aria-hidden="true" />
+              <span className="grid min-w-0 gap-0.5 py-1">
+                <span>{title}</span>
+                <span className="text-xs leading-4 text-muted-foreground">{hint}</span>
+              </span>
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          <MenuSub>
+            <MenuSubTrigger>
+              <SettingsIcon aria-hidden="true" />
+              {gt`Default models and rules`}
+            </MenuSubTrigger>
+            <MenuSubPopup {...composerFloatingLayerProps}>
+              <div className="w-76 max-w-full p-2">
+                <RecipeFields recipe={recipe} />
+              </div>
+              <MenuSeparator />
+              <ManagePresets environmentId={recipe.environmentId} />
+            </MenuSubPopup>
+          </MenuSub>
+        </div>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export function RecipePopover({
   recipe,
   disabled,
-  direct,
   onResume,
 }: {
   recipe: Recipe;
   disabled?: boolean;
-  direct?: { hasText: boolean; launch: () => void };
   onResume?: () => void;
 }) {
   const gt = useGT();
-  const adjust = direct
-    ? gt`Adjust task settings`
-    : onResume
-      ? gt`Adjust presets`
-      : gt`Advanced settings`;
+  const adjust = onResume ? gt`Adjust presets` : gt`Advanced settings`;
   return (
     <Popover>
       <PopoverTrigger
@@ -277,49 +400,18 @@ export function RecipePopover({
         aria-label={adjust}
         title={adjust}
         render={
-          direct ? (
-            <ComposerControl
-              size="xs"
-              className="w-7 rounded-s-none border-s-border/75 px-0 pointer-coarse:after:min-w-0 sm:w-6"
-            />
-          ) : (
-            <Button type="button" size={onResume ? "compact" : "icon-sm"} variant="ghost-muted" />
-          )
+          <Button type="button" size={onResume ? "compact" : "icon-sm"} variant="ghost-muted" />
         }
       >
-        {direct ? <ChevronDownIcon className="size-3.5" /> : onResume ? adjust : <SettingsIcon />}
+        {onResume ? adjust : <SettingsIcon />}
       </PopoverTrigger>
       <PopoverPopup
         {...composerFloatingLayerProps}
         side={onResume ? "bottom" : "top"}
-        align={direct ? "start" : "end"}
+        align="end"
         width="md"
         padding="compact"
       >
-        {direct && (
-          <div className="mb-2.5 grid gap-1 border-b border-border/70 pb-2.5">
-            <PopoverClose
-              disabled={!direct.hasText}
-              render={
-                <Button
-                  type="button"
-                  size="sm-multiline"
-                  variant="secondary"
-                  data-testid="task-loop-launch"
-                  onClick={direct.launch}
-                />
-              }
-            >
-              <ArrowRightIcon />
-              {gt`Run directly in clean context`}
-            </PopoverClose>
-            {!direct.hasText && (
-              <p className="text-center text-xs text-muted-foreground">
-                {gt`Enter a requirement in the composer to run it directly.`}
-              </p>
-            )}
-          </div>
-        )}
         <RecipeFields recipe={recipe} />
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 border-t border-border/70 pt-1.5">
           <ManagePresets environmentId={recipe.environmentId} />

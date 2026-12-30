@@ -62,8 +62,9 @@ export function Finding({
     <article className="min-w-0 space-y-0.5">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
         {history && (
-          <span className="text-2xs text-muted-foreground">
-            {gt`Round ${{ round: finding.round }}`} · {m(dispositions[finding.disposition])}
+          <span className="inline-flex flex-wrap items-baseline gap-x-2.5 text-2xs text-muted-foreground">
+            <span className="tabular-nums">{gt`Round ${{ round: finding.round }}`}</span>
+            <span className="font-medium">{m(dispositions[finding.disposition])}</span>
           </span>
         )}
         <h4 className="font-medium" dir={textDirection(title)}>

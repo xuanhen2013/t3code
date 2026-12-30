@@ -123,6 +123,7 @@ export function installTaskLoops(
     index: number,
   ) => Partial<TaskLoopRun> = () => ({}),
   holdRefreshedChallengeFeed = false,
+  reviewOrigin: "working_tree" | "branch" = "working_tree",
 ) {
   let runs = [...initialRuns];
   let heldChallengeEvents: TaskLoopRun[] = [];
@@ -281,6 +282,7 @@ export function installTaskLoops(
           created: "sourceThreadId" in input && created(input.sourceThreadId),
         });
         calls.order.push("launch");
+        const directReview = "mode" in input && input.mode === "review_changes";
         const runEffect: Effect.Effect<TaskLoopRun, TaskLoopError> =
           "runId" in input
             ? current(input)
@@ -288,9 +290,24 @@ export function installTaskLoops(
                 Effect.map((id) =>
                   taskLoopRun(input.sourceThreadId, {
                     id,
-                    card: { ...taskCard, goal: input.requirement },
+                    card: directReview
+                      ? {
+                          ...taskCard,
+                          title:
+                            reviewOrigin === "branch"
+                              ? "Review branch changes"
+                              : "Review uncommitted changes",
+                          goal:
+                            "note" in input && input.note ? input.note : "Review current changes",
+                          scope: ["task/closed-loop", "src/source-only.ts"],
+                          nonGoals: [],
+                          codeAnchors: [],
+                          acceptance: ["Check the current changes for defects and regressions."],
+                        }
+                      : { ...taskCard, goal: "requirement" in input ? input.requirement : "" },
                     questions: [],
                     config: { ...taskLoopRun(input.sourceThreadId).config, ...input.config },
+                    ...(directReview ? { reviewOrigin } : {}),
                   }),
                 ),
               );
@@ -299,10 +316,12 @@ export function installTaskLoops(
             const launched: TaskLoopRun = {
               ...run,
               revision: run.revision + 1,
-              phase: "developing",
-              statusReason: { code: "running" },
+              phase: directReview ? "checking" : "developing",
+              statusReason: { code: directReview ? "checking" : "running" },
               badge: { ...run.badge, color: "blue", needsAttention: false },
-              executionThreadId: ThreadId.make(`${run.sourceThreadId}-execution`),
+              executionThreadId: directReview
+                ? null
+                : ThreadId.make(`${run.sourceThreadId}-execution`),
             };
             publish(launched);
             return launched;

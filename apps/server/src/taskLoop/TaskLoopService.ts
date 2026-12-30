@@ -196,11 +196,15 @@ const make = Effect.gen(function* () {
     const available = remembered.filter(known);
     const reviewers =
       remembered.length && !available.length ? defaults : { reviewerPresetIds: available };
-    if ("requirement" in input && input.config) yield* checkDefaults(context, input.config);
+    const reviewing = "mode" in input;
+    if (("requirement" in input || reviewing) && input.config)
+      yield* checkDefaults(context, input.config);
     const requested =
       input.config?.useWorktree ?? recipe?.useWorktree ?? thread.worktreePath !== null;
-    const useWorktree = requested && (yield* agents.canUseWorktree(context.root));
-    if (input.config?.useWorktree && !useWorktree)
+    const useWorktree = reviewing
+      ? !!thread.worktreePath
+      : requested && (yield* agents.canUseWorktree(context.root));
+    if (!reviewing && input.config?.useWorktree && !useWorktree)
       return yield* new TaskLoopError({ code: "workspace_unavailable" });
     const config = {
       developerPresetId:
@@ -237,7 +241,7 @@ const make = Effect.gen(function* () {
       localChecks: [],
       deliveryReceipt: null,
       autoFixCounts: { check: 0, review: 0, total: 0 },
-      allowedTestPaths: "allowedTestPaths" in input ? (input.allowedTestPaths ?? []) : [],
+      allowedTestPaths: "requirement" in input ? (input.allowedTestPaths ?? []) : [],
       projectId: thread.projectId,
       sourceThreadId: thread.id,
       executionThreadId: null,
@@ -256,7 +260,7 @@ const make = Effect.gen(function* () {
       statusReason: { code: "challenge_started" },
       badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 2 },
     };
-    return { run, context };
+    return { run, context, requested };
   });
 
   const suspend = Effect.fn("TaskLoopService.suspend")(function* (
@@ -378,7 +382,11 @@ const make = Effect.gen(function* () {
     input: typeof TaskLoopUpdateCardInput.Type,
   ) {
     const run = yield* current(input);
-    if ((run.phase !== "awaiting_card" && run.phase !== "paused") || run.executionThreadId)
+    if (
+      run.reviewOrigin ||
+      (run.phase !== "awaiting_card" && run.phase !== "paused") ||
+      run.executionThreadId
+    )
       return yield* new TaskLoopError({ code: "invalid_phase" });
     if (input.config && (agents.lockedDefaults.size > 0 || input.config.useWorktree)) {
       const context = yield* agents.source(run.sourceThreadId, run.projectId);
@@ -479,7 +487,9 @@ const make = Effect.gen(function* () {
     yield* checkDefaults(context, run.config);
     if (!run.card || run.questions.some((q) => !q.selectedOptionId && !q.customNote))
       return yield* new TaskLoopError({ code: "unanswered" });
-    const retryRepair = action === "retry" && run.commandId?.startsWith("task-loop:repair:");
+    const retryRepair =
+      (run.reviewOrigin && action !== "launch") ||
+      (action === "retry" && run.commandId?.startsWith("task-loop:repair:"));
     const instructions = retryRepair ? yield* store.repair(run.id) : undefined;
     if (retryRepair && !instructions) return yield* new TaskLoopError({ code: "dispatch_failed" });
     const continuation =
@@ -499,7 +509,10 @@ const make = Effect.gen(function* () {
       : run.worktreePath
         ? yield* agents.checkedWorktree(run.projectId, context.root, run.worktreePath)
         : context.cwd;
-    if (workspace && workspace !== (run.executionThreadId ? cwd : context.cwd))
+    if (
+      (run.reviewOrigin && context.cwd !== cwd) ||
+      (workspace && workspace !== (run.executionThreadId ? cwd : context.cwd))
+    )
       return yield* new TaskLoopError({ code: "workspace_changed" });
     const target = { ...context, cwd };
     const resolved = yield* Effect.result(
@@ -595,10 +608,50 @@ const make = Effect.gen(function* () {
     return yield* store.save(
       yield* transition(pending, "developing", "running"),
       pending.revision,
-      { rememberRecipe: true },
+      { rememberRecipe: !run.reviewOrigin },
     );
   });
   const launch = Effect.fn("TaskLoopService.launch")(function* (input: Launch) {
+    if ("mode" in input) {
+      const { run, context, requested } = yield* begin(input);
+      const { baseline, paths } = yield* snapshots.freezeReview(context.cwd);
+      const { manifest } = baseline;
+      const reviewOrigin = manifest.baseSha === manifest.head ? "working_tree" : "branch";
+      const { note, sourceModels } = yield* agents.reviewContext(context);
+      const title =
+        reviewOrigin === "branch" ? "Review branch changes" : "Review uncommitted changes";
+      const card = sealCard({
+        title: input.title ?? title,
+        goal: input.note
+          ? safeText(input.note).slice(0, TASK_CARD_DETAILS_MAX_LENGTH).trim()
+          : note || title,
+        scope: [
+          boundedText(manifest.branch ?? manifest.head, 256),
+          ...paths
+            .slice(0, 12)
+            .map((path) => boundedText(path, 320).trim())
+            .filter(Boolean),
+        ],
+        nonGoals: [],
+        codeAnchors: [],
+        acceptance: ["Check the current changes for defects and regressions."],
+        deliveryTarget: run.config.deliveryTarget,
+      });
+      return yield* startChecks(
+        {
+          ...run,
+          reviewOrigin,
+          card,
+          branch: manifest.branch,
+          worktreePath: context.thread.worktreePath ? context.cwd : null,
+        },
+        {
+          workspace: context.cwd,
+          baseline: { ...baseline, manifest: { ...manifest, sourceModels } },
+          rememberRecipe: { ...run.config, useWorktree: requested },
+        },
+      );
+    }
     if ("requirement" in input) {
       const { run, context } = yield* begin(input);
       return yield* execute(run, context);
@@ -650,7 +703,7 @@ const make = Effect.gen(function* () {
       run.config.useWorktree && run.worktreePath
         ? yield* agents.checkedWorktree(run.projectId, context.root, run.worktreePath)
         : context.root;
-    if (cwd !== (yield* store.workspace(run.id)))
+    if ((run.reviewOrigin && context.cwd !== cwd) || cwd !== (yield* store.workspace(run.id)))
       return yield* new TaskLoopError({ code: "workspace_changed" });
     return { ...context, cwd };
   });
@@ -662,6 +715,8 @@ const make = Effect.gen(function* () {
     const context = yield* environment(run);
     const selection = yield* Effect.result(agents.resolve(context, run.config, run));
     const token = yield* random.uuidV4();
+    const executionThreadId =
+      run.executionThreadId ?? ThreadId.make("task-loop:" + (yield* random.uuidV4()));
     return yield* advance(run, (latest) => {
       if (automaticReview && latest.config.reviewMode === "manual")
         return park(latest, "manual_review");
@@ -671,6 +726,7 @@ const make = Effect.gen(function* () {
         {
           ...latest,
           ...selection.success,
+          executionThreadId,
           ...(automaticReview
             ? {
                 badge: { ...latest.badge, round: latest.badge.round + 1 },
@@ -749,8 +805,15 @@ const make = Effect.gen(function* () {
     const target = confirmed ?? run.config.deliveryTarget;
     const validRemote =
       target !== "gitee_push" || (yield* Effect.isSuccess(verifyRemote(manifest)));
+    const existing = run.reviewOrigin === "branch" && snapshot.matchesHead;
     const needsConfirmation =
-      !confirmed && (!run.config.useWorktree || !run.worktreePath || context.cwd === context.root);
+      !confirmed &&
+      (existing
+        ? target === "gitee_push"
+        : !!run.reviewOrigin ||
+          !run.config.useWorktree ||
+          !run.worktreePath ||
+          context.cwd === context.root);
     if (needsConfirmation) yield* snapshots.verify(manifest, run);
     const next = yield* advance(run, (latest) => {
       if (
@@ -797,7 +860,9 @@ const make = Effect.gen(function* () {
       if (violations.length)
         return saveStage(captured, "awaiting_decision", "test_protected", options);
       if (!snapshot.changedPaths.length)
-        return saveStage(captured, "completed", "development_completed", options);
+        return latest.reviewOrigin
+          ? saveStage(captured, "awaiting_decision", "no_changes", options)
+          : saveStage(captured, "completed", "development_completed", options);
       return saveStage(captured, "checking", "checking", options);
     });
     if (checking.phase !== "checking") return checking;
@@ -836,7 +901,13 @@ const make = Effect.gen(function* () {
     }
     yield* snapshots.verify(manifest, checked);
     const resolved = yield* Effect.result(
-      agents.resolveReviewers(yield* environment(checked), checked.config, "review", checked),
+      agents.resolveReviewers(
+        yield* environment(checked),
+        checked.config,
+        "review",
+        checked,
+        manifest.sourceModels,
+      ),
     );
     if (Result.isFailure(resolved)) return yield* parkCandidate(checked, "review_failed");
     const { selections, panel } = resolved.success;
@@ -938,7 +1009,7 @@ const make = Effect.gen(function* () {
     run: TaskLoopRun,
     options?: Parameters<typeof store.save>[2],
   ) {
-    const worker = yield* Effect.gen(function* () {
+    const { started, worker } = yield* Effect.gen(function* () {
       // A mode edit can race the handoff from the last child. Accept only the
       // same completed join, and never overtake a pause or cancellation.
       const currentRun =
@@ -985,8 +1056,9 @@ const make = Effect.gen(function* () {
         ),
         Effect.interruptible,
       );
-      return yield* FiberMap.run(workers, run.id, job);
+      return { started, worker: yield* FiberMap.run(workers, run.id, job) };
     }).pipe(dispatchLock.withPermits(1), Effect.uninterruptible);
+    if (run.reviewOrigin && run.revision === 0) return started;
     return yield* Fiber.join(worker);
   });
 
@@ -1011,7 +1083,7 @@ const make = Effect.gen(function* () {
     if (run.phase !== "developing" || !run.executionThreadId || !run.card || hasChildWork(run))
       return yield* new TaskLoopError({ code: "invalid_phase" });
     return yield* startChecks(run, {
-      rememberRecipe: run.statusReason.code === "dispatch_pending",
+      rememberRecipe: !run.reviewOrigin && run.statusReason.code === "dispatch_pending",
     });
   });
 
@@ -1268,6 +1340,7 @@ const make = Effect.gen(function* () {
         "checks_unconfigured",
         "workspace_changed",
         "snapshot_incomplete",
+        "no_changes",
         "commit_failed",
       ].includes(run.statusReason.code) &&
       !run.deliveryReceipt
@@ -1278,6 +1351,7 @@ const make = Effect.gen(function* () {
     if (!run.card) return yield* challenge(run, context);
     if (run.deliveryReceipt?.target === "gitee_push" && !run.deliveryReceipt.pushedRemote)
       return yield* park(run, "push_failed");
+    if (run.reviewOrigin && !run.executionThreadId) return yield* startChecks(run);
     if (!run.executionThreadId)
       return yield* store.save(yield* transition(run, "awaiting_card", "card_ready"), run.revision);
     if (hasChildWork(run)) {

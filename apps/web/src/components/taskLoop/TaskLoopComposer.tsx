@@ -7,8 +7,7 @@ import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { part, plural, useGT, useMessages } from "gt-react";
-import { ScanSearchIcon } from "lucide-react";
+import { useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import {
   type DraftId,
@@ -23,21 +22,20 @@ import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import type { Thread } from "~/types";
-import { ComposerControl } from "../chat/ComposerControl";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
-import { RecipePopover, type Recipe } from "./TaskLoopRecipe";
+import { TaskLoopMenu, type Recipe } from "./TaskLoopRecipe";
 import {
   TaskLoopPlanContext,
   TaskLoopRefreshingContext,
   useTaskLoopChallenge,
 } from "./TaskLoopPlanState";
-import { taskLoopStartAction } from "./taskLoop.logic";
+import { taskLoopStartAction, type TaskLoopAction } from "./taskLoop.logic";
 import { taskLoopFailure, taskLoopReason } from "./taskLoopCopy";
 
 export interface TaskLoopEntry {
   recipe: Recipe;
   turns: number;
+  reviewOrigin: "working_tree" | "branch" | null;
 }
 
 export function useTaskLoopReply(enabled: boolean) {
@@ -113,20 +111,19 @@ export function useTaskLoopComposer(input: {
     !entry ||
     !thread ||
     use(TaskLoopRefreshingContext) ||
-    (plan && plan.run.phase !== "completed" && plan.run.phase !== "failed")
+    (plan && !["completed", "failed", "cancelled"].includes(plan.run.phase))
   )
     return null;
-  const { recipe, turns } = entry;
+  const { recipe, turns, reviewOrigin } = entry;
   const hasHistory = turns > 0;
   const text = prompt.trim();
   const blocked =
     input.disabled ||
     Boolean(plan?.busy) ||
     (pending?.environmentId === environmentId && pending.threadId === threadId);
-  const disabled = blocked || (!text && !hasHistory);
-  const start = async (review: boolean) => {
-    if (disabled) return;
-    const action = taskLoopStartAction(text, hasHistory, review);
+  const start = async (entryPoint: TaskLoopAction) => {
+    if (blocked || (entryPoint === "review_changes" && !reviewOrigin)) return;
+    const action = taskLoopStartAction(text, hasHistory, entryPoint);
     if (!action) return;
     if (action === "too-long") {
       toastManager.add({ type: "error", title: gt`Shorten the requirement to 24,000 characters.` });
@@ -145,7 +142,12 @@ export function useTaskLoopComposer(input: {
           creationSource: "web",
           threadId,
           projectId: thread.projectId,
-          title: action === "challenge" ? gt`Requirements review` : text.slice(0, 120).trim(),
+          title:
+            action === "challenge"
+              ? gt`Requirements review`
+              : action === "review_changes"
+                ? gt`Review current changes`
+                : text.slice(0, 120).trim(),
           modelSelection,
           runtimeMode,
           interactionMode: draft.interactionMode,
@@ -173,7 +175,13 @@ export function useTaskLoopComposer(input: {
             environmentId,
             input: { ...request, ...(text ? { draftText: text } : {}) },
           })
-        : await launch({ environmentId, input: { ...request, requirement: text } });
+        : await launch({
+            environmentId,
+            input:
+              action === "review_changes"
+                ? { ...request, mode: action, ...(text ? { note: text } : {}) }
+                : { ...request, requirement: text },
+          });
     setPending(null);
     if (result._tag === "Failure") {
       toastManager.add({ type: "error", title: taskLoopFailure(result.cause, m) });
@@ -182,44 +190,17 @@ export function useTaskLoopComposer(input: {
     const live = useComposerDraftStore.getState();
     if (text && live.getComposerDraft(threadRef)?.prompt === prompt) live.setPrompt(threadRef, "");
   };
-  const label = hasHistory ? gt`Draft plan` : gt`Review first`;
-  const hint = hasHistory
-    ? gt`Review the conversation and draft a plan.`
-    : gt`Check your requirement for blind spots before starting.`;
-  const count = hasHistory
-    ? gt`${plural({ turns }, { one: part`${{ turns }} turn`, other: part`${{ turns }} turns` })}`
-    : null;
   return {
-    challenge: () => void start(true),
+    challenge: () => void start("challenge"),
     control: (
-      <div
-        data-composer-context-control
-        data-testid="task-loop-control"
-        className="me-1 flex shrink-0 items-center overflow-hidden rounded-lg border border-border/75 bg-muted/25"
-      >
-        <SharedTooltipTrigger
-          label={[hint, count, "Alt+Shift+K"].filter(Boolean).join(" · ")}
-          render={<span className="flex" />}
-        >
-          <ComposerControl
-            size="xs"
-            data-testid="task-loop-challenge"
-            disabled={disabled}
-            aria-label={label}
-            aria-keyshortcuts="Alt+Shift+K"
-            className="rounded-e-none"
-            onClick={() => void start(true)}
-          >
-            <ScanSearchIcon className="hidden size-3.5 @[420px]/actions:block" />
-            <span className="max-w-20 truncate text-xs @[420px]/actions:max-w-36">{label}</span>
-          </ComposerControl>
-        </SharedTooltipTrigger>
-        <RecipePopover
-          recipe={recipe}
-          disabled={blocked}
-          direct={{ hasText: !!text, launch: () => void start(false) }}
-        />
-      </div>
+      <TaskLoopMenu
+        recipe={recipe}
+        disabled={blocked}
+        canPlan={hasHistory || !!text}
+        hasText={!!text}
+        reviewOrigin={reviewOrigin}
+        onStart={(action) => void start(action)}
+      />
     ),
   };
 }

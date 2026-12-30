@@ -59,7 +59,7 @@ export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
     }
     if (next)
       yield* store.save(yield* next, run.revision, {
-        rememberRecipe: run.statusReason.code === "dispatch_pending",
+        rememberRecipe: !run.reviewOrigin && run.statusReason.code === "dispatch_pending",
       });
   },
   Effect.retry({ times: 3, while: (error) => error.code === "revision_conflict" }),
@@ -130,17 +130,22 @@ const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoo
             .capture(manifest, run)
             .pipe(Effect.orElseSucceed(() => null))
         : null;
-      if (!candidate || candidate.snapshot.truncated || candidate.snapshot.changedPaths.length) {
+      if (
+        run.reviewOrigin ||
+        !candidate ||
+        candidate.snapshot.truncated ||
+        candidate.snapshot.changedPaths.length
+      ) {
         yield* store.save(yield* transition(run, "paused", "restart_interrupted"), run.revision);
         return;
       }
     }
     yield* store.save(yield* next, run.revision, {
-      rememberRecipe: run.statusReason.code === "dispatch_pending",
+      rememberRecipe: !run.reviewOrigin && run.statusReason.code === "dispatch_pending",
     });
   } else if (run.statusReason.code === "dispatch_pending") {
     yield* store.save(yield* transition(run, "developing", "running"), run.revision, {
-      rememberRecipe: true,
+      rememberRecipe: !run.reviewOrigin,
     });
   } else if (
     run.statusReason.code === "cancel_requested" ||

@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { giteeRemote, makeEvidence, safeText, type CheckedGit } from "./TaskLoopEvidence.ts";
 import { digest } from "./TaskLoopState.ts";
 import type { WorkspaceBaseline } from "./TaskLoopStore.ts";
@@ -26,6 +27,11 @@ export const ProtectionManifest = Schema.Struct({
   root: Schema.String,
   prefix: Schema.String,
   head: Schema.String,
+  baseSha: Schema.optionalKey(Schema.String),
+  sourceModels: Schema.optionalKey(Schema.Array(Schema.String)),
+  staged: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ path: Schema.String, entry: Schema.String })),
+  ),
   branch: Schema.NullOr(Schema.String),
   dirty: Schema.Array(
     Schema.Struct({ path: Schema.String, hash: Schema.String, index: Schema.String }),
@@ -46,10 +52,11 @@ const protectedPath = (path: string) =>
   !excluded.test(path) &&
   (testFile.test(path) || gateFile.test(path) || packageFile.test(path) || checkScript.test(path));
 const split = (value: string) => value.split("\0").filter(Boolean);
+const allChanges = (state: WorkspaceBaseline) => [
+  ...new Set([...state.staged, ...state.unstaged, ...state.untracked]),
+];
 const dirtyPaths = (state: WorkspaceBaseline) =>
-  [...new Set([...state.staged, ...state.unstaged, ...state.untracked])].filter(
-    (path) => !excluded.test(path),
-  );
+  allChanges(state).filter((path) => !excluded.test(path));
 const changed = () => new TaskLoopError({ code: "workspace_changed" });
 const unavailable = () => new TaskLoopError({ code: "workspace_unavailable" });
 
@@ -106,6 +113,7 @@ const indexEntries = Effect.fn("TaskLoopSnapshot.indexEntries")(function* (
 type DiffLine = { line: number; text: string };
 interface FileDiff {
   path: string;
+  existed: boolean;
   entry: string | null;
   deleted: boolean;
   added: DiffLine[];
@@ -120,6 +128,7 @@ interface FileDiff {
 function parseDiff(path: string, section: string, entry: string | null): FileDiff {
   const file: FileDiff = {
     path,
+    existed: !/^new file mode /m.test(section),
     entry,
     deleted: /^deleted file mode /m.test(section),
     added: [],
@@ -224,6 +233,8 @@ export function checkTestProtection(
   for (const file of files) {
     const { path } = file;
     if (!protectedPath(path) || approved.get(path) === file.entry) continue;
+    // A direct review can include a deletion already absent from the index at launch.
+    const existing = manifest.baseSha ? file.existed : known.has(path);
     const report = (
       kind: TaskLoopTestProtectionViolation["kind"],
       summary: string,
@@ -235,7 +246,7 @@ export function checkTestProtection(
         kind,
         summary,
         ...(at ? { line: at.line } : {}),
-        revertible: known.has(path) || !file.deleted,
+        revertible: existing || !file.deleted,
       });
     const marker = file.added.find(({ text }) => skipped.test(text));
     if (
@@ -245,22 +256,22 @@ export function checkTestProtection(
       !(file.deleted && testFile.test(path))
     )
       continue;
-    if (checkScript.test(path) && known.has(path)) {
+    if (checkScript.test(path) && existing) {
       report("modified_check_script", "An existing validation script changed.");
     } else if (packageFile.test(path)) {
       if (file.scriptsChanged) report("modified_check_script", "Project scripts changed.");
       if (file.gatesChanged) report("modified_gate_config", "Validation configuration changed.");
     } else if (gateFile.test(path)) {
       report("modified_gate_config", "Validation or CI configuration changed.");
-    } else if (known.has(path) && file.deleted) {
+    } else if (existing && file.deleted) {
       if (file.renamedTo) report("renamed_test", "An existing test was renamed.");
       else report("deleted_test", "An existing test was deleted.");
     } else {
       const removed = file.removed.find(({ text }) => assertion.test(text));
       if (marker) report("skipped_test", "A change can disable tests or checks.", marker);
-      else if (known.has(path) && removed)
+      else if (existing && removed)
         report("weakened_assertion", "An existing assertion changed.", removed);
-      else if (approved.has(path) || (known.has(path) && !additiveTests(file)))
+      else if (approved.has(path) || (existing && !additiveTests(file)))
         report(
           "modified_existing_test",
           "Existing test or fixture content changed.",
@@ -299,6 +310,7 @@ const packageConfig = Effect.fn("TaskLoopSnapshot.packageConfig")(function* (
 
 export const makeSnapshots = Effect.gen(function* () {
   const evidence = yield* makeEvidence;
+  const workflow = yield* GitWorkflow.GitWorkflowService;
   const fs = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const fingerprint = Effect.fn("TaskLoopSnapshot.fingerprint")(function* (
@@ -334,7 +346,7 @@ export const makeSnapshots = Effect.gen(function* () {
     }
     return "gitlink:" + contents.digest("hex");
   });
-  const freeze = Effect.fn("TaskLoopSnapshot.freeze")(function* (cwd: string) {
+  const freeze = Effect.fn("TaskLoopSnapshot.freeze")(function* (cwd: string, review = false) {
     const baseline = yield* evidence.baseline(cwd);
     if (!baseline.head) return baseline;
     const root = (yield* (yield* evidence.gitAt(cwd))([
@@ -344,8 +356,13 @@ export const makeSnapshots = Effect.gen(function* () {
     const git = yield* evidence.gitAt(root);
     const prefix = NodePath.relative(root, cwd).split(NodePath.sep).join("/");
     const entries = yield* indexEntries(git);
-    const paths = dirtyPaths(baseline);
-    const tokens = new Set([...paths, ...[...entries.keys()].filter(protectedPath)]);
+    const initial = new Set(dirtyPaths(baseline));
+    const paths = review ? [] : [...initial];
+    // In a direct review the user's modified tests are candidates, not trusted fingerprints.
+    const tokens = new Set([
+      ...paths,
+      ...[...entries.keys()].filter((path) => protectedPath(path) && !initial.has(path)),
+    ]);
     const files = yield* Effect.forEach(
       tokens,
       (path) =>
@@ -357,6 +374,11 @@ export const makeSnapshots = Effect.gen(function* () {
       root,
       prefix,
       head: baseline.head,
+      ...(review
+        ? {
+            staged: baseline.staged.map((path) => ({ path, entry: entries.get(path) ?? "" })),
+          }
+        : {}),
       branch: baseline.branch,
       dirty: paths.map((path) => ({
         path,
@@ -368,18 +390,74 @@ export const makeSnapshots = Effect.gen(function* () {
     };
     return { ...baseline, manifest };
   });
+  const branchBase = Effect.fn("TaskLoopSnapshot.branchBase")(function* (
+    root: string,
+    head: string,
+  ) {
+    const git = yield* evidence.gitAt(root);
+    const remote = yield* workflow
+      .resolvePrimaryRemoteName(root)
+      .pipe(Effect.orElseSucceed(() => null));
+    const primary = remote
+      ? yield* workflow.resolveDefaultBranchName(root, remote).pipe(Effect.mapError(unavailable))
+      : null;
+    for (const name of primary ? [primary] : ["main", "master"]) {
+      const local = "refs/heads/" + name;
+      const refs = remote ? ["refs/remotes/" + remote + "/" + name, local] : [local];
+      for (const ref of refs) {
+        const tip = (yield* git(
+          ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
+          { missing: true },
+        )).stdout.trim();
+        if (!tip) continue;
+        const base = (yield* git(["merge-base", tip, head], { missing: true })).stdout.trim();
+        return base && base !== head ? base : null;
+      }
+    }
+    return null;
+  });
+  const freezeReview = Effect.fn("TaskLoopSnapshot.freezeReview")(function* (cwd: string) {
+    const baseline: WorkspaceBaseline = yield* freeze(cwd, true);
+    const manifest = baseline.manifest;
+    const working = allChanges(baseline);
+    if (!manifest && baseline.branch && !working.length)
+      return yield* new TaskLoopError({ code: "no_changes" });
+    if (!manifest) return yield* unavailable();
+    const { head, root, branch } = manifest;
+    const baseSha = working.length ? head : branch ? yield* branchBase(root, head) : null;
+    if (!baseSha) return yield* new TaskLoopError({ code: "no_changes" });
+    const paths = working.length
+      ? working
+      : split(
+          (yield* (yield* evidence.gitAt(root))([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--name-only",
+            "-z",
+            baseSha,
+            head,
+            "--",
+          ])).stdout,
+        );
+    if (!paths.length) return yield* new TaskLoopError({ code: "no_changes" });
+    return { baseline: { ...baseline, manifest: { ...manifest, baseSha } }, paths };
+  });
   const capture = Effect.fn("TaskLoopSnapshot.capture")(function* (
     manifest: ProtectionManifest,
     run: TaskLoopRun,
   ) {
-    const { root, head, branch } = manifest;
+    const { root, head, branch, baseSha = head } = manifest;
     const state = yield* evidence.baseline(root);
     if (state.head !== head || state.branch !== branch || run.branch !== branch)
       return yield* changed();
     const git = yield* evidence.gitAt(root);
     const entries = yield* indexEntries(git);
     const dirty = new Set(manifest.dirty.map(({ path }) => path));
-    const paths = dirtyPaths(state).filter((path) => !dirty.has(path));
+    const changes = allChanges(state);
+    const paths = changes.filter((path) => !excluded.test(path) && !dirty.has(path));
     if (manifest.prefix && paths.some((path) => !path.startsWith(manifest.prefix + "/")))
       return yield* changed();
     const pathSet = new Set(paths);
@@ -405,17 +483,32 @@ export const makeSnapshots = Effect.gen(function* () {
       .pipe(Effect.mapError(unavailable));
     const index = NodePath.join(directory, "index");
     yield* git(["read-tree", head], { index });
-    if (paths.length) {
-      if (paths.some((path) => !path.trim() || path.length > 4096)) return yield* unavailable();
+    const additions = [...paths];
+    if (manifest.baseSha) {
+      // A test already changed at launch can become clean after an approved restore.
+      // Re-read it into the temporary index so an edit hidden from status cannot pass as clean.
+      const trusted = new Set(manifest.protectedFiles.map((file) => file.path));
+      for (const path of entries.keys()) {
+        if (!pathSet.has(path) && protectedPath(path) && !trusted.has(path)) additions.push(path);
+      }
+    }
+    if (additions.length) {
+      if (additions.some((path) => !path.trim() || path.length > 4096)) return yield* unavailable();
       yield* git(["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], {
         index,
-        stdin: paths.join("\0") + "\0",
+        stdin: additions.join("\0") + "\0",
       });
     }
     const treeOid = (yield* git(["write-tree"], { index })).stdout.trim();
     const candidate = yield* indexEntries(git, index);
+    const original = new Map(manifest.staged?.map(({ path, entry }) => [path, entry]));
     for (const path of state.staged) {
-      if (pathSet.has(path) && candidate.get(path) !== entries.get(path)) return yield* changed();
+      if (
+        pathSet.has(path) &&
+        candidate.get(path) !== entries.get(path) &&
+        (entries.get(path) ?? "") !== original.get(path)
+      )
+        return yield* changed();
     }
     const args = [
       "diff",
@@ -428,11 +521,15 @@ export const makeSnapshots = Effect.gen(function* () {
       "--src-prefix=a/",
       "--dst-prefix=b/",
     ];
-    const changedPaths = split(
-      (yield* git([...args, "--name-only", "-z", head, treeOid, "--"])).stdout,
-    );
+    const names = (from: string) =>
+      git([...args, "--name-only", "-z", from, treeOid, "--"]).pipe(
+        Effect.map((result) => split(result.stdout)),
+      );
+    const changedPaths = yield* names(baseSha);
+    // Review the full branch, but validate and synchronize only edits relative to the frozen HEAD.
+    const workingPaths = baseSha === head ? changedPaths : yield* names(head);
     const diffHash = NodeCrypto.createHash("sha256");
-    const patch = yield* git([...args, "--full-index", "-U3", head, treeOid, "--"], {
+    const patch = yield* git([...args, "--full-index", "-U3", baseSha, treeOid, "--"], {
       onStdoutChunk: (chunk) => {
         diffHash.update(chunk);
       },
@@ -444,16 +541,24 @@ export const makeSnapshots = Effect.gen(function* () {
       ? "Diff exceeds the review limit."
       : patch.stdoutInvalidUtf8 ||
           patch.stdout.includes("\0") ||
-          paths.some((path) => entries.get(path)?.startsWith("160000 ")) ||
+          paths.some((path) => /^(?:120000|160000) /.test(entries.get(path) ?? "")) ||
           changedPaths.some((path) => /^(?:120000|160000) /.test(candidate.get(path) ?? "")) ||
           /^Binary files |^GIT binary patch|^Submodule |^(?:new file mode|old mode|new mode|deleted file mode) (?:120000|160000)/m.test(
             patch.stdout,
           )
         ? "Binary, symbolic link or submodule changes require manual review."
-        : sections.length !== changedPaths.length ||
+        : (manifest.baseSha && changes.some((path) => excluded.test(path))) ||
+            sections.length !== changedPaths.length ||
             !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(treeOid) ||
-            changedPaths.length !== paths.length ||
-            changedPaths.some((path) => !pathSet.has(path) || dirty.has(path))
+            workingPaths.length !== paths.length ||
+            workingPaths.some((path) => !pathSet.has(path) || dirty.has(path)) ||
+            changedPaths.some(
+              (path) =>
+                !path.trim() ||
+                path.length > 4096 ||
+                excluded.test(path) ||
+                (manifest.prefix && !path.startsWith(manifest.prefix + "/")),
+            )
           ? "Inconsistent candidate tree."
           : changedPaths.some((path) =>
                 /(?:^|\/)(?:\.env(?:\.|$)|id_rsa|id_ed25519)|\.(?:p12|pem|key)$/i.test(path),
@@ -466,8 +571,8 @@ export const makeSnapshots = Effect.gen(function* () {
         const file = parseDiff(path, sections[i]!, candidate.get(path) ?? null);
         if (packageFile.test(path)) {
           const empty = { scripts: {}, gates: {} };
-          const old = manifest.protectedFiles.some((item) => item.path === path)
-            ? yield* packageConfig(git, head, path).pipe(Effect.orElseSucceed(() => null))
+          const old = file.existed
+            ? yield* packageConfig(git, baseSha, path).pipe(Effect.orElseSucceed(() => null))
             : empty;
           const next = file.deleted
             ? empty
@@ -486,7 +591,7 @@ export const makeSnapshots = Effect.gen(function* () {
             "--diff-filter=R",
             "--name-status",
             "-z",
-            head,
+            baseSha,
             treeOid,
             "--",
           ])).stdout,
@@ -502,7 +607,8 @@ export const makeSnapshots = Effect.gen(function* () {
     const snapshot: TaskLoopCandidateSnapshot = {
       id: yield* random.uuidV4(),
       round: run.badge.round,
-      baseSha: head,
+      baseSha,
+      ...(run.reviewOrigin === "branch" ? { matchesHead: !workingPaths.length } : {}),
       headSha: state.head,
       treeOid,
       diffDigest: diffHash.digest("hex"),
@@ -511,7 +617,7 @@ export const makeSnapshots = Effect.gen(function* () {
       incompleteReason: reason,
       createdAt: DateTime.formatIso(yield* DateTime.now),
     };
-    return { snapshot, diff: reason ? "" : safeText(patch.stdout), files };
+    return { snapshot, diff: reason ? "" : safeText(patch.stdout), files, workingPaths };
   }, Effect.scoped);
 
   const verify = Effect.fn("TaskLoopSnapshot.verify")(function* (
@@ -527,6 +633,7 @@ export const makeSnapshots = Effect.gen(function* () {
       snapshot.treeOid !== expected.treeOid ||
       snapshot.headSha !== expected.headSha ||
       snapshot.baseSha !== expected.baseSha ||
+      snapshot.matchesHead !== expected.matchesHead ||
       snapshot.diffDigest !== expected.diffDigest
     )
       return yield* changed();
@@ -556,7 +663,7 @@ export const makeSnapshots = Effect.gen(function* () {
     yield* git(
       [
         "restore",
-        "--source=" + manifest.head,
+        "--source=" + (manifest.baseSha ?? manifest.head),
         "--worktree",
         "--pathspec-from-file=-",
         "--pathspec-file-nul",
@@ -718,6 +825,7 @@ export const makeSnapshots = Effect.gen(function* () {
   }, Effect.scoped);
   return {
     freeze,
+    freezeReview,
     capture,
     verify,
     restore,

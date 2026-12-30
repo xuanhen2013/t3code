@@ -2782,6 +2782,735 @@ const repoFixture = (workspace: string) =>
     return { fs, path, service, runGit, write, read };
   });
 
+const reviewInput = (requestId: string) =>
+  ({
+    mode: "review_changes",
+    requestId,
+    sourceThreadId: sourceId,
+    config: {
+      developerPresetId: "developer",
+      reviewerPresetId: "reviewer",
+      deliveryTarget: "local_commit",
+      useWorktree: false,
+    },
+  }) as const;
+
+// Launch persists the checking state before returning; the review continues in a worker.
+const reviewSettled = (service: TaskLoopService.TaskLoopService["Service"], id: string) =>
+  service.subscribe({ projectId }).pipe(
+    Stream.map((event) =>
+      event.type === "upsert" ? event.run : event.runs.find((run) => run.id === id),
+    ),
+    Stream.filter(
+      (run): run is TaskLoopRun =>
+        run !== undefined &&
+        run.id === id &&
+        (["awaiting_decision", "completed", "paused", "failed"].includes(run.phase) ||
+          (run.phase === "developing" && run.statusReason.code === "running")),
+    ),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
+const prepareReviewBranch = (workspace: string) =>
+  Effect.gen(function* () {
+    const fixture = yield* repoFixture(workspace);
+    const { runGit, write } = fixture;
+    yield* write("feature.ts", "export const value = -1;\n");
+    yield* runGit("add", "feature.ts");
+    yield* runGit("commit", "-m", "base");
+    const base = yield* runGit("rev-parse", "HEAD");
+    yield* runGit("checkout", "-b", "feature");
+    yield* write("feature.ts", "export const value = 0;\n");
+    yield* runGit("commit", "-am", "first feature change");
+    yield* write("second.ts", "export const second = true;\n");
+    yield* runGit("add", "second.ts");
+    yield* runGit("commit", "-m", "second feature change");
+    const head = yield* runGit("rev-parse", "HEAD");
+    yield* runGit("checkout", "main");
+    yield* write("main-only.ts", "export const onlyMain = true;\n");
+    yield* runGit("add", "main-only.ts");
+    yield* runGit("commit", "-m", "main moves independently");
+    yield* runGit("checkout", "feature");
+    expect(yield* runGit("merge-base", "main", "HEAD")).toBe(base);
+    return { ...fixture, base, head };
+  });
+
+it.live("reviews all existing working-tree changes, then commits exactly the checked tree", () => {
+  let checkExists = Effect.succeed(false);
+  const checkedBeforeReview: boolean[] = [];
+  return withFixture(
+    {
+      panel: true,
+      checkCommand:
+        "test -f feature.ts && test -f staged.ts && test -f untracked.ts && printf checked > ../review-check-ran",
+      challengeGeneration: () =>
+        checkExists.pipe(
+          Effect.tap((exists) => Effect.sync(() => checkedBeforeReview.push(exists))),
+          Effect.as('{"findings":[]}'),
+        ),
+    },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, runGit, write, read, path, fs } = yield* repoFixture(workspace);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        checkExists = fs
+          .exists(path.join(path.dirname(workspace), "review-check-ran"))
+          .pipe(Effect.orElseSucceed(() => false));
+        yield* write("feature.ts", "export const value = 'base';\n");
+        yield* write("staged.ts", "export const staged = false;\n");
+        yield* runGit("add", "feature.ts", "staged.ts");
+        yield* runGit("commit", "-m", "base");
+        const head = yield* runGit("rev-parse", "HEAD");
+        yield* write("feature.ts", "export const value = 'staged-version';\n");
+        yield* write("staged.ts", "export const staged = true;\n");
+        yield* runGit("add", "feature.ts", "staged.ts");
+        yield* write("feature.ts", "export const value = 'unstaged-version';\n");
+        yield* write("untracked.ts", "export const untracked = true;\n");
+        const index = yield* runGit("ls-files", "--stage");
+        const status = yield* runGit("status", "--porcelain");
+        const count = yield* threads.countThreads();
+        const input = reviewInput("review-working-tree");
+        const started = yield* service.launch({
+          ...input,
+          title: "Review existing work",
+          note: "Check the staged and unstaged changes together.",
+          config: { ...input.config, reviewerPresetIds: ["reviewer", "second"] },
+        });
+        const ready = yield* reviewSettled(service, started.id);
+        expect(ready).toMatchObject({
+          reviewOrigin: "working_tree",
+          phase: "awaiting_decision",
+          statusReason: { code: "ready_to_commit" },
+          executionThreadId: null,
+          deliveryReceipt: null,
+        });
+        expect(ready.latestSnapshot?.changedPaths).toEqual([
+          "feature.ts",
+          "staged.ts",
+          "untracked.ts",
+        ]);
+        expect(ready.localChecks).toMatchObject([
+          { passed: true, snapshotId: ready.latestSnapshot!.id },
+        ]);
+        expect(ready.reviewPanel?.filter((item) => item.stage === "review")).toHaveLength(2);
+        expect(checkedBeforeReview).toEqual([true, true]);
+        expect(calls).toHaveLength(2);
+        expect(new Set(calls.map((call) => call.input.modelSelection.model))).toEqual(
+          new Set([reviewerSelection.model, secondSelection.model]),
+        );
+        for (const { input: review } of calls) {
+          expect(review.prompt).toContain("unstaged-version");
+          expect(review.prompt).toContain("staged.ts");
+          expect(review.prompt).toContain("untracked.ts");
+          expect(review.prompt).toContain("Check the staged and unstaged changes together.");
+          expect(review.prompt).not.toContain("SOURCE-NOISE");
+        }
+        expect(yield* threads.countThreads()).toBe(count);
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        expect(yield* runGit("ls-files", "--stage")).toBe(index);
+        expect(yield* runGit("status", "--porcelain")).toBe(status);
+
+        const delivered = yield* service.resolveDecision({
+          ...cas(ready),
+          kind: "confirm_delivery",
+          action: "commit_now",
+        });
+        expect(delivered).toMatchObject({
+          phase: "completed",
+          statusReason: { code: "delivered_local" },
+          deliveryReceipt: { treeOid: ready.latestSnapshot!.treeOid },
+        });
+        expect(yield* runGit("rev-parse", "HEAD^")).toBe(head);
+        expect(yield* runGit("rev-parse", "HEAD^{tree}")).toBe(ready.latestSnapshot!.treeOid);
+        expect(yield* runGit("show", "HEAD:feature.ts")).toBe(
+          "export const value = 'unstaged-version';",
+        );
+        expect(yield* runGit("show", "HEAD:staged.ts")).toBe("export const staged = true;");
+        expect(yield* runGit("show", "HEAD:untracked.ts")).toBe("export const untracked = true;");
+        expect(yield* read("feature.ts")).toBe("export const value = 'unstaged-version';\n");
+        expect(yield* runGit("status", "--porcelain")).toBe("");
+      }),
+  );
+});
+
+it.live("refuses a changed index after review without moving HEAD or losing the newer work", () =>
+  withFixture(cleanReview, ({ workspace }) =>
+    Effect.gen(function* () {
+      const { service, runGit, write, read } = yield* repoFixture(workspace);
+      const head = yield* runGit("rev-parse", "HEAD");
+      yield* write("feature.ts", "export const value = 1;\n");
+      const started = yield* service.launch(reviewInput("review-stale-index"));
+      const ready = yield* reviewSettled(service, started.id);
+      expect(ready.statusReason.code).toBe("ready_to_commit");
+      yield* write("feature.ts", "export const value = 2;\n");
+      yield* runGit("add", "feature.ts");
+      yield* write("feature.ts", "export const value = 3;\n");
+      const index = yield* runGit("ls-files", "--stage");
+      const status = yield* runGit("status", "--porcelain");
+      const stopped = yield* service.resolveDecision({
+        ...cas(ready),
+        kind: "confirm_delivery",
+        action: "commit_now",
+      });
+      expect(stopped.statusReason.code).toBe("workspace_changed");
+      expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+      expect(yield* runGit("ls-files", "--stage")).toBe(index);
+      expect(yield* runGit("status", "--porcelain")).toBe(status);
+      expect(yield* runGit("show", ":feature.ts")).toBe("export const value = 2;");
+      expect(yield* read("feature.ts")).toBe("export const value = 3;\n");
+    }),
+  ),
+);
+
+it.live(
+  "reviews the source worktree despite useWorktree false and respects its workspace lease",
+  () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      return yield* withFixture(
+        {
+          checkCommand: "grep -q linked-source feature.ts",
+          challengeGeneration: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as('{"findings":[]}'),
+            ),
+        },
+        ({ workspace, calls }) =>
+          Effect.gen(function* () {
+            yield* seed(workspace);
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const git = yield* GitVcsDriver.GitVcsDriver;
+            const service = yield* TaskLoopService.TaskLoopService;
+            const store = yield* TaskLoopStore.TaskLoopStore;
+            const runGit = (cwd: string, ...args: string[]) =>
+              git
+                .execute({ operation: "task-loop-test", cwd, args })
+                .pipe(Effect.map((result) => result.stdout.trim()));
+            const linked = path.join(path.dirname(workspace), "source-worktree");
+            yield* runGit(workspace, "worktree", "add", "-b", "source-branch", linked);
+            yield* fs.writeFileString(
+              path.join(workspace, "feature.ts"),
+              "export const value = 'wrong-main';\n",
+            );
+            yield* fs.writeFileString(
+              path.join(linked, "feature.ts"),
+              "export const value = 'linked-source';\n",
+            );
+            const mainHead = yield* runGit(workspace, "rev-parse", "HEAD");
+            const linkedHead = yield* runGit(linked, "rev-parse", "HEAD");
+            const ownerSource = ThreadId.make("thread:worktree-review-owner");
+            const reviewSource = ThreadId.make("thread:worktree-review-source");
+            const otherSource = ThreadId.make("thread:worktree-review-other");
+            for (const threadId of [ownerSource, reviewSource, otherSource])
+              yield* addSource(threadId, { branch: "source-branch", worktreePath: linked });
+
+            const owner = yield* service.launch({
+              ...directInput("existing-linked-lease", ownerSource),
+              config: { developerPresetId: "developer", useWorktree: true },
+            });
+            expect(yield* workspaceRecord(owner.id)).toMatchObject({
+              workspace: linked,
+              lease: linked,
+            });
+            const input = reviewInput("linked-review-blocked");
+            expect(
+              yield* Effect.flip(service.launch({ ...input, sourceThreadId: reviewSource })),
+            ).toMatchObject({ code: "workspace_busy" });
+            expect(calls).toHaveLength(0);
+            expect(yield* workspaceRecord(owner.id)).toMatchObject({
+              workspace: linked,
+              lease: linked,
+            });
+            const stopping = yield* service.pause(cas(owner));
+            yield* TaskLoopReactor.onRunUpdated(yield* actualRun(stopping));
+            expect((yield* store.get(owner.id))?.phase).toBe("paused");
+            expect((yield* workspaceRecord(owner.id)).lease).toBeNull();
+
+            const started = yield* service.launch({
+              ...reviewInput("linked-review-after-release"),
+              sourceThreadId: reviewSource,
+            });
+            yield* Deferred.await(entered);
+            expect(started).toMatchObject({
+              reviewOrigin: "working_tree",
+              branch: "source-branch",
+              worktreePath: linked,
+              config: { useWorktree: true },
+            });
+            expect(yield* workspaceRecord(started.id)).toMatchObject({
+              workspace: linked,
+              lease: linked,
+            });
+            expect(
+              yield* Effect.flip(
+                service.launch({
+                  ...directInput("linked-lease-contender", otherSource),
+                  config: { developerPresetId: "developer", useWorktree: true },
+                }),
+              ),
+            ).toMatchObject({ code: "workspace_busy" });
+            const mainRun = yield* service.launch(directInput("independent-main-lease"));
+            expect(yield* workspaceRecord(mainRun.id)).toMatchObject({
+              workspace,
+              lease: workspace,
+            });
+            expect(calls).toHaveLength(1);
+            expect(calls[0]!.input.prompt).toContain("linked-source");
+            expect(calls[0]!.input.prompt).not.toContain("wrong-main");
+            yield* Deferred.succeed(release, undefined);
+            const ready = yield* reviewSettled(service, started.id);
+            expect(ready).toMatchObject({
+              phase: "awaiting_decision",
+              statusReason: { code: "ready_to_commit" },
+              worktreePath: linked,
+            });
+            expect((yield* workspaceRecord(ready.id)).lease).toBe(linked);
+            const done = yield* service.resolveDecision({
+              ...cas(ready),
+              kind: "confirm_delivery",
+              action: "commit_now",
+            });
+            expect(done).toMatchObject({
+              phase: "completed",
+              statusReason: { code: "delivered_local" },
+            });
+            expect((yield* workspaceRecord(done.id)).lease).toBeNull();
+            expect(yield* runGit(linked, "rev-parse", "HEAD^")).toBe(linkedHead);
+            expect(yield* runGit(linked, "show", "HEAD:feature.ts")).toBe(
+              "export const value = 'linked-source';",
+            );
+            expect(yield* runGit(linked, "status", "--porcelain")).toBe("");
+            expect(yield* runGit(workspace, "rev-parse", "HEAD")).toBe(mainHead);
+            expect(yield* fs.readFileString(path.join(workspace, "feature.ts"))).toBe(
+              "export const value = 'wrong-main';\n",
+            );
+          }),
+      );
+    }),
+);
+
+it.live(
+  "reviews the complete branch from the merge base and completes without an empty commit or a thread",
+  () =>
+    withFixture(
+      { checkCommand: "test -f feature.ts && test -f second.ts", response: '{"findings":[]}' },
+      ({ workspace, calls }) =>
+        Effect.gen(function* () {
+          const { service, runGit, base, head } = yield* prepareReviewBranch(workspace);
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const count = yield* threads.countThreads();
+          const input = reviewInput("review-clean-branch");
+          const started = yield* service.launch({
+            ...input,
+            title: "Review branch",
+            config: { ...input.config, deliveryTarget: "pull_request" },
+          });
+          const done = yield* reviewSettled(service, started.id);
+          expect(done).toMatchObject({
+            reviewOrigin: "branch",
+            phase: "completed",
+            statusReason: { code: "ready_for_pr" },
+            executionThreadId: null,
+            deliveryReceipt: { target: "pull_request", commitSha: head, pushedRemote: null },
+          });
+          expect(done.latestSnapshot).toMatchObject({
+            baseSha: base,
+            headSha: head,
+            treeOid: yield* runGit("rev-parse", "HEAD^{tree}"),
+            changedPaths: ["feature.ts", "second.ts"],
+          });
+          expect(done.localChecks).toMatchObject([
+            { passed: true, snapshotId: done.latestSnapshot!.id },
+          ]);
+          expect(done.deliveryReceipt?.prSummaryMarkdown).toContain(head);
+          expect(done.deliveryReceipt?.prSummaryMarkdown).toContain("passed");
+          expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+          expect(yield* runGit("status", "--porcelain")).toBe("");
+          expect(yield* threads.countThreads()).toBe(count);
+          expect(calls).toHaveLength(1);
+          expect(calls[0]!.input.prompt).toContain("feature.ts");
+          expect(calls[0]!.input.prompt).toContain("second.ts");
+          expect(calls[0]!.input.prompt).not.toContain("main-only.ts");
+          expect(calls[0]!.input.modelSelection.model).not.toBe(developerSelection.model);
+        }),
+    ),
+);
+
+it.live("creates a fresh repair thread only after a branch review finds a defect", () => {
+  let reviews = 0;
+  return withFixture(
+    {
+      ...cleanReview,
+      challengeGeneration: () =>
+        Effect.sync(() => JSON.stringify({ findings: reviews++ === 0 ? [defect] : [] })),
+    },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, runGit, write, base, head } = yield* prepareReviewBranch(workspace);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const count = yield* threads.countThreads();
+        const started = yield* service.launch(reviewInput("review-branch-defect"));
+        const repair = yield* reviewSettled(service, started.id);
+        expect(repair).toMatchObject({
+          reviewOrigin: "branch",
+          phase: "developing",
+          statusReason: { code: "running" },
+          autoFixCounts: { review: 1 },
+        });
+        expect(repair.executionThreadId).not.toBeNull();
+        expect(yield* threads.countThreads()).toBe(count + 1);
+        expect((yield* actualRun(repair)).freshContext).toBe(true);
+        expect(repair.findings?.[0]).toMatchObject({ title: "Wrong answer", disposition: "fix" });
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        yield* write("feature.ts", "export const value = 1;\n");
+        const ready = yield* finishRound(repair);
+        expect(ready).toMatchObject({
+          reviewOrigin: "branch",
+          phase: "awaiting_decision",
+          statusReason: { code: "ready_to_commit" },
+        });
+        expect(ready.latestSnapshot?.baseSha).toBe(base);
+        expect(calls).toHaveLength(2);
+        expect(calls[0]!.input.prompt).toContain("value = 0");
+        expect(calls[1]!.input.prompt).toContain("value = 1");
+        const done = yield* service.resolveDecision({
+          ...cas(ready),
+          kind: "confirm_delivery",
+          action: "commit_now",
+        });
+        expect(done).toMatchObject({
+          phase: "completed",
+          statusReason: { code: "delivered_local" },
+        });
+        expect(yield* runGit("rev-parse", "HEAD^")).toBe(head);
+        expect(yield* runGit("show", "HEAD:feature.ts")).toBe("export const value = 1;");
+        expect(yield* runGit("status", "--porcelain")).toBe("");
+      }),
+  );
+});
+
+it.live(
+  "rejects an empty review as no_changes without creating a run or changing the repository",
+  () =>
+    withFixture(cleanReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, runGit } = yield* repoFixture(workspace);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const count = yield* threads.countThreads();
+        const head = yield* runGit("rev-parse", "HEAD");
+        expect(yield* Effect.flip(service.launch(reviewInput("review-no-changes")))).toMatchObject({
+          code: "no_changes",
+        });
+        expect((yield* service.list({ projectId })).runs).toEqual([]);
+        expect(calls).toHaveLength(0);
+        expect(yield* threads.countThreads()).toBe(count);
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+      }),
+    ),
+);
+
+it.live("rejects a direct review outside Git without creating a run", () =>
+  withFixture(cleanReview, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace, 1, false);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const count = yield* threads.countThreads();
+      expect(yield* Effect.flip(service.launch(reviewInput("review-not-git")))).toMatchObject({
+        code: "workspace_unavailable",
+      });
+      expect((yield* service.list({ projectId })).runs).toEqual([]);
+      expect(calls).toHaveLength(0);
+      expect(yield* threads.countThreads()).toBe(count);
+    }),
+  ),
+);
+
+it.live(
+  "finishes an existing Gitee branch HEAD locally without creating or pushing a commit",
+  () => {
+    const pushes: Array<readonly string[]> = [];
+    return withFixture({ ...cleanReview, redirectedGiteePushes: pushes }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, path, runGit, head } = yield* prepareReviewBranch(workspace);
+        const remote = path.join(path.dirname(workspace), "gitee-test.git");
+        yield* runGit("init", "--bare", remote);
+        yield* runGit("remote", "add", "origin", remote);
+        yield* runGit("update-ref", "refs/remotes/origin/main", yield* runGit("rev-parse", "main"));
+        yield* runGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        const input = reviewInput("review-existing-gitee-head");
+        const started = yield* service.launch({
+          ...input,
+          config: { ...input.config, deliveryTarget: "gitee_push" },
+        });
+        const reviewed = yield* reviewSettled(service, started.id);
+        expect(reviewed).toMatchObject({
+          reviewOrigin: "branch",
+          phase: "awaiting_decision",
+          statusReason: { code: "ready_to_commit" },
+          executionThreadId: null,
+          deliveryReceipt: null,
+        });
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        expect(pushes).toEqual([]);
+        const done = yield* service.resolveDecision({
+          ...cas(reviewed),
+          kind: "confirm_delivery",
+          action: "commit_now",
+        });
+        expect(done).toMatchObject({
+          phase: "completed",
+          statusReason: { code: "delivered_local" },
+          deliveryReceipt: { target: "local_commit", commitSha: head, pushedRemote: null },
+        });
+        expect(done.deliveryReceipt?.prSummaryMarkdown).toContain(head);
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        expect(yield* runGit("status", "--porcelain")).toBe("");
+        expect(pushes).toEqual([]);
+        expect(calls).toHaveLength(1);
+      }),
+    );
+  },
+);
+
+it.live("blocks a sensitive file before running checks or sending a review", () =>
+  withFixture(cleanReview, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, runGit, write, read } = yield* repoFixture(workspace);
+      const head = yield* runGit("rev-parse", "HEAD");
+      yield* write("feature.ts", "export const value = 1;\n");
+      yield* write("credentials.pem", "PRIVATE-REVIEW-FIXTURE\n");
+      yield* runGit("add", "-f", "credentials.pem");
+      const index = yield* runGit("ls-files", "--stage");
+      const started = yield* service.launch(reviewInput("review-sensitive"));
+      const stopped = yield* reviewSettled(service, started.id);
+      expect(stopped).toMatchObject({
+        phase: "awaiting_decision",
+        statusReason: { code: "snapshot_incomplete" },
+        localChecks: [],
+        executionThreadId: null,
+        deliveryReceipt: null,
+      });
+      expect(stopped.latestSnapshot?.incompleteReason).toContain("Sensitive");
+      expect(calls).toHaveLength(0);
+      expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+      expect(yield* runGit("ls-files", "--stage")).toBe(index);
+      expect(yield* read("credentials.pem")).toBe("PRIVATE-REVIEW-FIXTURE\n");
+    }),
+  ),
+);
+
+it.live("short-circuits direct review on failed checks and limits repair attempts", () =>
+  withFixture({ checkCommand: "printf 'token=do-not-expose\\n'; exit 7" }, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, runGit, write } = yield* repoFixture(workspace);
+      const head = yield* runGit("rev-parse", "HEAD");
+      yield* write("feature.ts", "export const value = 0;\n");
+      const started = yield* service.launch(reviewInput("review-check-failed"));
+      const first = yield* reviewSettled(service, started.id);
+      expect(first.localChecks?.[0]).toMatchObject({ passed: false, exitCode: 7 });
+      expect(first.localChecks?.[0]?.outputTail).not.toContain("do-not-expose");
+      expect(first.phase).toBe("developing");
+      expect((yield* actualRun(first)).freshContext).toBe(true);
+      expect(calls).toHaveLength(0);
+      const second = yield* finishRound(first);
+      expect(second.phase).toBe("developing");
+      expect((yield* actualRun(second)).freshContext).toBe(true);
+      const stopped = yield* finishRound(second);
+      expect(stopped).toMatchObject({
+        phase: "awaiting_decision",
+        statusReason: { code: "circuit_breaker" },
+        autoFixCounts: { check: 2, review: 0, total: 2 },
+      });
+      expect(stopped.localChecks).toHaveLength(3);
+      expect(calls).toHaveLength(0);
+      expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+    }),
+  ),
+);
+
+it.live.each(["working_tree", "branch"] as const)(
+  "restores protected %s tests, rechecks and commits the repaired candidate safely",
+  (origin) =>
+    withFixture(cleanReview, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, runGit, write, read } = yield* repoFixture(workspace);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const original = 'it("old", () => expect(1).toBe(1));\n';
+        const weakened = original.replace("it(", "it.only(");
+        yield* write("locked.test.ts", original);
+        yield* write("feature.ts", "export const value = 0;\n");
+        yield* write("keep.ts", "export const preserved = false;\n");
+        yield* runGit("add", "locked.test.ts", "feature.ts", "keep.ts");
+        yield* runGit("commit", "-m", "base tests and feature");
+        const base = yield* runGit("rev-parse", "HEAD");
+        if (origin === "branch") yield* runGit("checkout", "-b", "feature");
+        yield* write("locked.test.ts", weakened);
+        yield* write("feature.ts", "export const value = 1;\n");
+        yield* write("keep.ts", "export const preserved = true;\n");
+        if (origin === "branch") {
+          yield* runGit("commit", "-am", "feature and weakened test");
+        } else {
+          yield* runGit("add", "locked.test.ts", "keep.ts");
+          yield* write("new.ts", "export const newFile = true;\n");
+        }
+        const head = yield* runGit("rev-parse", "HEAD");
+        const index = yield* runGit("ls-files", "--stage");
+        const keepIndex = yield* runGit("ls-files", "--stage", "keep.ts");
+        const status = yield* runGit("status", "--porcelain");
+        const count = yield* threads.countThreads();
+        const started = yield* service.launch(reviewInput("review-test-restore-" + origin));
+        const blocked = yield* reviewSettled(service, started.id);
+        expect(blocked).toMatchObject({
+          reviewOrigin: origin,
+          phase: "awaiting_decision",
+          statusReason: { code: "test_protected" },
+          localChecks: [],
+          executionThreadId: null,
+          deliveryReceipt: null,
+          latestSnapshot: { baseSha: base, headSha: head },
+        });
+        expect(blocked.protectionViolations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              path: "locked.test.ts",
+              kind: "skipped_test",
+              revertible: true,
+            }),
+          ]),
+        );
+        expect(calls).toHaveLength(0);
+        expect(yield* threads.countThreads()).toBe(count);
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        expect(yield* runGit("ls-files", "--stage")).toBe(index);
+        expect(yield* runGit("status", "--porcelain")).toBe(status);
+
+        const repair = yield* service.resolveDecision({
+          ...cas(blocked),
+          kind: "revert_tests_and_fix",
+        });
+        expect(repair).toMatchObject({
+          reviewOrigin: origin,
+          phase: "developing",
+          statusReason: { code: "running" },
+        });
+        expect(repair.executionThreadId).not.toBeNull();
+        expect(yield* threads.countThreads()).toBe(count + 1);
+        expect((yield* actualRun(repair)).freshContext).toBe(true);
+        expect(yield* read("locked.test.ts")).toBe(original);
+        expect(yield* read("feature.ts")).toBe("export const value = 1;\n");
+        expect(yield* read("keep.ts")).toBe("export const preserved = true;\n");
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+        expect(yield* runGit("ls-files", "--stage", "keep.ts")).toBe(keepIndex);
+        expect(yield* runGit("show", ":locked.test.ts")).toBe(
+          (origin === "branch" ? weakened : original).trimEnd(),
+        );
+        if (origin === "working_tree")
+          expect(yield* read("new.ts")).toBe("export const newFile = true;\n");
+        expect(calls).toHaveLength(0);
+
+        yield* write("feature.ts", "export const value = 2;\n");
+        const ready = yield* finishRound(repair);
+        expect(ready).toMatchObject({
+          reviewOrigin: origin,
+          phase: "awaiting_decision",
+          statusReason: { code: "ready_to_commit" },
+          deliveryReceipt: null,
+          latestSnapshot: { baseSha: base, headSha: head },
+        });
+        expect(ready.latestSnapshot?.changedPaths).toEqual(
+          origin === "branch" ? ["feature.ts", "keep.ts"] : ["feature.ts", "keep.ts", "new.ts"],
+        );
+        expect(ready.localChecks).toMatchObject([
+          { passed: true, snapshotId: ready.latestSnapshot!.id },
+        ]);
+        expect(ready.reviewPanel).toMatchObject([
+          { stage: "review", selection: reviewerSelection, status: "succeeded" },
+        ]);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.input.prompt).toContain("value = 2");
+        expect(calls[0]!.input.prompt).not.toContain("it.only");
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+
+        const delivered = yield* service.resolveDecision({
+          ...cas(ready),
+          kind: "confirm_delivery",
+          action: "commit_now",
+        });
+        expect(delivered).toMatchObject({
+          phase: "completed",
+          statusReason: { code: "delivered_local" },
+          deliveryReceipt: { treeOid: ready.latestSnapshot!.treeOid },
+        });
+        expect(yield* runGit("rev-parse", "HEAD^")).toBe(head);
+        expect(yield* runGit("rev-parse", "HEAD^{tree}")).toBe(ready.latestSnapshot!.treeOid);
+        expect(yield* runGit("show", "HEAD:locked.test.ts")).toBe(original.trimEnd());
+        expect(yield* runGit("show", ":locked.test.ts")).toBe(original.trimEnd());
+        expect(yield* read("locked.test.ts")).toBe(original);
+        expect(yield* runGit("show", "HEAD:feature.ts")).toBe("export const value = 2;");
+        expect(yield* runGit("show", "HEAD:keep.ts")).toBe("export const preserved = true;");
+        if (origin === "working_tree")
+          expect(yield* runGit("show", "HEAD:new.ts")).toBe("export const newFile = true;");
+        expect(yield* runGit("status", "--porcelain")).toBe("");
+      }),
+    ),
+);
+
+it.live.each(["developer", "second"] as const)(
+  "does not review existing changes with the source model when developer preset is %s",
+  (developerPresetId) =>
+    withFixture({ ...cleanReview, panel: true }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        const { service, runGit, write } = yield* repoFixture(workspace);
+        yield* write("feature.ts", "export const value = 1;\n");
+        const head = yield* runGit("rev-parse", "HEAD");
+        const input = reviewInput("review-same-model-" + developerPresetId);
+        const started = yield* service.launch({
+          ...input,
+          config: { ...input.config, developerPresetId, reviewerPresetId: "developer" },
+        });
+        const stopped = yield* reviewSettled(service, started.id);
+        expect(stopped).toMatchObject({
+          phase: "awaiting_decision",
+          statusReason: { code: "review_failed" },
+          deliveryReceipt: null,
+        });
+        expect(calls).toHaveLength(0);
+        expect(yield* runGit("rev-parse", "HEAD")).toBe(head);
+      }),
+    ),
+);
+
+it.live.each(managedTaskLoopCases)("enforces locked defaults for direct review: $name", (policy) =>
+  withFixture(policy, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, write } = yield* repoFixture(workspace);
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const count = yield* threads.countThreads();
+      yield* write("feature.ts", "export const value = 1;\n");
+      const forbidden = [
+        ...(policy.developerLocked ? [{ developerPresetId: "second" } as const] : []),
+        { reviewerPresetId: "developer" },
+        { reviewerPresetIds: ["reviewer", "third"] },
+        { reviewMode: "auto" },
+      ] as const;
+      for (const [index, config] of forbidden.entries()) {
+        const input = reviewInput("review-locked-" + index);
+        expect(
+          yield* Effect.flip(service.launch({ ...input, config: { ...input.config, ...config } })),
+        ).toMatchObject({ code: "permission_denied" });
+      }
+      expect(calls).toHaveLength(0);
+      expect(yield* threads.countThreads()).toBe(count);
+      expect((yield* service.list({ projectId })).runs).toEqual([]);
+    }),
+  ),
+);
+
 it("merges bounded plan fields and counts distinct voters before cutting the question list", () => {
   const question = (id: string, text: string) => ({ ...output.questions[0]!, id, question: text });
   const lines = Array.from({ length: 32 }, (_, i) => "Check " + i);

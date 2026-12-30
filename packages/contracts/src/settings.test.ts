@@ -21,7 +21,12 @@ import {
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
-import { reviewerPresets, TaskLoopSubtasks } from "./taskLoop.ts";
+import {
+  reviewerPresets,
+  TaskLoopLaunchInput,
+  TaskLoopRun as TaskLoopRunSchema,
+  TaskLoopSubtasks,
+} from "./taskLoop.ts";
 import type {
   TaskCardPatch,
   TaskLoopConfigPatch,
@@ -56,6 +61,65 @@ it("defaults telemetry off while decoding older saved tiers", () => {
 });
 
 const acceptsSplit = Schema.is(TaskLoopSubtasks);
+it("round-trips direct review requests and their origin while accepting older runs", () => {
+  const decodeLaunch = Schema.decodeUnknownSync(TaskLoopLaunchInput);
+  const request = {
+    mode: "review_changes",
+    requestId: "review-request",
+    sourceThreadId: "source-thread",
+    config: { reviewMode: "manual", reviewerPresetId: "reviewer" },
+    note: "Review the current work",
+    title: "Review changes",
+  };
+  expect(decodeLaunch(request)).toEqual(request);
+  expect(
+    decodeLaunch({ mode: "review_changes", requestId: "minimal", sourceThreadId: "source" }),
+  ).toEqual({ mode: "review_changes", requestId: "minimal", sourceThreadId: "source" });
+  expect(
+    decodeLaunch({ requestId: "legacy", sourceThreadId: "source", requirement: "Implement it" }),
+  ).toEqual({ requestId: "legacy", sourceThreadId: "source", requirement: "Implement it" });
+  expect(decodeLaunch({ runId: "run", expectedRevision: 1 })).toEqual({
+    runId: "run",
+    expectedRevision: 1,
+  });
+
+  const run = {
+    id: "run",
+    revision: 1,
+    projectId: "project",
+    sourceThreadId: "source",
+    throughMessageId: null,
+    executionThreadId: null,
+    commandId: null,
+    messageId: null,
+    phase: "completed",
+    statusReason: { code: "development_completed" },
+    badge: { color: "green", needsAttention: false, round: 1, maxRounds: 2 },
+    config: {
+      developerPresetId: null,
+      reviewerPresetId: null,
+      reviewMode: "auto",
+      deliveryTarget: "local_commit",
+      useWorktree: false,
+    },
+    developerSelection: null,
+    reviewerSelection: null,
+    runtimeMode: "full-access",
+    card: null,
+    questions: [],
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+  };
+  const decodeRun = Schema.decodeUnknownSync(TaskLoopRunSchema);
+  const encodeRun = Schema.encodeSync(TaskLoopRunSchema);
+  for (const reviewOrigin of ["working_tree", "branch"]) {
+    const decoded = decodeRun({ ...run, reviewOrigin });
+    expect(decodeRun(encodeRun(decoded))).toMatchObject({ reviewOrigin });
+  }
+  expect(decodeRun(run)).not.toHaveProperty("reviewOrigin");
+  expect(() => decodeRun({ ...run, reviewOrigin: "other" })).toThrow();
+});
+
 it("limits approved splits to disjoint, literal repository paths", () => {
   const task = (id: string, ...fileScopes: string[]) => ({ id, title: id, goal: id, fileScopes });
   const a = task("a", "src/api", "docs/a.md");

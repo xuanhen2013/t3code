@@ -4672,6 +4672,7 @@ export default function ChatView(props: ChatViewProps) {
                                   supportsTaskLoop
                                     ? {
                                         recipe: loopRecipe,
+                                        reviewOrigin: gitStatusQuery.data?.reviewOrigin ?? null,
                                         turns: timelineMessages.filter(
                                           (message) => message.role === "user",
                                         ).length,

@@ -670,7 +670,7 @@ describe("task-loop presentation across rounds", () => {
       expect(review.historyChecks).toEqual([check]);
       expect(review.history).toEqual([finding]);
       expect(taskLoopReviewProgress(current, [])).toEqual([
-        { name: reviewer.model, status: null, count: 0 },
+        { selection: reviewer, name: reviewer.model, status: null, count: 0 },
       ]);
     }
 
@@ -684,7 +684,7 @@ describe("task-loop presentation across rounds", () => {
     expect(taskLoopReview(checkingNewSnapshot).checks).toEqual([]);
     expect(taskLoopReview(checkingNewSnapshot).blockers).toEqual([]);
     expect(taskLoopReviewProgress(checkingNewSnapshot, [])).toEqual([
-      { name: reviewer.model, status: null, count: 0 },
+      { selection: reviewer, name: reviewer.model, status: null, count: 0 },
     ]);
   });
 

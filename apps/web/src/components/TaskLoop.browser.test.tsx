@@ -40,6 +40,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
+import { chatGitStatusAtom, vcsEnvironment } from "~/state/vcs";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -333,7 +334,12 @@ const reviewDiff = reviewDiffFiles
   })
   .join("");
 
-function installDiffFixture(isGit = true, review = false) {
+function installDiffFixture(
+  isGit = true,
+  review = false,
+  hasWorkingTreeChanges = isGit,
+  aheadCount = 0,
+) {
   const stack = new DisposableStack();
   const previews: ReviewDiffPreviewInput[] = [];
   stack.use(
@@ -346,10 +352,16 @@ function installDiffFixture(isGit = true, review = false) {
             hasPrimaryRemote: false,
             isDefaultRef: false,
             refName: isGit ? "task/closed-loop" : null,
-            hasWorkingTreeChanges: isGit,
+            hasWorkingTreeChanges,
             workingTree: { rootPath: cwd, files: [], insertions: 2, deletions: 1 },
           },
-          remote: { hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null },
+          remote: {
+            hasUpstream: aheadCount > 0,
+            aheadCount,
+            aheadOfDefaultCount: aheadCount,
+            behindCount: 0,
+            pr: null,
+          },
         }),
         Stream.never,
       ),
@@ -383,37 +395,40 @@ function installDiffFixture(isGit = true, review = false) {
         return {
           cwd: input.cwd,
           generatedAt: DateTime.makeUnsafe("2026-11-01T00:00:00Z"),
-          sources: [
-            {
-              id: "branch",
-              kind: "branch-range" as const,
-              title: "任务分支变更",
-              baseRef: "main",
-              headRef: "task/closed-loop",
-              diff: review
-                ? reviewDiff
-                : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-const filter = 'all';\n+const filter = 'attention';\n+showTaskLoop(filter);\n`,
-              diffHash: "fixture-diff",
-              truncated: false,
-              files: review
-                ? reviewDiffFiles.map((file) => ({
-                    path: file.path,
-                    previousPath: null,
-                    changeType: "change" as const,
-                    additions: file.newContents.trimEnd().split("\n").length,
-                    deletions: file.oldContents.trimEnd().split("\n").length,
-                  }))
-                : [
-                    {
-                      path,
-                      previousPath: null,
-                      changeType: "change" as const,
-                      additions: 2,
-                      deletions: 1,
-                    },
-                  ],
-            },
-          ],
+          sources:
+            !isGit || (!hasWorkingTreeChanges && aheadCount === 0)
+              ? []
+              : [
+                  {
+                    id: "branch",
+                    kind: "branch-range" as const,
+                    title: "任务分支变更",
+                    baseRef: "main",
+                    headRef: "task/closed-loop",
+                    diff: review
+                      ? reviewDiff
+                      : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-const filter = 'all';\n+const filter = 'attention';\n+showTaskLoop(filter);\n`,
+                    diffHash: "fixture-diff",
+                    truncated: false,
+                    files: review
+                      ? reviewDiffFiles.map((file) => ({
+                          path: file.path,
+                          previousPath: null,
+                          changeType: "change" as const,
+                          additions: file.newContents.trimEnd().split("\n").length,
+                          deletions: file.oldContents.trimEnd().split("\n").length,
+                        }))
+                      : [
+                          {
+                            path,
+                            previousPath: null,
+                            changeType: "change" as const,
+                            additions: 2,
+                            deletions: 1,
+                          },
+                        ],
+                  },
+                ],
         };
       }),
     ),
@@ -441,6 +456,8 @@ async function mount(options: {
   providers?: readonly (typeof CODEX_PROVIDER)[];
   extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
+  hasWorkingTreeChanges?: boolean;
+  aheadCount?: number;
   withOpus?: boolean;
   reviewDiff?: boolean;
   managedPolicy?: ServerConfig["managedPolicy"];
@@ -513,9 +530,19 @@ async function mount(options: {
         ),
       options.challengeResult,
       options.holdRefreshedChallengeFeed,
+      options.hasWorkingTreeChanges === false && (options.aheadCount ?? 0) > 0
+        ? "branch"
+        : "working_tree",
     ),
   );
-  const diff = stack.use(installDiffFixture(options.isGit, options.reviewDiff));
+  const diff = stack.use(
+    installDiffFixture(
+      options.isGit,
+      options.reviewDiff,
+      options.hasWorkingTreeChanges,
+      options.aheadCount,
+    ),
+  );
   stack.use(
     answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (input: OrchestrationV2ThreadLaunchInput) =>
       Effect.suspend(() => {
@@ -568,6 +595,42 @@ async function mount(options: {
 async function typeDraft(text: string) {
   await page.getByTestId("composer-editor").click();
   await cdp().send("Input.insertText", { text });
+}
+
+async function openTaskLoopMenu() {
+  await page.getByRole("button", { name: "任务流", exact: true }).click();
+}
+
+async function openTaskLoopSettings() {
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "默认模型与规则", exact: true }).click();
+}
+
+async function expectMenuItemEnabled(item: { element: () => Element }, enabled: boolean) {
+  await vi.waitFor(() => {
+    const element = item.element();
+    const disabled =
+      element.getAttribute("aria-disabled") === "true" || element.hasAttribute("data-disabled");
+    expect(disabled).toBe(!enabled);
+  });
+}
+
+async function expectSubmenuClosed(item: { element: () => Element }) {
+  await vi.waitFor(() => {
+    const element = item.element();
+    expect(element.hasAttribute("data-popup-open")).toBe(false);
+    expect([null, "false"]).toContain(element.getAttribute("aria-expanded"));
+    expect(element.getAttribute("aria-haspopup")).toMatch(/^(menu|true)$/);
+  });
+}
+
+async function expectWorkingTreeStatus(cwd: string, hasWorkingTreeChanges: boolean) {
+  const status = chatGitStatusAtom(
+    vcsEnvironment.status({ environmentId: ENVIRONMENT_ID, input: { cwd } }),
+  );
+  await vi.waitFor(() =>
+    expect(appAtomRegistry.get(status)?.hasWorkingTreeChanges).toBe(hasWorkingTreeChanges),
+  );
 }
 
 function expectNoOrdinaryMessage(
@@ -839,14 +902,17 @@ it("keeps the saved Antigravity thought level when reviewing a cold zero-turn dr
   });
   await using _app = app;
   useComposerDraftStore.getState().setModelSelection(draft.id, selection, { explicit: true });
-  const review = page.getByRole("button", { name: "先挑刺", exact: true });
-  await expect.element(review).toBeDisabled();
-  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await openTaskLoopMenu();
+  const review = page.getByRole("menuitem", { name: "整理方案", exact: true });
+  await expectMenuItemEnabled(review, false);
+  await page.getByRole("menuitem", { name: "默认模型与规则", exact: true }).click();
   await page.getByRole("combobox", { name: "开发搭档" }).click();
   await page.getByRole("option", { name: "自动（使用当前会话模型）" }).click();
   await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}");
   await typeDraft("改进侧栏任务筛选");
-  await expect.element(review).toBeEnabled();
+  await openTaskLoopMenu();
+  await expectMenuItemEnabled(review, true);
   await review.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]).toMatchObject({
@@ -874,8 +940,8 @@ it("creates an empty thread before directly launching a zero-turn draft", async 
   });
   await using _app = app;
   await typeDraft("改进侧栏任务筛选");
-  await page.getByRole("button", { name: "调整任务设置" }).click();
-  await page.getByRole("button", { name: "跳过方案，直接独立开工" }).click();
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "直接开工", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
   expect(taskLoops.calls.launch[0]).toMatchObject({
     created: true,
@@ -965,12 +1031,14 @@ it("saves an edited card and launches with the update response revision", async 
     threads: [thread],
   });
   await using _app = app;
-  const challenge = page.getByTestId("task-loop-challenge");
-  await expect.element(challenge).toHaveTextContent("整理方案");
+  await openTaskLoopMenu();
+  const challenge = page.getByRole("menuitem", { name: "整理方案", exact: true });
+  await expect.element(challenge).toBeVisible();
   await challenge.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   const card = page.getByTestId("task-loop-plan-card");
   await expect.element(card).toBeVisible();
+  expect(card.element().textContent).not.toContain("·");
   await card.getByText("保留并组合已有筛选").click();
   await card.getByRole("button", { name: "编辑", exact: true }).click();
   const title = card.getByRole("textbox", { name: "标题" });
@@ -1240,7 +1308,8 @@ it("keeps the plan panel open while refreshing an edited draft and its quick ans
           },
   });
   await using _app = app;
-  await page.getByTestId("task-loop-challenge").click();
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "整理方案", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   const card = page.getByTestId("task-loop-plan-card");
   await expect.element(card).toBeVisible();
@@ -1302,36 +1371,270 @@ it("keeps the plan panel open while refreshing an edited draft and its quick ans
   expect(taskLoops.runs().find((entry) => entry.id === second.runId)?.phase).toBe("awaiting_card");
 });
 
-it("offers only a plan for an empty requirement and keeps the send area clear", async () => {
-  const thread = chineseThread("task-loop-empty-existing", "先核对历史需求");
+it("offers the three task actions in one menu and disables actions without input or changes", async () => {
+  const thread = {
+    ...chineseThread("task-loop-empty-existing", "先核对历史需求"),
+    worktreePath: "/workspace/task-loop-no-changes",
+  };
   const { app, taskLoops, threadLaunches } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
     threads: [thread],
+    hasWorkingTreeChanges: false,
   });
   await using _app = app;
   const control = page.getByTestId("task-loop-control");
-  const challenge = control.getByRole("button", { name: "整理方案", exact: true });
-  await expect.element(challenge).toBeEnabled();
-  expect(challenge.element().textContent).toBe("整理方案");
+  const trigger = page.getByRole("button", { name: "任务流", exact: true });
+  await expect.element(trigger).toBeEnabled();
+  expect(control.element().contains(trigger.element())).toBe(true);
+  expect(
+    control.element().querySelectorAll("button").length +
+      Number(control.element().matches("button")),
+  ).toBe(1);
   expect(document.querySelectorAll('[data-testid="task-loop-control"]')).toHaveLength(1);
   const right = document.querySelector('[data-chat-composer-actions="right"]')!;
   expect(right.querySelector('[data-testid^="task-loop-"]')).toBeNull();
   expect(control.element().getBoundingClientRect().right).toBeLessThanOrEqual(
     right.getBoundingClientRect().left,
   );
-  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
-  await challenge.hover();
-  await expect.element(page.getByText("2 轮 · Alt+Shift+K", { exact: false })).toBeVisible();
-  const menu = control.getByRole("button", { name: "调整任务设置" });
-  await menu.click();
-  await expect.element(page.getByRole("button", { name: "跳过方案，直接独立开工" })).toBeDisabled();
-  await expect.element(page.getByText("在输入框写明需求后可直接开工")).toBeVisible();
-  await menu.click();
+  await trigger.click();
+  await expectWorkingTreeStatus(thread.worktreePath, false);
+  const challenge = page.getByRole("menuitem", { name: "整理方案", exact: true });
+  await expectMenuItemEnabled(challenge, true);
+  await expectMenuItemEnabled(page.getByRole("menuitem", { name: "直接开工", exact: true }), false);
+  await expectMenuItemEnabled(
+    page.getByRole("menuitem", { name: "直接审查当前改动", exact: true }),
+    false,
+  );
+  await expectSubmenuClosed(page.getByRole("menuitem", { name: "默认模型与规则", exact: true }));
+  await expect.element(page.getByRole("combobox", { name: "开发搭档" })).not.toBeInTheDocument();
+  const popup = challenge.element().closest('[data-slot="menu-popup"]');
+  expect(popup).not.toBeNull();
+  expect(popup!.textContent).not.toContain("·");
   await challenge.click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
   expect(taskLoops.calls.launch).toHaveLength(0);
   expect(threadLaunches).toHaveLength(0);
+});
+
+it("disables planning as well when a new conversation has neither input nor changes", async () => {
+  const thread = {
+    ...chineseThread("task-loop-empty-new", "空对话", 0),
+    worktreePath: "/workspace/task-loop-empty-new",
+  };
+  const { app } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    hasWorkingTreeChanges: false,
+  });
+  await using _app = app;
+  await openTaskLoopMenu();
+  await expectWorkingTreeStatus(thread.worktreePath, false);
+  for (const label of ["整理方案", "直接开工", "直接审查当前改动"]) {
+    await expectMenuItemEnabled(page.getByRole("menuitem", { name: label, exact: true }), false);
+  }
+});
+
+it("shows the same task actions and folded defaults in English", async () => {
+  const thread = {
+    ...chineseThread("task-loop-english", "English task loop"),
+    worktreePath: "/workspace/task-loop-english",
+  };
+  const { app } = await mount({ path: `/${ENVIRONMENT_ID}/${thread.id}`, threads: [thread] });
+  await using _app = app;
+  await setLocale("en");
+  await page.getByRole("button", { name: "Task loop", exact: true }).click();
+  await expectMenuItemEnabled(page.getByRole("menuitem", { name: "Plan task", exact: true }), true);
+  await expectMenuItemEnabled(
+    page.getByRole("menuitem", { name: "Start work", exact: true }),
+    false,
+  );
+  await expectMenuItemEnabled(
+    page.getByRole("menuitem", { name: "Review current changes", exact: true }),
+    true,
+  );
+  await expectSubmenuClosed(
+    page.getByRole("menuitem", { name: "Default models and rules", exact: true }),
+  );
+  await expect.element(page.getByRole("combobox", { name: "Developer" })).not.toBeInTheDocument();
+});
+
+it("supports keyboard navigation through the actions and defaults submenu", async () => {
+  const thread = {
+    ...chineseThread("task-loop-keyboard", "键盘操作任务流"),
+    worktreePath: "/workspace/task-loop-keyboard",
+  };
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+  });
+  await using _app = app;
+  await typeDraft("检查当前改动");
+  const trigger = page.getByRole("button", { name: "任务流", exact: true });
+  trigger.element().focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(page.getByRole("menuitem", { name: "整理方案", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(page.getByRole("menuitem", { name: "直接开工", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  const review = page.getByRole("menuitem", { name: "直接审查当前改动", exact: true });
+  await expect.element(review).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  const defaults = page.getByRole("menuitem", { name: "默认模型与规则", exact: true });
+  await expect.element(defaults).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(page.getByRole("combobox", { name: "开发搭档" })).toBeVisible();
+  await vi.waitFor(() => expect(defaults.element().hasAttribute("data-popup-open")).toBe(true));
+  expect(defaults.element().getAttribute("aria-haspopup")).toMatch(/^(menu|true)$/);
+  await userEvent.keyboard("{Escape}");
+  await expectSubmenuClosed(defaults);
+  await expect.element(defaults).toHaveFocus();
+  await userEvent.keyboard("{ArrowUp}{Enter}");
+  await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
+  expect(taskLoops.calls.launch[0]?.input).toMatchObject({
+    mode: "review_changes",
+    sourceThreadId: thread.id,
+    note: "检查当前改动",
+  });
+});
+
+it("starts a working-tree review with the draft as a note and shows live progress", async () => {
+  const thread = {
+    ...chineseThread("task-loop-direct-review", "审查侧栏筛选的改动"),
+    worktreePath: "/workspace/task-loop-direct-review",
+  };
+  const { app, taskLoops, threadLaunches } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    width: 1440,
+    height: 900,
+  });
+  await using _app = app;
+  await typeDraft("请重点检查旧筛选条件是否保留。");
+  await openTaskLoopMenu();
+  const review = page.getByRole("menuitem", { name: "直接审查当前改动", exact: true });
+  for (const label of ["整理方案", "直接开工", "直接审查当前改动"]) {
+    await expectMenuItemEnabled(page.getByRole("menuitem", { name: label, exact: true }), true);
+  }
+  await expectSubmenuClosed(page.getByRole("menuitem", { name: "默认模型与规则", exact: true }));
+  const popup = review.element().closest('[data-slot="menu-popup"]');
+  expect(popup).not.toBeNull();
+  expect(popup!.textContent).not.toContain("·");
+  await document.fonts.ready;
+  await page.screenshot({
+    path: "../../../../.t3/task-loop-ui/m2-review-entry/task-loop-menu-zh.png",
+    animations: "disabled",
+  });
+  await review.click();
+  await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
+  expect(taskLoops.calls.launch[0]?.input).toMatchObject({
+    mode: "review_changes",
+    sourceThreadId: thread.id,
+    requestId: expect.any(String),
+    note: "请重点检查旧筛选条件是否保留。",
+  });
+  expect(taskLoops.calls.launch[0]?.input).not.toHaveProperty("requirement");
+  expect(taskLoops.calls.challenge).toHaveLength(0);
+  expect(threadLaunches).toHaveLength(0);
+  expect(
+    dispatchedCommands().filter((command) => command.type === "message.dispatch"),
+  ).toHaveLength(0);
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+        ?.prompt ?? "",
+    ).toBe(""),
+  );
+  const started = taskLoops.runs()[0]!;
+  expect(started).toMatchObject({ reviewOrigin: "working_tree", phase: "checking" });
+  expect(started.card).not.toBeNull();
+  await expect.element(page.getByTestId("task-loop-plan-card")).not.toBeInTheDocument();
+  await act(() =>
+    taskLoops.publish({
+      ...started,
+      revision: started.revision + 1,
+      phase: "reviewing",
+      statusReason: { code: "reviewing" },
+      latestSnapshot: { ...candidate, round: 1 },
+      localChecks: [reviewCheck({ round: 1 })],
+      reviewerSelections: [carbon, opus],
+    }),
+  );
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress).toBeVisible();
+  await vi.waitFor(() => expectExpandedProgress(progress.element()));
+  await expect.element(progress.getByRole("status")).toHaveTextContent("正在交叉审查改动");
+  for (const index of [0, 1]) {
+    expect(progressStep(progress.element(), index).textContent).toContain("已跳过");
+  }
+  expect(progressStep(progress.element(), 2).getAttribute("data-state")).toBe("done");
+  expect(progressStep(progress.element(), 2).textContent).toContain("本地检查通过");
+  expect(progressStep(progress.element(), 3).getAttribute("data-state")).toBe("current");
+  expect(progress.element().textContent).not.toContain("·");
+  await document.fonts.ready;
+  await page.screenshot({
+    path: "../../../../.t3/task-loop-ui/m2-review-entry/direct-review-progress-zh.png",
+    animations: "disabled",
+  });
+});
+
+it("allows reviewing commits ahead of the base without uncommitted changes or a note", async () => {
+  const thread = {
+    ...chineseThread("task-loop-direct-review-branch", "审查分支上的提交"),
+    worktreePath: "/workspace/task-loop-direct-review-branch",
+  };
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    hasWorkingTreeChanges: false,
+    aheadCount: 2,
+  });
+  await using _app = app;
+  await openTaskLoopMenu();
+  const review = page.getByRole("menuitem", { name: "直接审查当前改动", exact: true });
+  await expectMenuItemEnabled(review, true);
+  await review.click();
+  await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
+  expect(taskLoops.calls.launch[0]?.input).toMatchObject({
+    mode: "review_changes",
+    sourceThreadId: thread.id,
+    requestId: expect.any(String),
+  });
+  expect(taskLoops.calls.launch[0]?.input).not.toHaveProperty("note");
+  expect(taskLoops.runs()[0]).toMatchObject({ reviewOrigin: "branch", phase: "checking" });
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress).toBeVisible();
+  await vi.waitFor(() => expectExpandedProgress(progress.element()));
+  for (const index of [0, 1]) {
+    expect(progressStep(progress.element(), index).textContent).toContain("已跳过");
+  }
+  expect(progressStep(progress.element(), 2).getAttribute("data-state")).toBe("current");
+});
+
+it("keeps the review note if launching fails", async () => {
+  const thread = {
+    ...chineseThread("task-loop-review-failed", "审查启动失败"),
+    worktreePath: "/workspace/task-loop-review-failed",
+  };
+  const { app } = await mount({ path: `/${ENVIRONMENT_ID}/${thread.id}`, threads: [thread] });
+  await using _app = app;
+  const pending = Promise.withResolvers<void>();
+  const request = vi.fn(() =>
+    Effect.promise(() => pending.promise).pipe(
+      Effect.andThen(Effect.fail(new TaskLoopError({ code: "revision_conflict" }))),
+    ),
+  );
+  using _failure = answerRpc(WS_METHODS.taskLoopLaunch, request);
+  const note = "请特别检查筛选条件。";
+  await typeDraft(note);
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "直接审查当前改动", exact: true }).click();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const entry = page.getByRole("button", { name: "任务流", exact: true });
+  await expect.element(entry).toBeDisabled();
+  pending.resolve();
+  await expect.element(entry).toBeEnabled();
+  await expectTextContaining(page.getByTestId("composer-editor"), note);
 });
 
 it("opens presets for the current machine from the composer menu", async () => {
@@ -1345,11 +1648,11 @@ it("opens presets for the current machine from the composer menu", async () => {
   });
   await using _app = app;
   await typeDraft("实现侧栏任务状态筛选，保留现有项目筛选和线程顺序。");
-  await page.getByRole("button", { name: "调整任务设置" }).click();
-  await expect.element(page.getByTestId("task-loop-launch")).toBeEnabled();
+  await openTaskLoopSettings();
+  await expectMenuItemEnabled(page.getByRole("menuitem", { name: "直接开工", exact: true }), true);
   const manage = page.getByRole("button", { name: "管理预设…" });
   await expect.element(manage).toBeVisible();
-  const popup = manage.element().closest('[data-slot="popover-popup"]')!;
+  const popup = manage.element().closest('[data-slot="menu-sub-content"]')!;
   await vi.waitFor(() => expect(getComputedStyle(popup).opacity).toBe("1"));
   await capture("composer-menu-zh");
   await manage.click();
@@ -1394,7 +1697,7 @@ it("passes popover recipe edits to a direct launch", async () => {
   });
   await using _app = app;
   await typeDraft("实现项目筛选");
-  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await openTaskLoopSettings();
   await page.getByRole("combobox", { name: "审查搭档" }).click();
   await page.getByRole("option", { name: /@Review/ }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
@@ -1402,7 +1705,7 @@ it("passes popover recipe edits to a direct launch", async () => {
   await page.getByRole("combobox", { name: "审查模式" }).click();
   await page.getByRole("option", { name: "每轮先停" }).click();
   await page.getByRole("switch", { name: "独立分支" }).click();
-  await page.getByTestId("task-loop-launch").click();
+  await page.getByRole("menuitem", { name: "直接开工", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.launch).toHaveLength(1));
   expect(taskLoops.calls.launch[0]?.input).toMatchObject({
     sourceThreadId: thread.id,
@@ -1504,9 +1807,11 @@ it("keeps the ordered panel behind the plan gear and sends both reviewer fields"
   await picker.click();
   await page.getByRole("option", { name: /@Carbon/ }).click();
   await userEvent.keyboard("{Escape}");
-  await expect.element(picker).toHaveTextContent("@Review · @Carbon");
+  expect(picker.element().textContent).toMatch(/@Review.*@Carbon/);
+  expect(picker.element().textContent).not.toContain("·");
   await page.getByRole("button", { name: "上移 @Carbon" }).click();
-  await expect.element(picker).toHaveTextContent("@Carbon · @Review");
+  expect(picker.element().textContent).toMatch(/@Carbon.*@Review/);
+  expect(picker.element().textContent).not.toContain("·");
   await userEvent.keyboard("{Escape}");
   await card.getByRole("radio", { name: /保留并组合已有筛选/ }).click();
   await card.getByTestId("task-loop-confirm").click();
@@ -1552,7 +1857,7 @@ it("disables policy-locked recipe choices", async () => {
     },
   });
   await using _app = app;
-  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await openTaskLoopSettings();
   await expect.element(page.getByRole("combobox", { name: "开发搭档" })).toBeEnabled();
   await expect.element(page.getByRole("combobox", { name: "审查搭档" })).toBeDisabled();
   await expect.element(page.getByRole("combobox", { name: "审查模式" })).toBeDisabled();
@@ -1570,7 +1875,12 @@ it("disables independent branches for a non-Git workspace", async () => {
     isGit: false,
   });
   await using _app = app;
-  await page.getByRole("button", { name: "调整任务设置" }).click();
+  await openTaskLoopMenu();
+  await expectMenuItemEnabled(
+    page.getByRole("menuitem", { name: "直接审查当前改动", exact: true }),
+    false,
+  );
+  await page.getByRole("menuitem", { name: "默认模型与规则", exact: true }).click();
   await expect.element(page.getByText("独立分支需要 Git 仓库。")).toBeVisible();
   await expect.element(page.getByRole("switch", { name: "独立分支" })).toBeDisabled();
 });
@@ -1604,8 +1914,8 @@ it("drafts a plan from the collapsed mobile composer without a new requirement",
     requireComposerVisible: false,
   });
   await using _app = app;
-  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
-  await page.getByRole("button", { name: "整理方案", exact: true }).click();
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "整理方案", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
   expect(taskLoops.calls.launch).toHaveLength(0);
@@ -1649,8 +1959,7 @@ it("hides task-loop entry points and sidebar filters when the capability is unav
     taskLoopV1: false,
   });
   await using _app = app;
-  await expect.element(page.getByTestId("task-loop-challenge")).not.toBeInTheDocument();
-  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-control")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-filters")).not.toBeInTheDocument();
 });
 
@@ -1736,7 +2045,7 @@ it("keeps the conversation visible while controlling the execution checkout", as
   await expect.element(page.getByTestId("task-loop-history")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-filters")).not.toBeInTheDocument();
   await expect.element(page.getByTestId("task-loop-review")).not.toBeInTheDocument();
-  await expect.element(page.getByTestId("task-loop-challenge")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-control")).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "查看执行" })).not.toBeInTheDocument();
   for (const text of [...conversationQuestions, ...conversationAnswers]) {
     await expect.element(page.getByText(text).first()).toBeVisible();
@@ -1991,7 +2300,7 @@ it("requires A/B before sending guidance and reveals both sides of the diff", as
         .filter((element) => element.getClientRects().length),
     ).toHaveLength(0);
   }
-  await expect.element(page.getByTestId("task-loop-challenge")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("task-loop-control")).not.toBeInTheDocument();
   const composer = page.getByTestId("composer-editor");
   await expect.element(page.getByText("输入补充说明，发送后按所选继续修复…")).toBeVisible();
   const guidance = "保留项目筛选，并修复影响旧线程的问题。";
@@ -2022,6 +2331,7 @@ it("requires A/B before sending guidance and reveals both sides of the diff", as
   await expectTextContaining(review, "上一轮失败日志 token=[redacted]");
   await expect.element(review.getByText("空列表提示可以更清楚")).toBeVisible();
   await expect.element(review.getByText("上一轮的问题")).toBeVisible();
+  expect(review.element().textContent).not.toContain("·");
   await review.getByText("查看详情", { exact: true }).click();
   await expect.element(review.getByText("上一轮的问题")).not.toBeInTheDocument();
   await typeDraft(guidance);
@@ -2523,6 +2833,7 @@ it("shows the completed receipt and copies its PR summary", async () => {
   await expectTextContaining(review, commitSha.slice(0, 7));
   await expectTextContaining(review, "task/sidebar-filters");
   await expectTextContaining(review, "Web 测试");
+  expect(review.element().textContent).not.toContain("·");
   await review.getByRole("button", { name: "复制 PR / Gitee 摘要" }).click();
   await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(summary));
 });
@@ -2707,8 +3018,8 @@ it.each(["retry", "cancel"] as const)(
       action === "retry" ? WS_METHODS.taskLoopChallenge : WS_METHODS.taskLoopCancel,
       request,
     );
-    const challenge = page.getByTestId("task-loop-challenge");
-    await expect.element(challenge).toBeEnabled();
+    const entry = page.getByRole("button", { name: "任务流", exact: true });
+    await expect.element(entry).toBeEnabled();
     await page
       .getByTestId("task-loop-progress")
       .getByRole("button", {
@@ -2717,8 +3028,8 @@ it.each(["retry", "cancel"] as const)(
       })
       .click();
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-    if (action === "retry") await expect.element(challenge).not.toBeInTheDocument();
-    else await expect.element(challenge).toBeDisabled();
+    if (action === "retry") await expect.element(entry).not.toBeInTheDocument();
+    else await expect.element(entry).toBeDisabled();
     await page.getByTestId("composer-editor").click();
     await userEvent.keyboard("{Alt>}{Shift>}k{/Shift}{/Alt}");
     expect(request).toHaveBeenCalledOnce();
@@ -2751,7 +3062,8 @@ it("retries a failed challenge with the original unsent requirement", async () =
   });
   await using _app = app;
   await typeDraft(requirement);
-  await page.getByRole("button", { name: "整理方案", exact: true }).click();
+  await openTaskLoopMenu();
+  await page.getByRole("menuitem", { name: "整理方案", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   const first = taskLoops.calls.challenge[0]!;
   expect(first.input).toMatchObject({ sourceThreadId: thread.id, draftText: requirement });
@@ -2948,7 +3260,7 @@ it("keeps the plan and launched capsule usable without clipping at 390×844", as
   expectNoHorizontalOverflow();
 });
 
-it("keeps one split control below the full-width mobile prompt", async () => {
+it("keeps the task menu usable below the full-width mobile prompt", async () => {
   const thread = chineseThread("task-loop-mobile-actions", "移动端已有对话");
   const { app, taskLoops } = await mount({
     path: `/${ENVIRONMENT_ID}/${thread.id}`,
@@ -2960,19 +3272,33 @@ it("keeps one split control below the full-width mobile prompt", async () => {
   await using _app = app;
   const collapsed = document.querySelector('[data-chat-composer-mobile-collapsed="true"]');
   expect(collapsed).not.toBeNull();
-  await expect.element(page.getByTestId("task-loop-challenge")).toBeEnabled();
-  await expect.element(page.getByTestId("task-loop-launch")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "任务流", exact: true })).toBeEnabled();
+  const control = page.getByTestId("task-loop-control").element();
+  expect(control.querySelectorAll("button").length + Number(control.matches("button"))).toBe(1);
   const prompt = page.getByRole("button", { name: "展开输入框" }).element().getBoundingClientRect();
   expect(prompt.width).toBeGreaterThan(300);
   expect(
     page.getByTestId("task-loop-control").element().getBoundingClientRect().top,
   ).toBeGreaterThanOrEqual(prompt.bottom);
   expectNoHorizontalOverflow();
-  await page.getByRole("button", { name: "调整任务设置" }).click();
-  await expect.element(page.getByTestId("task-loop-launch")).toBeDisabled();
-  expectWithinViewport(page.getByTestId("task-loop-launch").element());
-  await expect.element(page.getByRole("combobox", { name: "审查搭档" })).toBeVisible();
-  await page.getByRole("combobox", { name: "审查搭档" }).click();
+  await openTaskLoopMenu();
+  const direct = page.getByRole("menuitem", { name: "直接开工", exact: true });
+  const review = page.getByRole("menuitem", { name: "直接审查当前改动", exact: true });
+  await expectMenuItemEnabled(direct, false);
+  await expectMenuItemEnabled(review, true);
+  expectWithinViewport(direct.element());
+  expectWithinViewport(review.element());
+  const menu = review.element().closest('[data-slot="menu-popup"]');
+  expect(menu).not.toBeNull();
+  expectWithinViewport(menu!);
+  expectNoHorizontalOverflow();
+  await page.getByRole("menuitem", { name: "默认模型与规则", exact: true }).click();
+  const reviewer = page.getByRole("combobox", { name: "审查搭档" });
+  await expect.element(reviewer).toBeVisible();
+  const submenu = reviewer.element().closest('[data-slot="menu-sub-content"]');
+  expect(submenu).not.toBeNull();
+  expectWithinViewport(submenu!);
+  await reviewer.click();
   await page.getByRole("option", { name: /@Review/ }).click();
   await page.getByRole("option", { name: /@Astra/ }).click();
   await userEvent.keyboard("{Escape}");
@@ -2980,8 +3306,9 @@ it("keeps one split control below the full-width mobile prompt", async () => {
     .element(page.getByRole("combobox", { name: "审查搭档" }))
     .toHaveTextContent("@Astra");
   expect(document.querySelector('[data-chat-composer-mobile-collapsed="true"]')).not.toBeNull();
-  await page.getByRole("button", { name: "调整任务设置" }).click();
-  await page.getByTestId("task-loop-challenge").click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(reviewer).not.toBeInTheDocument();
+  await page.getByRole("menuitem", { name: "整理方案", exact: true }).click();
   await vi.waitFor(() => expect(taskLoops.calls.challenge).toHaveLength(1));
   expect(taskLoops.calls.challenge[0]?.input.sourceThreadId).toBe(thread.id);
   expect(taskLoops.calls.challenge[0]?.input.config?.reviewerPresetId).toBe(developerPreset.id);
@@ -3368,6 +3695,49 @@ it("marks decisions, failed reviews and unresolved blockers as needing attention
 });
 
 it.each([
+  { label: "推送当前分支到 Gitee", action: "commit_and_push" as const },
+  { label: "保留本地提交并完成", action: "commit_now" as const },
+])(
+  "offers $label for a directly reviewed branch already at the snapshot",
+  async ({ label, action }) => {
+    const config = {
+      ...taskLoopRun(ThreadId.make("direct-branch-delivery-config")).config,
+      deliveryTarget: "gitee_push" as const,
+    };
+    const { app, run, taskLoops } = await mountReview(`review-branch-delivery-${action}`, {
+      reviewOrigin: "branch",
+      executionThreadId: null,
+      statusReason: { code: "ready_to_commit" },
+      latestSnapshot: { ...candidate, matchesHead: true },
+      config,
+      findings: [],
+    });
+    await using _app = app;
+    const review = page.getByTestId("task-loop-review");
+    await expect.element(review.getByText("确认将当前分支推送到 Gitee")).toBeVisible();
+    await expect
+      .element(review.getByRole("button", { name: "推送当前分支到 Gitee" }))
+      .toBeVisible();
+    await expect.element(review.getByRole("button", { name: "保留本地提交并完成" })).toBeVisible();
+    await expect
+      .element(review.getByRole("button", { name: "提交并推送 Gitee" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(review.getByRole("button", { name: "确认本地提交" }))
+      .not.toBeInTheDocument();
+    await review.getByRole("button", { name: label }).click();
+    await vi.waitFor(() =>
+      expect(taskLoops.calls.resolve[0]).toEqual({
+        runId: run.id,
+        expectedRevision: run.revision,
+        kind: "confirm_delivery",
+        action,
+      }),
+    );
+  },
+);
+
+it.each([
   { phase: "paused", code: "user_paused" },
   { phase: "failed", code: "execution_failed" },
 ] as const)("retains the completed development snapshot after $phase", async ({ phase, code }) => {
@@ -3492,10 +3862,12 @@ it("shows live parallel activity, opens the matching thread beside the conversat
   const { app, router, run, background, taskLoops } = await mountReport("running");
   await using _app = app;
   const progress = page.getByTestId("task-loop-progress");
-  await expect.element(progress.getByRole("status")).toHaveTextContent("正在并行开发 · 1/2 已完成");
+  await expect.element(progress.getByRole("status")).toHaveTextContent("正在并行开发");
+  expect(progressToggle(progress.element()).textContent).toContain("1/2 已完成");
   expectExpandedProgress(progress.element());
   await expectTextContaining(page.getByTestId("task-loop-plan-card"), "方案：预览并导出项目周报");
-  await expectTextContaining(progress, "等待中 · Carbon · Gemini");
+  expect(progress.element().textContent).toMatch(/等待中.*Carbon.*Gemini/);
+  expect(progress.element().textContent).not.toContain("·");
   await expectTextContaining(progress, "改动 2 个文件");
   await expectTextContaining(progress, "正在开发周报预览，并检查项目权限。");
   await expectTextContaining(progress, internalInstruction, false);
@@ -3614,9 +3986,8 @@ it("collapses when the run needs a decision or completes, and allows reopening",
   };
   await act(() => taskLoops.publish(waiting));
   await vi.waitFor(() => expectCollapsedProgress(progress.element()));
-  await expect
-    .element(progress.getByRole("status"))
-    .toHaveTextContent("查看执行过程（开发 · 检查 · 独立审查）");
+  await expect.element(progress.getByRole("status")).toHaveTextContent("查看执行过程");
+  expect(progress.element().textContent).not.toContain("·");
   await expect.element(page.getByTestId("task-loop-review")).toBeVisible();
   expectSlimReview(page.getByTestId("task-loop-review").element());
   await captureProgress("collapsed-with-decision-zh");
@@ -3643,9 +4014,8 @@ it("collapses when the run needs a decision or completes, and allows reopening",
     }),
   );
   await vi.waitFor(() => expectCollapsedProgress(progress.element()));
-  await expect
-    .element(progress.getByRole("status"))
-    .toHaveTextContent("查看执行过程（开发 · 检查 · 独立审查）");
+  await expect.element(progress.getByRole("status")).toHaveTextContent("查看执行过程");
+  expect(progress.element().textContent).not.toContain("·");
   await userEvent.click(progressToggle(progress.element()));
   expectExpandedProgress(progress.element());
 });

@@ -1,3 +1,4 @@
+import { taskLoopReviewOrigin } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import {
   createVcsActionManager,
   createVcsEnvironmentAtoms,
@@ -35,7 +36,14 @@ export const chatGitStatusAtom = Atom.family((status: ReturnType<typeof vcsEnvir
     const data = AsyncResult.getOrElse(result, () => null);
     if (data === null) return null;
     const { isRepo, refName, headSha, hasWorkingTreeChanges, pr } = data;
-    return { isRepo, refName, headSha, hasWorkingTreeChanges, pr };
+    return {
+      isRepo,
+      refName,
+      headSha,
+      hasWorkingTreeChanges,
+      pr,
+      reviewOrigin: taskLoopReviewOrigin(data),
+    };
   }).pipe(Atom.withEquality(Equal.equals)),
 );
 export const NO_CHAT_GIT_STATUS_ATOM: ReturnType<typeof chatGitStatusAtom> = Atom.make(null);

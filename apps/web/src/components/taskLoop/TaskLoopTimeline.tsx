@@ -13,7 +13,7 @@ import { DevelopmentRows } from "./TaskLoopDevelopment";
 import type { TaskPlan } from "./TaskLoopPlanState";
 import { taskLoopReason } from "./taskLoopCopy";
 
-type StepState = "current" | "done" | "waiting" | "attention";
+type StepState = "current" | "done" | "waiting" | "attention" | "skipped";
 type Review = ReturnType<typeof taskLoopReview>;
 
 function Step({
@@ -50,10 +50,15 @@ function Step({
       </span>
       <div className="min-w-0 flex-1 pb-2 group-last/step:pb-0">
         <div className="flex flex-wrap items-baseline gap-x-3 leading-5 wrap-anywhere">
-          <span className={cn("font-medium", state !== "waiting" && "text-foreground")}>
+          <span
+            className={cn(
+              "font-medium",
+              state !== "waiting" && state !== "skipped" && "text-foreground",
+            )}
+          >
             {label}
           </span>
-          <span className="min-w-0">{detail}</span>
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">{detail}</span>
         </div>
         {children}
       </div>
@@ -64,6 +69,8 @@ function Step({
 function PlanStep({ plan }: { plan: TaskPlan }) {
   const gt = useGT();
   const { run, recipe } = plan;
+  const label = gt({ context: "task progress step" })`Plan`;
+  if (run.reviewOrigin) return <Step label={label} state="skipped" detail={gt`Skipped`} />;
   const panel = taskLoopReviewers(run, recipe.presets, "challenge");
   const checking = run.phase === "challenging";
   const stopped = !run.card && (run.phase === "paused" || run.phase === "failed");
@@ -77,18 +84,21 @@ function PlanStep({ plan }: { plan: TaskPlan }) {
       : direct
         ? gt`Started directly from your request`
         : gt`Confirmed`;
-  const reviewers = checking
-    ? panel.names
-    : panel.entries
-        .map((entry) =>
-          entry.status === "succeeded" ? entry.name : gt`${{ name: entry.name }} (no response)`,
-        )
-        .join(" · ");
+  const reviewers = checking ? panel.selected : panel.entries;
   return (
     <Step
-      label={gt({ context: "task progress step" })`Plan`}
+      label={label}
       state={checking ? "current" : stopped ? "attention" : "done"}
-      detail={[result, reviewers].filter(Boolean).join(" · ")}
+      detail={
+        <>
+          <span>{result}</span>
+          {reviewers.map(({ selection, name, status }) => (
+            <bdi key={JSON.stringify(selection)} className="font-medium">
+              {status && status !== "succeeded" ? gt`${{ name }} (no response)` : name}
+            </bdi>
+          ))}
+        </>
+      }
     />
   );
 }
@@ -109,7 +119,11 @@ function ChecksStep({ run, review }: { run: TaskLoopRun; review: Review }) {
     state = "current";
     detail = gt`Running local checks…`;
   } else if (code === "test_protected") detail = gt`Blocked changes to tests or checks`;
-  else if (code === "snapshot_incomplete" || code === "checks_unconfigured")
+  else if (
+    code === "snapshot_incomplete" ||
+    code === "checks_unconfigured" ||
+    code === "no_changes"
+  )
     detail = m(taskLoopReason[code]);
   else if (failed.length) detail = gt`Local checks failed (${{ scripts }})`;
   else if (checks.length) {
@@ -124,7 +138,14 @@ function ChecksStep({ run, review }: { run: TaskLoopRun; review: Review }) {
     <Step
       label={gt`Test protection and local checks`}
       state={state}
-      detail={fixes ? [detail, gt`Automatic fixes: ${{ count: fixes }}`].join(" · ") : detail}
+      detail={
+        <>
+          <span>{detail}</span>
+          {!!fixes && (
+            <span className="tabular-nums">{gt`Automatic fixes: ${{ count: fixes }}`}</span>
+          )}
+        </>
+      }
     />
   );
 }
@@ -163,24 +184,35 @@ function ReviewStep({ plan, review }: { plan: TaskPlan; review: Review }) {
             ? gt`Passed`
             : gt`Waiting`;
   const fixes = run.autoFixCounts?.review;
-  const summary =
-    panel.length && !skipped && (hasResults || failed)
-      ? panel
-          .map(({ name, status, count }) => {
+  const showResults = panel.length > 0 && !skipped && (hasResults || failed);
+  return (
+    <Step
+      label={gt`Independent cross-review`}
+      state={state}
+      detail={
+        <>
+          {!showResults && <span>{fallback}</span>}
+          {panel.map(({ selection, name, status, count }) => {
             let result = fallback;
             if (status === "timed_out" || status === "failed")
               result = hasResults ? gt`No response (using other reviews)` : gt`No response`;
             else if (count) result = gt`Findings: ${{ count }}`;
             else if (status === "succeeded" && !attention) result = gt`Passed`;
-            return [result, name].join(" · ");
-          })
-          .join(" · ")
-      : [fallback, ...panel.map((member) => member.name)].join(" · ");
-  return (
-    <Step
-      label={gt`Independent cross-review`}
-      state={state}
-      detail={fixes ? [summary, gt`Automatic fixes: ${{ count: fixes }}`].join(" · ") : summary}
+            return (
+              <span
+                key={JSON.stringify(selection)}
+                className="inline-flex flex-wrap items-baseline gap-x-1.5"
+              >
+                <bdi className="font-medium text-foreground/80">{name}</bdi>
+                {showResults && <span>{result}</span>}
+              </span>
+            );
+          })}
+          {!!fixes && (
+            <span className="tabular-nums">{gt`Automatic fixes: ${{ count: fixes }}`}</span>
+          )}
+        </>
+      }
     />
   );
 }
@@ -194,6 +226,7 @@ function DeliveryStep({ run }: { run: TaskLoopRun }) {
     deliveryReceipt,
   } = run;
   const sha = deliveryReceipt?.commitSha?.slice(0, 8);
+  const existing = run.latestSnapshot?.matchesHead;
   const active = phase === "delivering";
   const done = phase === "completed" && code !== "development_completed";
   const blocked =
@@ -204,9 +237,13 @@ function DeliveryStep({ run }: { run: TaskLoopRun }) {
   const summary = active
     ? sha
       ? gt`Pushing to Gitee…`
-      : gt`Committing…`
+      : existing
+        ? m(taskLoopReason.delivering)
+        : gt`Committing…`
     : code === "ready_to_commit"
-      ? gt`Waiting for you to confirm the commit`
+      ? existing
+        ? gt`Confirm pushing this branch to Gitee`
+        : gt`Waiting for you to confirm the commit`
       : done || blocked
         ? m(taskLoopReason[code])
         : phase === "completed"
@@ -218,13 +255,8 @@ function DeliveryStep({ run }: { run: TaskLoopRun }) {
       state={active ? "current" : done ? "done" : blocked ? "attention" : "waiting"}
       detail={
         <>
-          {summary}
-          {sha && (
-            <>
-              {" "}
-              · <code>{sha}</code>
-            </>
-          )}
+          <span>{summary}</span>
+          {sha && <code className="rounded bg-muted/60 px-1.5">{sha}</code>}
         </>
       }
     />
@@ -254,17 +286,38 @@ export function TaskLoopTimeline({
       <Step
         label={gt({ context: "task progress step" })`Development`}
         state={
-          waiting
-            ? "waiting"
-            : development.attention
-              ? "attention"
-              : phase === "developing"
-                ? "current"
-                : "done"
+          development.skipped
+            ? "skipped"
+            : waiting
+              ? "waiting"
+              : development.attention
+                ? "attention"
+                : phase === "developing"
+                  ? "current"
+                  : "done"
         }
-        detail={waiting ? gt`Waiting` : run.config.useWorktree ? gt`Separate branch` : null}
+        detail={
+          development.skipped ? (
+            <>
+              <span>{gt`Skipped`}</span>
+              <span>
+                {run.reviewOrigin === "branch"
+                  ? gt`Reviewing branch changes directly`
+                  : gt`Reviewing uncommitted changes directly`}
+              </span>
+            </>
+          ) : waiting ? (
+            gt`Waiting`
+          ) : run.reviewOrigin ? (
+            gt`Fixes`
+          ) : run.config.useWorktree ? (
+            gt`Separate branch`
+          ) : null
+        }
       >
-        {!waiting && <DevelopmentRows plan={plan} development={development} />}
+        {!waiting && !development.skipped && (
+          <DevelopmentRows plan={plan} development={development} />
+        )}
       </Step>
       <ChecksStep run={run} review={review} />
       <ReviewStep plan={plan} review={review} />

@@ -152,9 +152,8 @@ function CheckLog({ check }: { check: TaskLoopLocalCheckResult }) {
         <span className={check.passed ? "text-success-foreground" : "text-destructive-foreground"}>
           {check.timedOut ? gt`Timed out` : check.passed ? gt`Passed` : gt`Failed`}
         </span>
-        <span>
-          {gt`${{ duration: check.durationMs }} ms`} · {gt`Exit ${{ code: check.exitCode ?? "–" }}`}
-        </span>
+        <span className="tabular-nums">{gt`${{ duration: check.durationMs }} ms`}</span>
+        <span>{gt`Exit ${{ code: check.exitCode ?? "–" }}`}</span>
       </div>
       <pre
         dir="ltr"
@@ -245,11 +244,13 @@ export function TaskLoopReviewCard() {
         ? ScaleIcon
         : CircleAlertIcon;
   const reason =
-    code === "snapshot_incomplete" && run.latestSnapshot?.incompleteReason
-      ? run.latestSnapshot.incompleteReason
-      : code === "checks_unconfigured"
-        ? gt`Add a trusted test, typecheck, lint or check script in project settings.`
-        : m(taskLoopReason[code]);
+    code === "ready_to_commit" && run.latestSnapshot?.matchesHead
+      ? gt`Confirm pushing this branch to Gitee`
+      : code === "snapshot_incomplete" && run.latestSnapshot?.incompleteReason
+        ? run.latestSnapshot.incompleteReason
+        : code === "checks_unconfigured"
+          ? gt`Add a trusted test, typecheck, lint or check script in project settings.`
+          : m(taskLoopReason[code]);
   return (
     <div className="chat-content-lane min-w-0 py-2">
       <section

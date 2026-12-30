@@ -1,4 +1,5 @@
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { truncate } from "@t3tools/shared/String";
@@ -18,6 +19,17 @@ import type {
   TaskLoopReviewFinding,
   TaskLoopRun,
 } from "@t3tools/contracts/taskLoop";
+
+export function taskLoopReviewOrigin(
+  status: VcsStatusResult,
+): NonNullable<TaskLoopRun["reviewOrigin"]> | null {
+  if (!status.isRepo) return null;
+  if (status.hasWorkingTreeChanges) return "working_tree";
+  const ahead = status.isDefaultRef
+    ? status.aheadCount
+    : (status.aheadOfDefaultCount ?? status.aheadCount);
+  return ahead > 0 ? "branch" : null;
+}
 
 export function taskLoopTargets(repository: RepositoryIdentity | null | undefined, isGit: boolean) {
   const targets: TaskLoopDeliveryTarget[] = ["local_commit"];
@@ -127,10 +139,9 @@ export function taskLoopReviewers(
     .map((entry) => ({ ...entry, name: name(entry.selection) }));
   const succeeded = entries.filter((entry) => entry.status === "succeeded");
   return {
-    names: selected.map((entry) => entry.name).join(" · "),
     selected,
     entries,
-    successful: succeeded.map((entry) => entry.name).join(" · "),
+    successful: succeeded.map((entry) => entry.name).join(", "),
     missing: entries.length - succeeded.length,
   };
 }
@@ -150,6 +161,7 @@ export function taskLoopReviewProgress(run: TaskLoopRun, presets: ServerSettings
       (item) => item.snapshotId === snapshot?.id && item.round === snapshot.round,
     ) ?? [];
   return panel.map((member) => ({
+    selection: member.selection,
     name: member.name,
     status: member.status,
     count: findings.filter((item) =>
@@ -204,6 +216,7 @@ export function taskLoopDevelopment(run: TaskLoopRun, presets: ServerSettings["m
         )));
   return {
     children,
+    skipped: !!run.reviewOrigin && !run.executionThreadId,
     lead: developer(run.config.developerPresetId, run.developerSelection),
     parallel,
     snapshot,

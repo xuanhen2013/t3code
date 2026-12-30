@@ -27,7 +27,7 @@ export function ReviewerPicker({
   const label = gt`Reviewer`;
   const automatic = gt`Auto (prefer a different model family)`;
   const alias = (id: string) => "@" + (presets.find((p) => p.id === id)?.alias ?? id);
-  const names = ids.map(alias).join(" · ") || automatic;
+  const names = ids.map(alias).join(", ") || automatic;
   const save = (next: string[]) => onChange(reviewerPresets({ reviewerPresetIds: next }));
   return (
     <div className="grid min-w-0 gap-1">
@@ -44,7 +44,19 @@ export function ReviewerPicker({
         onValueChange={(next) => save(next.includes("") ? [] : next)}
       >
         <SelectTrigger size="sm" aria-label={label} title={names}>
-          <SelectValue>{names}</SelectValue>
+          <SelectValue>
+            {ids.length ? (
+              <span className="flex min-w-0 gap-x-2.5">
+                {ids.map((id) => (
+                  <bdi key={id} className="truncate">
+                    {alias(id)}
+                  </bdi>
+                ))}
+              </span>
+            ) : (
+              automatic
+            )}
+          </SelectValue>
         </SelectTrigger>
         <SelectPopup {...(composer ? composerFloatingLayerProps : {})} alignItemWithTrigger={false}>
           <div className="px-2 py-1 text-xs text-muted-foreground">{gt`Choose up to 3 in priority order`}</div>

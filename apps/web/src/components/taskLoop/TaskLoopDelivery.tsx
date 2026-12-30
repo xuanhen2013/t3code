@@ -62,13 +62,11 @@ export function DeliveryDetails({
     run.latestSnapshot
       ? gt`Files changed: ${{ count: run.latestSnapshot.changedPaths.length }}`
       : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter((value) => value !== null);
   const copySummary =
     receipt?.prSummaryMarkdown ??
     (receipt
-      ? [run.card?.title, branch, receipt.commitSha, summary].filter(Boolean).join("\n")
+      ? [run.card?.title, branch, receipt.commitSha, ...summary].filter(Boolean).join("\n")
       : null);
   return (
     <>
@@ -86,7 +84,13 @@ export function DeliveryDetails({
           )}
         </div>
       )}
-      {summary && <p className="text-muted-foreground tabular-nums">{summary}</p>}
+      {!!summary.length && (
+        <p className="flex flex-wrap items-center gap-x-3 text-muted-foreground tabular-nums">
+          {summary.map((item) => (
+            <span key={item}>{item}</span>
+          ))}
+        </p>
+      )}
       {copySummary && <CopyValue value={copySummary} label={gt`Copy PR / Gitee summary`} />}
     </>
   );
@@ -97,6 +101,7 @@ export function DeliveryActions({ plan }: { plan: TaskPlan }) {
   const { run, busy, act } = plan;
   const code = run.statusReason.code;
   const retry = code === "push_failed";
+  const existing = run.latestSnapshot?.matchesHead;
   const push = retry || (code === "ready_to_commit" && run.config.deliveryTarget === "gitee_push");
   const confirm = (action: "commit_now" | "commit_and_push" | "stop_here") =>
     void act({ kind: "confirm_delivery", action });
@@ -110,9 +115,13 @@ export function DeliveryActions({ plan }: { plan: TaskPlan }) {
       >
         {retry
           ? gt`Retry push to Gitee`
-          : push
-            ? gt`Commit and push to Gitee`
-            : gt`Confirm local commit`}
+          : existing
+            ? push
+              ? gt`Push branch to Gitee`
+              : gt`Keep the local commit and finish`
+            : push
+              ? gt`Commit and push to Gitee`
+              : gt`Confirm local commit`}
       </Button>
       <Button
         size="xs-multiline"
@@ -121,7 +130,7 @@ export function DeliveryActions({ plan }: { plan: TaskPlan }) {
         disabled={busy}
         onClick={() => confirm(push ? "commit_now" : "stop_here")}
       >
-        {retry
+        {retry || (existing && push)
           ? gt`Keep the local commit and finish`
           : push
             ? gt`Confirm local commit`

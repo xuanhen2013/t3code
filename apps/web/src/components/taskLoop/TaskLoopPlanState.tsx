@@ -129,7 +129,9 @@ function usePlanState(props: PlanProps) {
   const { run, draft, changes, editing, attempted } = state;
   if (run.phase === "cancelled") return { pending, plan: null };
   const editable =
-    !run.executionThreadId && (run.phase === "awaiting_card" || run.phase === "paused");
+    !run.reviewOrigin &&
+    !run.executionThreadId &&
+    (run.phase === "awaiting_card" || run.phase === "paused");
   const submission = editable && draft ? taskCardSubmission(draft) : null;
   const invalid = !submission
     ? null
@@ -138,7 +140,7 @@ function usePlanState(props: PlanProps) {
       : !validCard(submission.card)
         ? gt`Use up to 32 entries per list and 640 characters per entry.`
         : null;
-  const card = submission?.card ?? run.card;
+  const card = run.reviewOrigin ? null : (submission?.card ?? run.card);
   const document =
     card &&
     taskPlanMarkdown(card, {
@@ -235,7 +237,7 @@ function usePlanState(props: PlanProps) {
       if (!editable || !document) return;
       const answers = draft?.questions.flatMap((question) => {
         const choice = question.options.find((option) => option.id === question.selectedOptionId);
-        const answer = [choice?.label, question.customNote?.trim()].filter(Boolean).join(" · ");
+        const answer = [choice?.label, question.customNote?.trim()].filter(Boolean).join("\n");
         return answer ? [question.question, answer] : [];
       });
       const draftText = challengeDraftText(
@@ -255,6 +257,18 @@ function usePlanState(props: PlanProps) {
       });
     }
     if (action === "retry") {
+      if (run.reviewOrigin) {
+        return launch({
+          environmentId,
+          input: {
+            mode: "review_changes",
+            sourceThreadId: run.sourceThreadId,
+            requestId: randomUUID(),
+            config: recipe.config,
+            ...(run.card ? { note: run.card.goal, title: run.card.title } : {}),
+          },
+        });
+      }
       // Failed challenges are terminal. Start a new one at the same conversation boundary.
       return challenge(
         {

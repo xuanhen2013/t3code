@@ -150,18 +150,26 @@ const questions: ChallengeQuestion[] = [
 
 describe("task loop start", () => {
   it.each([
-    ["", false, false, null],
-    [" \n ", false, true, null],
-    ["", true, false, null],
-    ["  ", true, true, "challenge"],
-    ["  requirement  ", false, false, "launch"],
-    ["requirement", true, true, "challenge"],
-    [`  ${"x".repeat(24_000)}  `, false, false, "launch"],
-    ["x".repeat(24_000), true, true, "challenge"],
-    ["x".repeat(24_001), true, true, "too-long"],
-  ])("routes draft and history to the correct entry", (draft, hasHistory, challenge, expected) => {
-    expect(taskLoopStartAction(draft, hasHistory, challenge)).toBe(expected);
-  });
+    ["", false, "launch", null],
+    [" \n ", false, "challenge", null],
+    ["", true, "launch", null],
+    ["  ", true, "challenge", "challenge"],
+    ["  requirement  ", false, "launch", "launch"],
+    ["requirement", true, "challenge", "challenge"],
+    [`  ${"x".repeat(24_000)}  `, false, "launch", "launch"],
+    ["x".repeat(24_000), true, "challenge", "challenge"],
+    ["x".repeat(24_001), true, "challenge", "too-long"],
+    ["", false, "review_changes", "review_changes"],
+    ["  ", true, "review_changes", "review_changes"],
+    ["review note", false, "review_changes", "review_changes"],
+    ["x".repeat(24_000), true, "review_changes", "review_changes"],
+    ["x".repeat(24_001), false, "review_changes", "too-long"],
+  ] as const)(
+    "routes draft and history to the correct entry",
+    (draft, hasHistory, mode, expected) => {
+      expect(taskLoopStartAction(draft, hasHistory, mode)).toBe(expected);
+    },
+  );
 
   it("only handles the challenge shortcut when no active binding claims it", () => {
     const composerBinding = compileResolvedKeybindingsConfig([

@@ -216,6 +216,7 @@ const FailureCode = Schema.Literals([
   "message_unavailable",
   "project_unavailable",
   "workspace_unavailable",
+  "no_changes",
   "workspace_changed",
   "gitee_remote_unavailable",
   "preset_missing",
@@ -295,6 +296,7 @@ export const TaskLoopCandidateSnapshot = Schema.Struct({
   baseSha: Oid,
   headSha: Oid,
   treeOid: Oid,
+  matchesHead: Schema.optionalKey(Schema.Boolean),
   diffDigest: TaskCard.fields.cardDigest,
   changedPaths: Schema.Array(FilePath),
   truncated: Schema.Boolean,
@@ -412,6 +414,7 @@ const SubtaskRun = Schema.Struct({
 export type TaskLoopSubtaskRun = typeof SubtaskRun.Type;
 
 export const TaskLoopRun = Schema.Struct({
+  reviewOrigin: Schema.optionalKey(Schema.Literals(["working_tree", "branch"])),
   subtaskRuns: Schema.optionalKey(Schema.Array(SubtaskRun).check(Schema.isMaxLength(3), uniqueIds)),
   subtaskConflictPaths: Schema.optionalKey(Schema.Array(FilePath)),
   integratedTreeOid: Schema.optionalKey(Oid),
@@ -514,6 +517,12 @@ export const TaskLoopUpdateCardInput = Schema.Struct({
 });
 export const TaskLoopLaunchInput = Schema.Union([
   TaskLoopMutationInput,
+  Schema.Struct({
+    ...startFields,
+    mode: Schema.Literal("review_changes"),
+    note: Schema.optionalKey(cardFields.goal),
+    title: Schema.optionalKey(cardFields.title),
+  }),
   Schema.Struct({
     ...startFields,
     requirement: cardFields.goal,
