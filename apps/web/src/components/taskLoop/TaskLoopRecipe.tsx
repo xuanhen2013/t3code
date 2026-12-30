@@ -357,7 +357,7 @@ export function TaskLoopMenu({
             >
               <Icon aria-hidden="true" />
               <span className="grid min-w-0 gap-0.5 py-1">
-                <span>{title}</span>
+                <span className="font-medium">{title}</span>
                 <span className="text-xs leading-4 text-muted-foreground">{hint}</span>
               </span>
             </MenuItem>

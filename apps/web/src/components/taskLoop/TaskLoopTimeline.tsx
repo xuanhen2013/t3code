@@ -53,12 +53,21 @@ function Step({
           <span
             className={cn(
               "font-medium",
-              state !== "waiting" && state !== "skipped" && "text-foreground",
+              state === "waiting" || state === "skipped"
+                ? "text-muted-foreground"
+                : "text-foreground",
             )}
           >
             {label}
           </span>
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">{detail}</span>
+          <span
+            className={cn(
+              "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1",
+              (state === "waiting" || state === "skipped") && "text-muted-foreground/75",
+            )}
+          >
+            {detail}
+          </span>
         </div>
         {children}
       </div>
@@ -93,9 +102,12 @@ function PlanStep({ plan }: { plan: TaskPlan }) {
         <>
           <span>{result}</span>
           {reviewers.map(({ selection, name, status }) => (
-            <bdi key={JSON.stringify(selection)} className="font-medium">
-              {status && status !== "succeeded" ? gt`${{ name }} (no response)` : name}
-            </bdi>
+            <span
+              key={JSON.stringify(selection)}
+              className="inline-flex items-baseline rounded bg-accent px-1.5 text-2xs text-foreground/75"
+            >
+              <bdi>{status && status !== "succeeded" ? gt`${{ name }} (no response)` : name}</bdi>
+            </span>
           ))}
         </>
       }
@@ -201,10 +213,10 @@ function ReviewStep({ plan, review }: { plan: TaskPlan; review: Review }) {
             return (
               <span
                 key={JSON.stringify(selection)}
-                className="inline-flex flex-wrap items-baseline gap-x-1.5"
+                className="inline-flex flex-wrap items-baseline gap-x-1.5 rounded bg-accent px-1.5 text-2xs text-foreground/75"
               >
-                <bdi className="font-medium text-foreground/80">{name}</bdi>
-                {showResults && <span>{result}</span>}
+                <bdi className="font-medium">{name}</bdi>
+                {showResults && <span className="text-muted-foreground">{result}</span>}
               </span>
             );
           })}
@@ -256,7 +268,7 @@ function DeliveryStep({ run }: { run: TaskLoopRun }) {
       detail={
         <>
           <span>{summary}</span>
-          {sha && <code className="rounded bg-muted/60 px-1.5">{sha}</code>}
+          {sha && <code className="rounded bg-accent px-1.5">{sha}</code>}
         </>
       }
     />
@@ -300,7 +312,7 @@ export function TaskLoopTimeline({
           development.skipped ? (
             <>
               <span>{gt`Skipped`}</span>
-              <span>
+              <span className="rounded bg-accent/75 px-1.5 text-2xs">
                 {run.reviewOrigin === "branch"
                   ? gt`Reviewing branch changes directly`
                   : gt`Reviewing uncommitted changes directly`}
