@@ -24,7 +24,7 @@ export function getQuestionAnswerHistory(
     entries
       .map((entry) => entry.text)
       .filter(Boolean)
-      .join(" · ") ||
+      .join(" – ") ||
     entries.flatMap((entry) => entry.attachments.map((file) => file.name)).join(", ");
   return { entries, preview: preview.replace(/\s+/g, " ").trim() };
 }
@@ -33,5 +33,5 @@ export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload)
   return Object.values(answer.questionTextById ?? {})
     .map((text) => text.replace(/\s+/g, " ").trim())
     .filter(Boolean)
-    .join(" · ");
+    .join(" – ");
 }

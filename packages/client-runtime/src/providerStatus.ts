@@ -114,7 +114,7 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
     const authLabel = providerAuthLabel(provider, resolve);
     return {
       headline: authLabel
-        ? resolve(msg`Not signed in · ${{ method: authLabel }}`)
+        ? resolve(msg`Not signed in – ${{ method: authLabel }}`)
         : resolve(msg("Not signed in")),
       detail: provider.message ?? null,
     };
@@ -143,7 +143,7 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
     const authLabel = providerAuthLabel(provider, resolve);
     return {
       headline: authLabel
-        ? resolve(msg`Signed in · ${{ method: authLabel }}`)
+        ? resolve(msg`Signed in – ${{ method: authLabel }}`)
         : resolve(msg("Signed in")),
       detail: provider.message ?? null,
       account: authLabel,

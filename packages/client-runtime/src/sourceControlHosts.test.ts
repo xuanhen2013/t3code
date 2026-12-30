@@ -50,8 +50,8 @@ it("lists a provider once and names the environment that differs", () => {
   };
   expect(status("me", "me", "me")).toBe("Signed in as me");
   expect(status("me", "me", "work")).toBe("Signed in");
-  expect(status("me", null, "me")).toBe("Mixed · not signed in on server");
-  expect(status(null, null, "me")).toBe("Mixed · signed in on studio");
+  expect(status("me", null, "me")).toBe("Mixed – not signed in on server");
+  expect(status(null, null, "me")).toBe("Mixed – signed in on studio");
 });
 
 it("keeps the two Bitbuckets apart and together when an older server knows only one", () => {

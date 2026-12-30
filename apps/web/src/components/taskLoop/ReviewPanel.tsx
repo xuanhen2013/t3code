@@ -1,6 +1,7 @@
 import { taskLoopReviewers } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
+import { ReviewerRows } from "./TaskLoopDevelopment";
 import type { TaskPlan } from "./TaskLoopPlanState";
 
 export function ReviewDetailsSummary() {
@@ -35,7 +36,8 @@ export function ReviewPanel({
 }) {
   const gt = useGT();
   const { entries, successful, missing } = taskLoopReviewers(plan.run, plan.recipe.presets, stage);
-  if (!entries.length || (stage === "challenge" && entries.length < 2)) return null;
+  const native = entries.some((member) => member.threadId || member.status === "skipped");
+  if (!entries.length || (!native && stage === "challenge" && entries.length < 2)) return null;
   const note =
     missing && successful ? (
       <p className="text-xs text-muted-foreground">
@@ -43,7 +45,9 @@ export function ReviewPanel({
       </p>
     ) : null;
   if (!details && stage === "review") return note;
-  const list = (
+  const list = native ? (
+    <ReviewerRows plan={plan} members={entries} />
+  ) : (
     <ul className="space-y-0.5 text-xs text-muted-foreground">
       {entries.map(({ selection, name, status }) => (
         <li key={JSON.stringify(selection)} className="flex flex-wrap gap-x-2">

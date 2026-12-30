@@ -384,7 +384,7 @@ function AssigneeChoices(props: {
             <MenuRadioItem key={actor.login} value={actor.login}>
               <span className="min-w-0 flex-1 truncate">
                 {actor.login}
-                {actor.name ? <span className="text-muted-foreground"> · {actor.name}</span> : null}
+                {actor.name ? <span className="text-muted-foreground"> – {actor.name}</span> : null}
               </span>
             </MenuRadioItem>
           ))}

@@ -178,9 +178,9 @@ export default function NotebookPreview(props: {
             other: part`${{ formatted: props.notebook.cells.length.toLocaleString(locale) }} cells`,
           },
         )}`}{" "}
-        · {props.notebook.language}
+        – {props.notebook.language}
         {props.sizeBytes !== undefined
-          ? ` · ${props.sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(props.sizeBytes, messages, locale)}`
+          ? ` – ${props.sizeBytes === 0 ? gt`0 bytes` : formatAttachmentSize(props.sizeBytes, messages, locale)}`
           : ""}
       </div>
       <FileSurfaceNotice>
@@ -205,7 +205,7 @@ export default function NotebookPreview(props: {
                 className="min-w-0 overflow-clip rounded-md border border-border/60"
               >
                 <div className="border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground">
-                  {cell.kind === "code" ? props.notebook.language : cell.kind} · {index + 1}
+                  {cell.kind === "code" ? props.notebook.language : cell.kind} – {index + 1}
                 </div>
                 {cell.kind === "markdown" ? (
                   <AttachedImagesContext value={cell.images ?? NO_IMAGES}>

@@ -114,19 +114,19 @@ export function feedbackTraceLines(
             entry.durationMs === undefined ? undefined : seconds(entry.durationMs),
           ]
             .filter((part) => part !== undefined)
-            .join(" · ")
+            .join(" – ")
         : resolve(
             msg`${plural(
               { count: entry.length ?? 0 },
               {
-                one: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} · ${{ count: entry.length ?? 0 }} character`,
-                other: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} · ${{ count: entry.length ?? 0 }} characters`,
+                one: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} – ${{ count: entry.length ?? 0 }} character`,
+                other: gtPart`${{ speaker: resolve(entry.type === "user" ? msg("You") : msg("Agent")) }} – ${{ count: entry.length ?? 0 }} characters`,
               },
             )}`,
           );
     return {
       key: `${index}`,
-      line: resolve(msg`Turn ${{ turn: entry.turn }} · ${{ what }}`),
+      line: resolve(msg`Turn ${{ turn: entry.turn }} – ${{ what }}`),
       ...(entry.text === undefined ? {} : { text: entry.text }),
     };
   });

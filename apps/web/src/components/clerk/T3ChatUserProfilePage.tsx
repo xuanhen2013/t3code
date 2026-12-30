@@ -18,13 +18,13 @@ function planLabel(link: RelayT3ChatLink): ReactNode {
     case "premier":
       return (
         <T>
-          Premier · up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.premier}</Var> tunnels
+          Premier – up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.premier}</Var> tunnels
         </T>
       );
     case "pro":
       return (
         <T>
-          Pro · up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.pro}</Var> tunnels.{" "}
+          Pro – up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.pro}</Var> tunnels.{" "}
           <a
             className="underline"
             href={T3CHAT_SUBSCRIPTION_URL}

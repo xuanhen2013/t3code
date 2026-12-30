@@ -359,7 +359,7 @@ export function describePullRequestChecks(
       ? resolve(msg("All checks passed"))
       : resolve(msg`${{ passed }} of ${{ total }} passing`);
   }
-  return parts.join(" · ");
+  return parts.join(" – ");
 }
 
 export function groupPullRequestChecks(checks: ReadonlyArray<PullRequestCheck>) {
@@ -725,7 +725,7 @@ function markdownExcerpt(
     if (node.type === "text") {
       if (inCode) {
         words.push(node.value);
-        prose.push(node.value.replace(/\S/g, "·"));
+        prose.push(node.value.replace(/\S/g, "–"));
       } else {
         const value = githubEmoji ? expandGithubEmojiAliases(node.value) : node.value;
         words.push(value);
@@ -740,7 +740,7 @@ function markdownExcerpt(
       node.properties.type === "checkbox"
     ) {
       words.push(node.properties.checked ? "[x]" : "[ ]");
-      prose.push(node.properties.checked ? "[·]" : "[ ]");
+      prose.push(node.properties.checked ? "[–]" : "[ ]");
     }
     const block = node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName);
     if (block || (node.type === "element" && node.tagName === "img")) {

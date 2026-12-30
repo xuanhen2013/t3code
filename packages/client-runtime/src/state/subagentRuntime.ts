@@ -543,7 +543,7 @@ export function workflowOpeningHeadline(
           ...(["working", "done", "failed", "stopped"] as const)
             .filter((key) => counts.has(key))
             .map((key) => resolve(WORKFLOW_AGENT_COUNTS[key]({ count: counts.get(key)! }))),
-        ].join(" · ");
+        ].join(" – ");
   return {
     title,
     description:

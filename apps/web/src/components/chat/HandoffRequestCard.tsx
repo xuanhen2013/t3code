@@ -52,7 +52,7 @@ export function HandoffRequestCard(props: {
       icon={<Icon className="size-3.5 text-icon-muted" aria-hidden />}
       label={
         <>
-          {m(TITLE)} · {display.label}
+          {m(TITLE)} – {display.label}
         </>
       }
     />

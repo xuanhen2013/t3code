@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   taskLoopIsRunning,
+  taskLoopHasPlanProgress,
   taskLoopDevelopment,
 } from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { useGT, useMessages } from "gt-react";
@@ -47,7 +48,11 @@ function Progress({ plan }: { plan: TaskPlan }) {
     badge,
   } = run;
   const parked = phase === "awaiting_decision" || phase === "completed";
-  const [expanded, setExpanded] = useState(!parked);
+  const [expanded, setExpanded] = useState(
+    !parked ||
+      (code === "review_failed" &&
+        !!run.reviewPanel?.some((member) => member.status === "skipped")),
+  );
   const stopped = phase === "paused" || phase === "failed";
   const challenging = phase === "challenging";
   const stopping = code === "pause_requested" || code === "cancel_requested";
@@ -171,7 +176,7 @@ export function TaskLoopProgress() {
   if (
     run.phase === "awaiting_card" ||
     run.phase === "cancelled" ||
-    (run.phase === "challenging" && (run.reviewerSelections?.length ?? 0) < 2)
+    (run.phase === "challenging" && !taskLoopHasPlanProgress(run))
   )
     return null;
   // Preserve a manual collapse across running phases. A stop, decision or receipt resets it.

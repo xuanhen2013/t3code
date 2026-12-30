@@ -38,7 +38,12 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import { createTaskLoopAtoms } from "./taskLoop.ts";
-import { taskLoopPreview, taskLoopReview, taskLoopReviewProgress } from "./taskLoopPresentation.ts";
+import {
+  taskLoopPreview,
+  taskLoopReview,
+  taskLoopReviewers,
+  taskLoopReviewProgress,
+} from "./taskLoopPresentation.ts";
 
 const activeEnvironment = EnvironmentId.make("task-loop-active");
 const legacyEnvironment = EnvironmentId.make("task-loop-legacy");
@@ -417,9 +422,23 @@ describe("task-loop environment atoms", () => {
       expect(yield* Queue.take(started)).toBe(activeEnvironment);
 
       const children = ["one", "two"].map((id) => ThreadId.make("child-" + id));
+      const reviewThread = ThreadId.make("review-thread");
       const a = run({
         id: "a",
         executionThreadId: executionThread,
+        reviewPanel: [
+          {
+            stage: "review",
+            selection: { instanceId: ProviderInstanceId.make("reviewer"), model: "review-model" },
+            status: "running",
+            threadId: reviewThread,
+          },
+          {
+            stage: "review",
+            selection: { instanceId: ProviderInstanceId.make("developer"), model: "developer" },
+            status: "skipped",
+          },
+        ],
         subtaskRuns: children.map((id) => ({
           id,
           title: id,
@@ -463,7 +482,7 @@ describe("task-loop environment atoms", () => {
         ),
       ).toEqual(a);
       expect(registry.get(atoms.taskLoopExecutionThreadIdsAtom(activeEnvironment))).toEqual(
-        new Set([executionThread, ...children]),
+        new Set([executionThread, ...children, reviewThread]),
       );
       expect(registry.get(atoms.taskLoopProjectRecipesAtom(activeEnvironment))).toEqual([recipe]);
 
@@ -686,6 +705,43 @@ describe("task-loop presentation across rounds", () => {
     expect(taskLoopReviewProgress(checkingNewSnapshot, [])).toEqual([
       { selection: reviewer, name: reviewer.model, status: null, count: 0 },
     ]);
+  });
+
+  it("does not count skipped or running reviewers as successful", () => {
+    const skipped = { instanceId: ProviderInstanceId.make("developer"), model: "developer-model" };
+    const running = { instanceId: ProviderInstanceId.make("another"), model: "other-model" };
+    const current = run({
+      ...retry,
+      phase: "reviewing",
+      statusReason: { code: "reviewing" },
+      badge: { ...retry.badge, round: 1 },
+      reviewerSelections: [reviewer, skipped, running],
+      reviewPanel: [
+        { stage: "review", selection: reviewer, status: "succeeded" },
+        { stage: "review", selection: skipped, status: "skipped", skipReason: "same_as_developer" },
+        {
+          stage: "review",
+          selection: running,
+          status: "running",
+          threadId: ThreadId.make("review"),
+        },
+      ],
+    });
+    const result = taskLoopReviewers(current, [], "review");
+    expect(result.successful).toBe(reviewer.model);
+    expect(result.entries.map(({ status }) => status)).toEqual(["succeeded", "skipped", "running"]);
+    expect(taskLoopReviewProgress(current, []).map(({ status }) => status)).toEqual([
+      "succeeded",
+      "skipped",
+      "running",
+    ]);
+    expect(
+      taskLoopReviewers(
+        { ...current, reviewPanel: [{ stage: "review", selection: skipped, status: "skipped" }] },
+        [],
+        "review",
+      ).successful,
+    ).toBe("");
   });
 
   it("omits previews made empty by secret scrubbing", () => {

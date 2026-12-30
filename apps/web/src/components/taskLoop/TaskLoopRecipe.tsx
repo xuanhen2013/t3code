@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import { presetsShareModelOrProvider } from "@t3tools/client-runtime/provider-models";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   taskLoopRecipe,
   taskLoopTargets,
@@ -8,7 +8,7 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
-import { reviewerPresets, type TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
+import type { TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
 import { useGT, useMessages } from "gt-react";
 import {
   ListChecksIcon,
@@ -23,8 +23,7 @@ import {
 import { useState } from "react";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useManagedPolicy } from "~/state/managedPolicy";
-import { serverEnvironment, EMPTY_SERVER_PROVIDERS } from "~/state/server";
-import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
+import { serverEnvironment } from "~/state/server";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import { composerFloatingLayerProps, useComposerMenuProps } from "../chat/composerEventScope";
 import { Button } from "../ui/button";
@@ -42,11 +41,12 @@ import type { TaskLoopAction } from "./taskLoop.logic";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
-import { ReviewerPicker } from "./ReviewerPicker";
+import { ReviewerHint, ReviewerPicker } from "./ReviewerPicker";
 import { modeLabel, targetLabel, taskLoopReason } from "./taskLoopCopy";
 
 export function useTaskLoopRecipe(input: {
   environmentId: EnvironmentId;
+  current?: ModelSelection | undefined;
   projectId: ProjectId | null;
   repository: RepositoryIdentity | null | undefined;
   isGit: boolean;
@@ -88,6 +88,7 @@ export function useTaskLoopRecipe(input: {
   });
   return {
     environmentId,
+    current: input.current,
     config,
     locked,
     targets,
@@ -118,18 +119,6 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
   const { config, change, locked, presets, isGit, environmentId } = recipe;
   const gt = useGT();
   const m = useMessages();
-  const providers =
-    useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
-  const instances = useEnvironmentSettings(environmentId, (settings) => settings.providerInstances);
-  const developer = presets.find((p) => p.id === config.developerPresetId);
-  const { reviewerPresetIds } = reviewerPresets(config);
-  const same =
-    developer &&
-    presets.some(
-      (p) =>
-        reviewerPresetIds.includes(p.id) &&
-        presetsShareModelOrProvider(developer, p, providers, instances),
-    );
   const label = gt`Developer`;
   const automatic = gt`Auto (current chat model)`;
   return (
@@ -166,12 +155,12 @@ function RecipeFields({ recipe }: { recipe: Recipe }) {
         locked={locked.has("reviewerPresetId") || locked.has("reviewerPresetIds")}
         onChange={change}
       />
-      {same && (
-        <p
-          role="status"
-          className="text-muted-foreground"
-        >{gt`For a second opinion, try a reviewer from a different model family.`}</p>
-      )}
+      <ReviewerHint
+        config={config}
+        presets={presets}
+        environmentId={environmentId}
+        current={recipe.current}
+      />
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="flex items-center gap-1">
           {gt`Review mode`}

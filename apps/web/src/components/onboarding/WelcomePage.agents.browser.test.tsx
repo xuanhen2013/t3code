@@ -339,7 +339,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
   const names = [...document.querySelectorAll("span.font-medium")].map((node) => node.textContent);
   expect(names.slice(0, 3)).toEqual(["Claude Code", "Codex", "Antigravity"]);
   // Projects wait for an agent.
-  expect(pageText()).toContain("Projects · after your first agent is ready");
+  expect(pageText()).toContain("Projects – after your first agent is ready");
   expect(pageText()).not.toContain("Bring in your projects");
   expect(state.startProviderInstall).not.toHaveBeenCalled();
 
@@ -354,7 +354,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
     );
   });
   // Codex waits its turn, and its row still shows its install.
-  expect(pageText()).toContain("Installing · 96 of 160 MB");
+  expect(pageText()).toContain("Installing – 96 of 160 MB");
   await click("Show command");
   expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
   expect(pageText()).not.toMatch(NO_CHATGPT_CONNECTION);
@@ -376,7 +376,7 @@ it("signs in to Claude Code with a pasted code, opening claude.ai only when aske
     callbackMode: "client",
   });
   await vi.waitFor(() => expect(pageText()).toContain("Step 2 of 3"));
-  expect(pageText()).toContain("Installed · 1.0.0");
+  expect(pageText()).toContain("Installed – 1.0.0");
   expect(pageText()).toContain("This opens claude.ai in a new tab.");
   expect(state.openExternal).not.toHaveBeenCalled();
   expect(state.startProviderInstall).not.toHaveBeenCalled();
@@ -451,7 +451,7 @@ it("opens the next agent once one is ready: a device code for Codex", async () =
 
   await click("Set up all");
   await vi.waitFor(() => expect(pageText()).toContain("Sign in at claude.ai"));
-  expect(pageText()).toContain("Installed · up next");
+  expect(pageText()).toContain("Installed – up next");
   expect(state.startProviderAuth).toHaveBeenCalledOnce();
 
   await act(async () => {

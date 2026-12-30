@@ -245,6 +245,8 @@ export interface FakeThread {
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
   readonly delegatedTaskOf?: ThreadId;
+  /** Makes this a server-created plan-mode reviewer with no parent subagent node. */
+  readonly systemReviewerOf?: ThreadId;
   readonly subagents?: OrchestrationV2ThreadProjection["subagents"];
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   /** Makes a running latest run visible as active in the shell as well as the projection. */
@@ -335,7 +337,10 @@ export function coldClaudeThread(threadId = "thread-claude") {
 }
 
 const parentOf = (thread: FakeThread) =>
-  thread.sideChatOf ?? thread.providerSubagentOf ?? thread.delegatedTaskOf;
+  thread.sideChatOf ??
+  thread.providerSubagentOf ??
+  thread.delegatedTaskOf ??
+  thread.systemReviewerOf;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
@@ -347,8 +352,8 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
+    runtimeMode: thread.systemReviewerOf ? "approval-required" : "full-access",
+    interactionMode: thread.systemReviewerOf ? "plan" : "default",
     branch: thread.branch === undefined ? "main" : thread.branch,
     worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
@@ -362,14 +367,21 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
       parentThreadId: parentOf(thread) ?? null,
-      relationshipToParent: thread.providerSubagentOf || thread.delegatedTaskOf ? "subagent" : null,
+      relationshipToParent:
+        thread.providerSubagentOf || thread.delegatedTaskOf || thread.systemReviewerOf
+          ? "subagent"
+          : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     forkedFrom: null,
-    createdBy: thread.providerSubagentOf || thread.delegatedTaskOf ? "agent" : "user",
+    createdBy: thread.systemReviewerOf
+      ? "system"
+      : thread.providerSubagentOf || thread.delegatedTaskOf
+        ? "agent"
+        : "user",
     creationSource: thread.providerSubagentOf
       ? "provider"
-      : thread.delegatedTaskOf
+      : thread.delegatedTaskOf || thread.systemReviewerOf
         ? "server"
         : "web",
     latestRunId: latest?.id ?? null,
@@ -435,6 +447,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       forkedFrom: null,
       ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
       ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),
+      ...(thread.systemReviewerOf ? { launchedFrom: { threadId: thread.systemReviewerOf } } : {}),
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       createdAt: AT,

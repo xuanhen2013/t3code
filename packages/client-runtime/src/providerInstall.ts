@@ -271,8 +271,8 @@ export function managedCodexStatus(
   }
   return resolve(
     installation?.source === "local"
-      ? msg`Using your installed Codex · v${{ version }}.`
-      : msg`Managed by T3 Code · v${{ version }}.`,
+      ? msg`Using your installed Codex – v${{ version }}.`
+      : msg`Managed by T3 Code – v${{ version }}.`,
   );
 }
 

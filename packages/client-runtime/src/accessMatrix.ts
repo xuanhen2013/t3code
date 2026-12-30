@@ -50,7 +50,7 @@ import type { AtomCommandResult } from "./state/runtime.ts";
 
 // The server's `MCP_CLIENT_SUBJECT` and `LINK_CLIENT_NAME_PREFIX`.
 const MCP_CLIENT_SUBJECT = "mcp-client";
-const LINKED_MACHINE_PREFIX = "T3 Code · ";
+const LINKED_MACHINE_PREFIX = /^T3 Code [\u00b7–] /;
 
 export interface AccessEnvironment extends MatrixEnvironment {
   /** "denied": this client may not see who has access. "pending" also while offline. */
@@ -313,7 +313,7 @@ export function accessPlaceDetails(
     place.sessions.length > 1 ? sessionCount(place.sessions.length, resolve) : null,
   ]
     .filter((part) => typeof part === "string")
-    .join(" · ");
+    .join(" – ");
 }
 
 /** `accessPlaceDetails` cut to what fits one line on a phone. */
@@ -501,7 +501,7 @@ export function buildAccessClientRows(
         kind: "link",
         name: link.label ?? resolve(msg("Pairing link")),
         detail: open,
-        note: { tone: "muted", text: single ? open : `${open} · ${resolve(left)}` },
+        note: { tone: "muted", text: single ? open : `${open} – ${resolve(left)}` },
         count: single ? left : environment.label,
         link,
         deviceType: "unknown",
@@ -539,7 +539,7 @@ export function buildAccessClientRows(
       ...(kind === "self"
         ? { detail: thisDevice }
         : marks.length > 0
-          ? { detail: marks.join(" · ") }
+          ? { detail: marks.join(" – ") }
           : {}),
       note:
         kind === "self"
@@ -547,14 +547,14 @@ export function buildAccessClientRows(
           : single
             ? marks.length === 0
               ? null
-              : { tone: "muted", text: marks.join(" · ") }
+              : { tone: "muted", text: marks.join(" – ") }
             : {
                 tone: "muted",
                 text: [
                   ...(linked === null ? [] : [marks[0]!]),
                   activityLabel(best, nowMs, resolve),
                   ...(limited ? [marks.at(-1)!] : []),
-                ].join(" · "),
+                ].join(" – "),
               },
       link: null,
       count: single
@@ -596,8 +596,8 @@ function linkedMachineName(
   session: Pick<AccessClientSession, "subject" | "client">,
 ): string | null {
   const label = session.client.label;
-  return session.subject === MCP_CLIENT_SUBJECT && label?.startsWith(LINKED_MACHINE_PREFIX)
-    ? label.slice(LINKED_MACHINE_PREFIX.length).trim() || null
+  return session.subject === MCP_CLIENT_SUBJECT && label && LINKED_MACHINE_PREFIX.test(label)
+    ? label.replace(LINKED_MACHINE_PREFIX, "").trim() || null
     : null;
 }
 

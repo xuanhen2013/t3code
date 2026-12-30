@@ -24,11 +24,16 @@ import {
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import { isPreferredRemoteSubagent } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  isPreferredRemoteSubagent,
+  isSubagentShellActive,
+  resolveShellReconciledSubagentTiming,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
 } from "@t3tools/client-runtime/state/thread-workflows";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { NodeId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -95,7 +100,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
-import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
+import { useEnvironmentScope } from "~/state/session";
+import {
+  reconcileProjectedSubagent,
+  resolvePanelSubagentStopTarget,
+  toSubagentElapsedInput,
+  type PanelSubagentStopTarget,
+} from "./threadSubagentsPanel.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -405,7 +416,7 @@ function RemoteSubagentRow(props: {
               </T>
             </span>
             <span className="shrink-0 tabular-nums">
-              ·{" "}
+              –{" "}
               {showElapsed ? (
                 <AgentElapsed
                   environmentId={props.parentRef.environmentId}
@@ -616,6 +627,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
   const stopWorkflowCommand = useAtomCommand(orchestrationEnvironment.stopWorkflow);
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
   );
@@ -920,15 +932,12 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     }
   };
 
-  const stopSubagent = async (
-    childThreadId: ThreadId,
-    agent: Pick<OrchestrationV2Subagent, "id" | "threadId">,
-  ) => {
+  const stopSubagent = async (childThreadId: ThreadId, input: PanelSubagentStopTarget["input"]) => {
     if (stoppingId !== null) return;
     setStoppingId(childThreadId);
     const result = await interruptTurn({
       environmentId: props.environmentId,
-      input: { threadId: agent.threadId, subagentId: agent.id },
+      input,
     });
     setStoppingId(null);
     if (result._tag === "Failure") {
@@ -987,13 +996,28 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const failed = rowStatus === "failed" || rowStatus === "error";
     // A parked agent is idle but alive; it reads as waiting instead of its finished time.
     const parked = projectedAgent?.parked === true;
-    const canStop =
+    // A server-owned child can have a live turn without a delegate_task node.
+    const child = isSubagent && !isParent && !agent ? childThread : null;
+    const shellTiming = child && resolveShellReconciledSubagentTiming(0, child);
+    const timing = agent ?? (shellTiming && toSubagentElapsedInput(shellTiming));
+    const stopInput =
       agent &&
+      canOperate &&
       (agent.origin === "app_owned" ||
         (canStopNativeSubagent(agent) &&
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
       agent.startedAt &&
-      ["pending", "running", "waiting"].includes(agent.status);
+      ["pending", "running", "waiting"].includes(agent.status)
+        ? { threadId: agent.threadId, subagentId: agent.id }
+        : child &&
+          resolvePanelSubagentStopTarget({
+            subagent: null,
+            childThreadId: threadId,
+            childThread: child,
+            active: isSubagentShellActive(child),
+            canOperate,
+            canOperateWorkflow,
+          })?.input;
     const threadTitle = relationshipThreadTitle({
       title:
         workflowGroup?.workflow.workflowName ??
@@ -1016,7 +1040,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       workflowGroup?.workflow.status === "running" &&
       agent?.origin === "provider_native" &&
       providerDriver === "claudeAgent";
-    const trailingVisibilityClass = (workflowGroup ? canStopWorkflow : canStop)
+    const trailingVisibilityClass = (workflowGroup ? canStopWorkflow : stopInput)
       ? "group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0 [@media(hover:none)]:opacity-0"
       : "";
     const project = projects.find((project) => project.id === childThread?.projectId);
@@ -1066,17 +1090,17 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
             {threadTitle}
           </span>
         </span>
-        {agent ? null : (
+        {agent || shellTiming ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
-        {agent &&
+        {timing &&
         !failed &&
         !parked &&
-        (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
+        (deriveSubagentElapsedMs(timing, 0) !== null || canStopWorkflow) ? (
           <span
             className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
           >
-            <AgentElapsed environmentId={props.environmentId} agent={agent} compact />
+            <AgentElapsed environmentId={props.environmentId} agent={timing} compact />
           </span>
         ) : !isMergeTarget ? (
           <span
@@ -1189,7 +1213,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         ) : (
           relationshipLink
         )}
-        {canStop && agent ? (
+        {stopInput ? (
           <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
             <SharedTooltipTrigger
               render={
@@ -1200,7 +1224,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                   tone="destructive"
                   aria-label={gt`Stop subagent ${{ threadTitle }}`}
                   disabled={stoppingId !== null}
-                  onClick={() => void stopSubagent(threadId, agent)}
+                  onClick={() => void stopSubagent(threadId, stopInput)}
                 />
               }
               label={
@@ -1234,7 +1258,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           headingId="thread-details-lineage-heading"
           title={
             runningCount > 0
-              ? gt`Lineage · ${{ runningCount }} running`
+              ? gt`Lineage – ${{ runningCount }} running`
               : gt({ context: "thread details section: parent and child agents" })`Lineage`
           }
           // A lone "Previous agents" row names itself; the heading returns for status or actions.
@@ -1343,7 +1367,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         <ThreadDetailsSection
           headingId="thread-details-side-chats-heading"
           title={
-            runningSideChats > 0 ? gt`Side chats · ${{ runningSideChats }} running` : gt`Side chats`
+            runningSideChats > 0 ? gt`Side chats – ${{ runningSideChats }} running` : gt`Side chats`
           }
           data-thread-side-chats-panel
         >

@@ -1063,8 +1063,8 @@ export function presentPendingBackgroundWork(
     const named = only.label !== noun;
     const title = named
       ? waiting
-        ? resolve(msg`Waiting · ${{ label: only.label }}`)
-        : resolve(msg`Running · ${{ label: only.label }}`)
+        ? resolve(msg`Waiting – ${{ label: only.label }}`)
+        : resolve(msg`Running – ${{ label: only.label }}`)
       : backgroundWorkSingleTitle(only.kind, waiting, resolve);
     return { title, items, waiting };
   }
@@ -1100,7 +1100,7 @@ export function splitPendingBackgroundWork(
         : {
             ...forUser,
             title: resolve(
-              msg`Waiting on you · ${{
+              msg`Waiting on you – ${{
                 tasks: joinWithAnd(
                   forUser.items.map((item) => item.label),
                   resolve,
@@ -1240,7 +1240,7 @@ export function presentProviderGoal(
         ? resolve(msg("Goal set"))
         : resolve(PROVIDER_GOAL_TITLES[goal.status]),
     objective: goal.objective,
-    usage: usage.length === 0 ? null : usage.join(" · "),
+    usage: usage.length === 0 ? null : usage.join(" – "),
   };
 }
 

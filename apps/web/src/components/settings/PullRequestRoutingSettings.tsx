@@ -48,7 +48,7 @@ function summarizePullRequestRouting(
           ),
         ];
   });
-  return groups.length === 0 ? null : groups.join(" · ");
+  return groups.length === 0 ? null : groups.join(" – ");
 }
 
 export function PullRequestRoutingSettings({

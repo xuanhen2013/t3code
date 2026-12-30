@@ -364,7 +364,7 @@ export function ProviderInstanceDetail({
             <span>{progress ?? summary.headline}</span>
             {!accountRows && email && enabled && provider?.auth.status === "authenticated" ? (
               <>
-                <span aria-hidden> · </span>
+                <span aria-hidden> – </span>
                 <RedactedSensitiveText
                   value={email}
                   ariaLabel={gt`Toggle account email visibility`}
@@ -376,7 +376,7 @@ export function ProviderInstanceDetail({
             ) : null}
             {versionLabel ? (
               <>
-                <span aria-hidden> · </span>
+                <span aria-hidden> – </span>
                 <span className="tabular-nums">{versionLabel}</span>
               </>
             ) : null}

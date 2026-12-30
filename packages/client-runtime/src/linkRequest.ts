@@ -474,8 +474,8 @@ export function linkRequestDisplay(
               ? resolve(msg("Linked a machine"))
               : resolve(msg`Linked ${{ target }}`)
             : target === undefined
-              ? resolve(msg`Linked a machine · ${{ access }}`)
-              : resolve(msg`Linked ${{ target }} · ${{ access }}`),
+              ? resolve(msg`Linked a machine – ${{ access }}`)
+              : resolve(msg`Linked ${{ target }} – ${{ access }}`),
       };
     }
     case "declined":

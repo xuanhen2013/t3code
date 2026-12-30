@@ -22,6 +22,7 @@ import {
   isUsageLimitsCommand,
   paceOf,
   paceRemainingPercent,
+  sortUsageWindows,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
@@ -60,10 +61,10 @@ describe("credit balances", () => {
       true,
     );
     expect(creditBalanceText({ hasCredits: false, unlimited: false, balance: "10" })).toBe(
-      "Credit balance · 10",
+      "Credit balance – 10",
     );
-    expect(creditBalanceText(balance)).toBe("Credit balance · 53,096");
-    expect(creditBalanceText({ hasCredits: true, unlimited: true })).toBe("Credits · Unlimited");
+    expect(creditBalanceText(balance)).toBe("Credit balance – 53,096");
+    expect(creditBalanceText({ hasCredits: true, unlimited: true })).toBe("Credits – Unlimited");
     expect(creditBalanceText({ hasCredits: true, unlimited: false })).toBe("Credits available");
     expect(creditBalanceText(undefined)).toBeNull();
   });
@@ -784,7 +785,7 @@ describe("pools", () => {
     [
       "a loopback quota source per environment",
       "http://localhost:8320/quota",
-      ["Laptop · Gateway", "Desktop · Gateway"],
+      ["Laptop – Gateway", "Desktop – Gateway"],
     ],
   ] as const)("shows %s", (_, endpoint, labels) => {
     const quota = (at: string) => ({
@@ -1286,6 +1287,18 @@ describe("pooled account columns", () => {
       `${secondId}-weekly`,
     ]);
   });
+
+  it.each([" · ", " – "])("groups Antigravity windows with the %j separator", (separator) => {
+    const windows = [
+      { id: "r", kind: "weekly" as const, label: "Alpha weekly" },
+      { id: "a", kind: "session" as const, label: `Zebra${separator}5-hour` },
+      { id: "s", kind: "weekly" as const, label: "Zebra weekly" },
+      { id: "z", kind: "session" as const, label: `Alpha${separator}5-hour` },
+    ];
+    expect(
+      sortUsageWindows(ProviderDriverKind.make("antigravity"), windows).map((item) => item.id),
+    ).toEqual(["z", "r", "a", "s"]);
+  });
 });
 
 describe("/usage-limits", () => {
@@ -1379,7 +1392,7 @@ describe("/usage-limits", () => {
       limits: { resetCredits: { availableCount: 2 } },
     });
     expect(report?.accounts[2]).toMatchObject({
-      label: "Accounts · oss",
+      label: "Accounts – oss",
       sourceLabel: "CLI Proxy",
       plan: "Codex OSS",
     });

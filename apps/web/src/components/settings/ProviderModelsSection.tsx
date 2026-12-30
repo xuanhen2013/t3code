@@ -614,7 +614,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
         )}
         {capLabels.length > 0 ? (
           <span className="hidden shrink-0 text-xs text-muted-foreground @min-[28rem]/models:inline">
-            {capLabels.join(" · ")}
+            {capLabels.join(" – ")}
           </span>
         ) : null}
       </SharedTooltipTrigger>

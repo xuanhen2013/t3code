@@ -615,7 +615,7 @@ export function ProjectSourceControlAccountRow({
       id={`project-source-control-account-${environmentId}-${projectId}`}
       title={
         environmentLabel
-          ? gt`${{ label }} account · ${{ environment: environmentLabel }}`
+          ? gt`${{ label }} account – ${{ environment: environmentLabel }}`
           : gt`${{ label }} account`
       }
       description={

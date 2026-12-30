@@ -530,9 +530,9 @@ function ProjectDetail({
             title={gt`Project icon`}
             description={
               projectIcon?.kind === "lucide"
-                ? `${projectIcon.name} · ${projectIcon.color}`
+                ? `${projectIcon.name} – ${projectIcon.color}`
                 : projectIcon?.kind === "monogram"
-                  ? `${projectIcon.text} · ${projectIcon.color}`
+                  ? `${projectIcon.text} – ${projectIcon.color}`
                   : projectIcon?.kind === "emoji"
                     ? projectIcon.emoji
                     : (faviconPath ?? gt`Automatic`)

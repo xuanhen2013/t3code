@@ -118,6 +118,34 @@ it("round-trips direct review requests and their origin while accepting older ru
   }
   expect(decodeRun(run)).not.toHaveProperty("reviewOrigin");
   expect(() => decodeRun({ ...run, reviewOrigin: "other" })).toThrow();
+
+  const selection = { instanceId: "reviewer", model: "review-model" };
+  const panel = [
+    ...(["challenge", "review"] as const).flatMap((stage) =>
+      (["succeeded", "failed", "timed_out"] as const).map((status) => ({
+        stage,
+        selection,
+        status,
+      })),
+    ),
+    { stage: "review", selection, status: "running", threadId: "review-thread" },
+    { stage: "review", selection, status: "running" },
+    { stage: "review", selection, status: "succeeded", threadId: "finished-review-thread" },
+    { stage: "review", selection, status: "skipped", skipReason: "same_as_developer" },
+    { stage: "review", selection, status: "skipped" },
+  ];
+  const withPanel = decodeRun({ ...run, reviewPanel: panel });
+  expect(withPanel.reviewPanel).toEqual(panel);
+  expect(decodeRun(encodeRun(withPanel)).reviewPanel).toEqual(panel);
+  expect(() =>
+    decodeRun({ ...run, reviewPanel: [{ stage: "review", selection, status: "unknown" }] }),
+  ).toThrow();
+  expect(() =>
+    decodeRun({
+      ...run,
+      reviewPanel: [{ stage: "review", selection, status: "skipped", skipReason: "unknown" }],
+    }),
+  ).toThrow();
 });
 
 it("limits approved splits to disjoint, literal repository paths", () => {

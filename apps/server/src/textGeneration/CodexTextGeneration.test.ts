@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeUtil from "node:util";
 import { it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -6,7 +7,9 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -20,6 +23,7 @@ import * as ServerConfig from "../config.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import type * as TextGeneration from "./TextGeneration.ts";
 import { makeCodexTextGeneration } from "./CodexTextGeneration.ts";
+import { runCodexTaskLoopChallenge } from "./CodexTaskLoopChallenge.ts";
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
@@ -791,5 +795,66 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           }),
       );
     }),
+  );
+});
+
+it.live("does not log the Codex challenge request even at debug level", () => {
+  const logs: string[] = [];
+  const logger = Logger.make((entry) => {
+    logs.push(
+      NodeUtil.inspect(Logger.formatStructured.log(entry), {
+        depth: null,
+        maxStringLength: null,
+        maxArrayLength: null,
+      }),
+    );
+  });
+  const marker = "LOCAL-TASK-LOOP-PRIVATE-PROMPT";
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const env = yield* HostProcess.Environment;
+    const root = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "task-loop-log-codex-" }),
+    );
+    const binaryPath = yield* Effect.sync(() =>
+      writeFakeCli({
+        directory: path.join(root, "bin"),
+        name: "codex",
+        source: [
+          'import * as Readline from "node:readline";',
+          'const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");',
+          "for await (const line of Readline.createInterface({ input: process.stdin })) {",
+          "  const frame = JSON.parse(line);",
+          '  if (frame.method === "initialize") send({ id: frame.id, result: { userAgent: "test/0.179.0", codexHome: "/tmp/fake", platformFamily: "unix", platformOs: "macos" } });',
+          '  else if (frame.method === "thread/start") send({ id: frame.id, result: { isolatedDynamicTools: true, thread: { id: "thread-1", ephemeral: true, environments: [] }, instructionSources: [], model: frame.params.model, approvalPolicy: "never", sandbox: { type: "readOnly", networkAccess: false } } });',
+          '  else if (frame.method === "turn/start") {',
+          '    send({ id: frame.id, result: { turn: { id: "turn-1" } } });',
+          `    const text = JSON.stringify(frame.params).includes(${JSON.stringify(marker)}) ? "prompt-received" : "prompt-missing";`,
+          '    send({ method: "item/completed", params: { threadId: "thread-1", turnId: "turn-1", item: { type: "agentMessage", text } } });',
+          '    send({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });',
+          "  }",
+          "}",
+        ].join("\n"),
+      }),
+    );
+    yield* Effect.logDebug("TASK-LOOP-DEBUG-LOG-CONTROL");
+    const response = yield* runCodexTaskLoopChallenge({
+      binaryPath,
+      cwd: root,
+      environment: { PATH: env.PATH, HOME: root },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      prompt: marker,
+      outputSchema: { type: "object" },
+    });
+    expect(response).toBe("prompt-received");
+    const printed = logs.join("\n");
+    expect(printed).toContain("TASK-LOOP-DEBUG-LOG-CONTROL");
+    expect(printed).not.toContain(marker);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(References.MinimumLogLevel, "Debug"),
+    Effect.withLogger(logger),
+    Effect.provide(NodeServices.layer),
   );
 });

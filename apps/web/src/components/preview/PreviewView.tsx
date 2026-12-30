@@ -331,7 +331,7 @@ export function PreviewView({
       <bdi>{activeProfileName}</bdi>
       {profileLocation === null ? null : (
         <>
-          {" · "}
+          {" – "}
           <bdi>{profileLocation}</bdi>
         </>
       )}

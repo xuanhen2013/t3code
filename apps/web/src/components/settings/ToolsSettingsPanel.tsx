@@ -337,7 +337,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
             const provider =
               settings?.providerInstances[approval.instanceId]?.displayName ??
               (approval.instanceId === "codex" ? "Codex" : approval.instanceId);
-            const detail = [checkout, provider].join(" · ");
+            const detail = [checkout, provider].join(" – ");
             return (
               <SettingsRow
                 key={codexMcpToolApprovalKey(approval)}
@@ -348,7 +348,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
                     size="sm"
                     variant="outline"
                     disabled={!canWriteSettings}
-                    aria-label={`${gt`Revoke approval for ${{ tool: approval.tool }}`} · ${detail}`}
+                    aria-label={`${gt`Revoke approval for ${{ tool: approval.tool }}`} – ${detail}`}
                     onClick={() =>
                       void updateSettings({
                         environmentId,

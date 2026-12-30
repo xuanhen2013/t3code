@@ -275,7 +275,7 @@ export function SidebarProjectScopeMenu({
           <SidebarHeaderIconButton
             label={
               filtered
-                ? gt`${{ projects: projectLabel }} · ${{ environments: environmentLabel }}`
+                ? gt`${{ projects: projectLabel }} – ${{ environments: environmentLabel }}`
                 : projectLabel
             }
           />

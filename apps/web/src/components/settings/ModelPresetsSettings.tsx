@@ -1,12 +1,10 @@
 import { randomUUID, cn } from "~/lib/utils";
 import * as Equal from "effect/Equal";
-import { presetsShareModelOrProvider } from "@t3tools/client-runtime/provider-models";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { isValidPresetAlias, type ModelPreset } from "@t3tools/contracts/settings";
-import { reviewerPresets } from "@t3tools/contracts/taskLoop";
-import { ReviewerPicker } from "../taskLoop/ReviewerPicker";
+import { ReviewerHint, ReviewerPicker } from "../taskLoop/ReviewerPicker";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { normalizePresetAlias } from "@t3tools/shared/modelPresets";
 import { useGT } from "gt-react";
@@ -57,24 +55,13 @@ export function ModelPresetsSettings() {
 
 function DefaultPartners({ environmentId }: { environmentId: EnvironmentId }) {
   const gt = useGT();
-  const { modelPresets, taskLoopDefaults, providerInstances } =
-    useEnvironmentSettings(environmentId);
+  const { modelPresets, taskLoopDefaults } = useEnvironmentSettings(environmentId);
   const update = useUpdateEnvironmentSettings(environmentId);
   const policy = useManagedPolicy(environmentId);
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const providers =
-    useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const locked = (field: keyof typeof taskLoopDefaults) =>
     !canWrite || isManagedSettingPath(policy, `taskLoopDefaults.${field}`);
   const developer = modelPresets.find((preset) => preset.id === taskLoopDefaults.developerPresetId);
-  const { reviewerPresetIds } = reviewerPresets(taskLoopDefaults);
-  const same =
-    developer &&
-    modelPresets.some(
-      (p) =>
-        reviewerPresetIds.includes(p.id) &&
-        presetsShareModelOrProvider(developer, p, providers, providerInstances),
-    );
   const reviewLabel = gt`Review mode`;
   const automatic = gt`Auto (current chat model)`;
   const developerLabel = gt`Developer`;
@@ -141,12 +128,13 @@ function DefaultPartners({ environmentId }: { environmentId: EnvironmentId }) {
         </div>
         {modelPresets.length === 0 ? (
           <p className="text-xs text-muted-foreground">{gt`Add a preset below to choose a development or review partner.`}</p>
-        ) : same ? (
-          <p
-            role="status"
-            className="text-xs text-muted-foreground"
-          >{gt`For a second opinion, try a reviewer from a different model family.`}</p>
-        ) : null}
+        ) : (
+          <ReviewerHint
+            config={taskLoopDefaults}
+            presets={modelPresets}
+            environmentId={environmentId}
+          />
+        )}
       </div>
     </SettingsSection>
   );
@@ -222,7 +210,7 @@ function PresetTable({ environmentId }: { environmentId: EnvironmentId }) {
             setEditing(null);
             if (alias !== preset.alias) persist({ alias });
           };
-          const label = unavailable ? gt`Unavailable · ${{ model }}` : undefined;
+          const label = unavailable ? gt`Unavailable – ${{ model }}` : undefined;
           return (
             <div
               key={id}

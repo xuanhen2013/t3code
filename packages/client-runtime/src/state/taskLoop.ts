@@ -83,6 +83,7 @@ export function createTaskLoopAtoms<R, E>(
         for (const id of [
           run.executionThreadId,
           ...(run.subtaskRuns ?? []).map((item) => item.executionThreadId),
+          ...(run.reviewPanel ?? []).map((item) => item.threadId),
         ]) {
           if (!id || byThread.has(id)) continue;
           executionIds.add(id);

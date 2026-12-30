@@ -17,7 +17,7 @@ export function issueDisplayKey(issue: IssueKeyFields) {
 export function issueChoiceLabels(issues: ReadonlyArray<ThreadIssueLink>) {
   const sameScope = issues.every((issue) => issue.scope === issues[0]?.scope);
   return issues.map(
-    (issue) => `${sameScope ? issue.displayKey : issueDisplayKey(issue)} · ${issue.title}`,
+    (issue) => `${sameScope ? issue.displayKey : issueDisplayKey(issue)} – ${issue.title}`,
   );
 }
 

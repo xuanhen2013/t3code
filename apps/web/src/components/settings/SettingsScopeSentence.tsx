@@ -673,13 +673,13 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
               ? group.workspaceRoot
               : ""
             : hasSameNameAndMachines
-              ? `${machines} · ${group.workspaceRoot}`
+              ? `${machines} – ${group.workspaceRoot}`
               : machines;
           return {
             value: group.projectKey,
             label: group.displayName,
             secondary: group.archived
-              ? [gt({ context: "project state" })`Archived`, location].filter(Boolean).join(" · ")
+              ? [gt({ context: "project state" })`Archived`, location].filter(Boolean).join(" – ")
               : location,
             icon: (
               <ProjectFavicon

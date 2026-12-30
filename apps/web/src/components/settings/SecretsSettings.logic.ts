@@ -59,7 +59,7 @@ export function secretProviderUses(
           ? [
               {
                 id: `${ownerId}:${field}:${key ?? ""}`,
-                label: `${owner} · ${key ?? labels.get(field) ?? field}`,
+                label: `${owner} – ${key ?? labels.get(field) ?? field}`,
               },
             ]
           : [],
@@ -77,7 +77,7 @@ export function secretProviderUses(
             ? [
                 {
                   id: `provider:${instanceId}:env:${variable.name}`,
-                  label: `${owner} · ${variable.name}`,
+                  label: `${owner} – ${variable.name}`,
                 },
               ]
             : [],
@@ -122,7 +122,7 @@ export function secretProviderUses(
         ? [
             {
               id: `voice:${provider}`,
-              label: resolve(msg`Voice · ${{ provider: CLOUD_SPEECH_LABELS[provider] }}`),
+              label: resolve(msg`Voice – ${{ provider: CLOUD_SPEECH_LABELS[provider] }}`),
             },
           ]
         : [];

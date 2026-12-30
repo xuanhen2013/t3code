@@ -174,7 +174,7 @@ export function clientSessionName({
   client,
   subject,
 }: Pick<AccessClientSession, "client" | "subject">): string {
-  return client.label ?? ([client.os, client.browser].filter(Boolean).join(" · ") || subject);
+  return client.label ?? ([client.os, client.browser].filter(Boolean).join(" – ") || subject);
 }
 
 export const isClientSessionLive = (

@@ -89,7 +89,7 @@ export function SidebarUpdateReleaseNotes({
         <div className="text-sm leading-5 font-medium">{getDesktopUpdateCardTitle(state, m)}</div>
         {version ? (
           <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
-            {releasedAt ? `${version} · ${formatReleaseAge(releasedAt, m)}` : version}
+            {releasedAt ? `${version} – ${formatReleaseAge(releasedAt, m)}` : version}
           </div>
         ) : null}
       </div>
@@ -121,7 +121,7 @@ export function SidebarUpdateReleaseNotes({
                 releaseNote.version !== version && (
                   <h3 className="mb-1 text-xs leading-4 font-medium text-muted-foreground">
                     {releaseNote.releasedAt
-                      ? `${releaseNote.version} · ${formatReleaseAge(releaseNote.releasedAt, m)}`
+                      ? `${releaseNote.version} – ${formatReleaseAge(releaseNote.releasedAt, m)}`
                       : releaseNote.version}
                   </h3>
                 )

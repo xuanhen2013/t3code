@@ -117,7 +117,7 @@ function HostRequestWatcher({ accountId }: { readonly accountId: string }) {
       title,
       description: (
         <span className="block truncate">
-          {nameLabel} · <bdi>{hostName}</bdi>
+          {nameLabel} – <bdi>{hostName}</bdi>
         </span>
       ),
       timeout: 0,
@@ -171,7 +171,7 @@ function HostRequestWatcher({ accountId }: { readonly accountId: string }) {
                 </p>
               )}
               <p className="mt-4">
-                {gt`Reported name`} · <bdi>{request.reported.hostName}</bdi>
+                {gt`Reported name`} – <bdi>{request.reported.hostName}</bdi>
               </p>
               <HostRequestDetails request={request} />
             </AlertDialogDescription>

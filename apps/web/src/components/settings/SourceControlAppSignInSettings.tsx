@@ -261,7 +261,7 @@ export function SourceControlAppSignInSettings({
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span aria-hidden className="size-1.5 rounded-full bg-warning" />
               <T>
-                Waiting for approval · code expires at <Var>{expiryTime(waiting.expiresAt)}</Var>
+                Waiting for approval – code expires at <Var>{expiryTime(waiting.expiresAt)}</Var>
               </T>
             </p>
           </div>

@@ -227,7 +227,7 @@ function HostedPromptLinkLanding({
         </pre>
       ) : null}
       {details.length > 0 ? (
-        <p className="mt-3 text-xs text-muted-foreground">{details.join(" · ")}</p>
+        <p className="mt-3 text-xs text-muted-foreground">{details.join(" – ")}</p>
       ) : null}
       <div className="mt-6 flex flex-wrap gap-2">
         <Button render={<a href={deepLink} />} onClick={() => choose("app")}>

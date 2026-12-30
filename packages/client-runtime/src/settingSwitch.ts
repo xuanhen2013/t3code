@@ -103,7 +103,7 @@ function targetLabel(
     (checkout) => checkout.environmentId === environmentId && checkout.id === target.projectId,
   )?.workspaceRoot;
   const folder = root?.split(/[\\/]/).findLast((part) => part !== "");
-  return folder === undefined ? label : `${folder} · ${label}`;
+  return folder === undefined ? label : `${folder} – ${label}`;
 }
 
 /** One setting on every target of a page, for the shared switch row. */

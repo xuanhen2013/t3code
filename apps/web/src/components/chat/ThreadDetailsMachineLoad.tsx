@@ -74,7 +74,7 @@ function DiskTooltip({
     summaryDetail = gt`${{ used: totalUsed }} / ${{ total: totalCapacity }} used (${{ percent: storage.combined.usedPercent }}%)`;
   } else if (singleDiskMatchesGauge) {
     summaryHeadline = gt`${{ free: primaryFree }} free of ${{ total: primaryTotal }}`;
-    summaryDetail = gt`${{ percent: storage.primary.usedPercent }}% used · 1 disk · ${{ name: storage.disks[0]!.displayName }}`;
+    summaryDetail = gt`${{ percent: storage.primary.usedPercent }}% used – 1 disk – ${{ name: storage.disks[0]!.displayName }}`;
   } else {
     summaryHeadline = gt`${{ free: primaryFree }} free of ${{ total: primaryTotal }}`;
     summaryDetail = gt`${{ percent: storage.primary.usedPercent }}% used`;
@@ -86,7 +86,7 @@ function DiskTooltip({
         <>
           <span className="text-error-foreground">
             {warningFree !== null
-              ? gt`Almost out of disk space · ${{ free: warningFree }} free`
+              ? gt`Almost out of disk space – ${{ free: warningFree }} free`
               : gt`Almost out of disk space`}
           </span>
           <span className="text-muted-foreground">
@@ -96,7 +96,7 @@ function DiskTooltip({
       ) : diskPressure === "elevated" ? (
         <span className="text-warning-foreground">
           {warningFree !== null
-            ? gt`Running low on disk space · ${{ free: warningFree }} free`
+            ? gt`Running low on disk space – ${{ free: warningFree }} free`
             : gt`Running low on disk space`}
         </span>
       ) : null}

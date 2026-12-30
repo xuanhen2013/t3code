@@ -105,7 +105,7 @@ export function ConnectionDiagnosisSummary({
       <p className="text-destructive">{diagnosis.headline}</p>
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
         {retryAt !== null ? <RetryCountdown retryAt={retryAt} /> : null}
-        {retryAt !== null && attempt > 0 ? <span aria-hidden>·</span> : null}
+        {retryAt !== null && attempt > 0 ? <span aria-hidden>–</span> : null}
         {attempt > 0 ? (
           <span>
             <T>
@@ -113,7 +113,7 @@ export function ConnectionDiagnosisSummary({
             </T>
           </span>
         ) : null}
-        {retryAt !== null || attempt > 0 ? <span aria-hidden>·</span> : null}
+        {retryAt !== null || attempt > 0 ? <span aria-hidden>–</span> : null}
         <button
           type="button"
           aria-expanded={expanded}

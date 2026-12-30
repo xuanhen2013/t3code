@@ -348,19 +348,19 @@ export function CloudEnvironmentConnectRows({
       : gt`Not added`;
     const statusText =
       unsupported && !savedEnvironment
-        ? `T3 Connect · ${notAdded} · ${gt`Client not supported`}`
+        ? `T3 Connect – ${notAdded} – ${gt`Client not supported`}`
         : offlineReason !== null
           ? offlineReason
           : savedConnection
             ? savedConnection.statusText
             : availability === "online"
-              ? `T3 Connect · ${notAdded} · ${gt`Relay online`}`
+              ? `T3 Connect – ${notAdded} – ${gt`Relay online`}`
               : availability === "offline"
-                ? `T3 Connect · ${notAdded} · ${gt`Relay offline`}`
+                ? `T3 Connect – ${notAdded} – ${gt`Relay offline`}`
                 : availability === "checking"
-                  ? `T3 Connect · ${notAdded} · ${gt`Checking relay status…`}`
+                  ? `T3 Connect – ${notAdded} – ${gt`Checking relay status…`}`
                   : (errorDisplayMessage(Option.getOrNull(error), m) ??
-                    `T3 Connect · ${notAdded} · ${gt`Relay status unavailable`}`);
+                    `T3 Connect – ${notAdded} – ${gt`Relay status unavailable`}`);
     if (selection) {
       return (
         <label

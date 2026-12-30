@@ -100,15 +100,25 @@ export function sameFinding(a: TaskLoopReviewFinding, b: TaskLoopReviewFinding) 
   );
 }
 
+export function closeReviewPanel(run: TaskLoopRun) {
+  return (run.reviewPanel ?? []).map((entry) =>
+    entry.status === "running" ? { ...entry, status: "failed" as const } : entry,
+  );
+}
+
 // Old rows may only retain the surviving reviewers. Failed receipts can name a replacement
 // preset that was rejected, so never let them grant access to outstanding findings.
 export function pinnedReviewers(run?: TaskLoopRun) {
-  const pinned = [...(run?.reviewerSelections ?? [])];
-  if (!pinned.length && run?.reviewerSelection) pinned.push(run.reviewerSelection);
+  const receipts = run?.reviewPanel?.filter((entry) => entry.stage === "review") ?? [];
+  const pinned: ModelSelection[] = [];
   const add = (selection: ModelSelection) => {
     if (!pinned.some((item) => modelSelectionsEqual(item, selection))) pinned.push(selection);
   };
-  for (const receipt of run?.reviewPanel ?? []) {
+  if (run?.reviewPanel === undefined) {
+    for (const selection of run?.reviewerSelections ?? []) add(selection);
+    if (!pinned.length && run?.reviewerSelection) add(run.reviewerSelection);
+  }
+  for (const receipt of receipts) {
     if (receipt.status === "succeeded") add(receipt.selection);
   }
   for (const finding of run?.findings ?? []) {

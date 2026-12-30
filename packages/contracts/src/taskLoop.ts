@@ -156,6 +156,8 @@ type ReviewerPresets = {
   readonly reviewerPresetId?: string | null;
 };
 
+export const taskLoopModelName = (slug: string) => slug.toLowerCase().split("/").at(-1)!;
+
 // Resolve the patch before merging it. An old client setting only the single ID must
 // replace the entire panel, including when it switches back to automatic selection.
 export function reviewerPresets(input?: ReviewerPresets, fallback?: ReviewerPresets) {
@@ -390,7 +392,16 @@ export type TaskLoopDeliveryReceipt = typeof TaskLoopDeliveryReceipt.Type;
 const ReviewReceipt = Schema.Struct({
   selection: ModelSelection,
   stage: Schema.Literals(["challenge", "review"]),
-  status: Schema.Literals(["succeeded", "failed", "timed_out"]),
+  status: Schema.Literals(["running", "succeeded", "failed", "timed_out", "skipped"]),
+  threadId: Schema.optionalKey(ThreadId),
+  skipReason: Schema.optionalKey(
+    Schema.Literals([
+      "same_as_developer",
+      "provider_unavailable",
+      "model_unavailable",
+      "permission_denied",
+    ]),
+  ),
 });
 export type TaskLoopReviewReceipt = typeof ReviewReceipt.Type;
 

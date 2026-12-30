@@ -127,7 +127,7 @@ function Machine({ env }: { readonly env: EnvironmentWrappedStatus }) {
   return (
     <p className={cn("leading-snug font-semibold", note !== null && "opacity-65")}>
       {env.label}
-      {note === null ? null : ` · ${note}`}
+      {note === null ? null : ` – ${note}`}
     </p>
   );
 }

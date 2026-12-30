@@ -14,6 +14,7 @@ import {
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 
@@ -381,6 +382,62 @@ describe("resolveSubagentStopTarget", () => {
 
 describe("deriveThreadSubagentsOverview", () => {
   const parentId = ThreadId.make("thread-1");
+
+  it("shows a native child known only from its shell and can stop it while active", () => {
+    const childId = ThreadId.make("native-child");
+    const childRunId = RunId.make("native-run");
+    const launchedChild = {
+      ...v2ThreadShell,
+      id: childId,
+      createdBy: "system",
+      creationSource: "server",
+      forkedFrom: null,
+      launchedFrom: { threadId: parentId },
+      latestRunId: childRunId,
+      activeRunId: childRunId,
+      activityRunStartedAt: at("2026-06-20T00:00:01.000Z"),
+      status: "running",
+      activityRunStatus: "running",
+      lineage: {
+        rootThreadId: parentId,
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+      },
+      updatedAt: at("2026-06-20T00:00:10.000Z"),
+      createdAt: at("2026-06-20T00:00:00.000Z"),
+    } satisfies OrchestrationV2ThreadShell & { launchedFrom: { threadId: ThreadId } };
+    // launchedFrom is stored on the thread, but the shell sent to clients omits it.
+    const { launchedFrom, ...shell } = launchedChild;
+    expect(launchedFrom.threadId).toBe(parentId);
+    const input = { currentThreadId: parentId, projection: null, shells: [shell] };
+    expect(hasAnyThreadSubagents(input)).toBe(true);
+    const overview = deriveThreadSubagentsOverview(input);
+    expect(overview.totalCount).toBe(1);
+    expect(overview.rows[0]).toMatchObject({
+      childThreadId: childId,
+      active: true,
+      stopTarget: { kind: "thread", input: { threadId: childId } },
+    });
+
+    const settled = deriveThreadSubagentsOverview({
+      ...input,
+      shells: [
+        {
+          ...shell,
+          status: "idle",
+          activeRunId: null,
+          activityRunStartedAt: null,
+          activityRunStatus: null,
+          latestRunCompletedAt: at("2026-06-20T00:00:20.000Z"),
+        },
+      ],
+    });
+    expect(settled.rows[0]).toMatchObject({
+      childThreadId: childId,
+      active: false,
+      stopTarget: null,
+    });
+  });
 
   it("leaves out a settled delegated child that a settled family read no longer has", () => {
     const archivedId = ThreadId.make("child-archived");

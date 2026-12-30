@@ -907,7 +907,7 @@ describe("buildThreadFeed", () => {
       activities: [{ workEntry: { questionAnswer: question.questionAnswer } }],
     });
     expect(getQuestionAnswerHistory(answer, question.questions).preview).toBe(
-      "Submit empty value · None selected",
+      "Submit empty value – None selected",
     );
     const copied = "Which color?\nSubmit empty value\n\nWhich sizes?\nNone selected";
     expect(formatItemCopyText(projected(question, 0), question)).toBe(copied);

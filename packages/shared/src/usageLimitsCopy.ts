@@ -30,16 +30,16 @@ export function creditBalanceText(
   resolve: M = mSource,
 ): string | null {
   if (!credits || !hasDisplayableCredits(credits)) return null;
-  if (credits.unlimited) return resolve(msg("Credits · Unlimited"));
+  if (credits.unlimited) return resolve(msg("Credits – Unlimited"));
   if (!credits.balance) return resolve(msg("Credits available"));
-  return resolve(msg`Credit balance · ${{ balance: formatCreditBalance(credits.balance) }}`);
+  return resolve(msg`Credit balance – ${{ balance: formatCreditBalance(credits.balance) }}`);
 }
 
 export function creditUsageText(window: ServerProviderUsageWindow, resolve: M = mSource) {
   if (!window.used && !window.limit) return null;
   const used = formatCreditBalance(window.used ?? "");
   const limit = formatCreditBalance(window.limit ?? "");
-  return resolve(msg`Credits used · ${{ used }} / ${{ limit }}`);
+  return resolve(msg`Credits used – ${{ used }} / ${{ limit }}`);
 }
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
@@ -134,9 +134,9 @@ export function resetCreditChoices(
         key: option.creditId,
         summary: expires
           ? resolve(
-              msg`${{ label: values.label }} · ${{ count: values.count }} left · expires in ${{ expires }}`,
+              msg`${{ label: values.label }} – ${{ count: values.count }} left – expires in ${{ expires }}`,
             )
-          : resolve(msg`${{ label: values.label }} · ${{ count: values.count }} left`),
+          : resolve(msg`${{ label: values.label }} – ${{ count: values.count }} left`),
         actionLabel: resolve(msg({ context: "button that redeems a reset credit" })`Use`),
         confirmDescription: resolve(
           msg`${{ label: option.label }}: ${{ description: option.description }} This cannot be undone.`,
@@ -156,15 +156,15 @@ export function resetCreditChoices(
           ? resolve(msg("No reset credits banked"))
           : compact
             ? expires
-              ? resolve(msg`${{ count }} banked · expires in ${{ expires }}`)
+              ? resolve(msg`${{ count }} banked – expires in ${{ expires }}`)
               : resolve(msg`${{ count }} banked`)
             : expires
               ? resolve(
                   msg`${plural(
                     { count },
                     {
-                      one: part`${{ count }} reset credit banked · next expires in ${{ expires }}`,
-                      other: part`${{ count }} reset credits banked · next expires in ${{ expires }}`,
+                      one: part`${{ count }} reset credit banked – next expires in ${{ expires }}`,
+                      other: part`${{ count }} reset credits banked – next expires in ${{ expires }}`,
                     },
                   )}`,
                 )

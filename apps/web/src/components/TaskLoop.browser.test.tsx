@@ -39,7 +39,7 @@ import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelSt
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
-import { environmentThreadShells } from "~/state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "~/state/threads";
 import { chatGitStatusAtom, vcsEnvironment } from "~/state/vcs";
 import {
   ENVIRONMENT_ID,
@@ -1753,6 +1753,265 @@ it.each(["challenging", "reviewing"] as const)(
   },
 );
 
+function reviewButtons(step: Element) {
+  return Array.from(step.querySelectorAll("button")).filter(
+    (button) => button.textContent?.trim() === "查看过程",
+  );
+}
+
+function reportReviewThread(id: string, title: string) {
+  const thread = chineseThread(id, title);
+  const requests = [
+    "请为项目增加周报预览和 Markdown 下载，并保留现有权限范围。",
+    "请确认预览和下载的数据一致，也要支持窄屏。",
+  ];
+  const replies = [
+    "我会先核对项目权限和导出接口，再整理实现方案。",
+    "预览和下载会共用同一份数据，下载前再次检查权限。",
+  ];
+  return {
+    ...thread,
+    items: thread.items.map((item, index) =>
+      item.type === "user_message"
+        ? { ...item, text: requests[Math.floor(index / 2)]! }
+        : item.type === "assistant_message"
+          ? { ...item, text: replies[Math.floor(index / 2)]! }
+          : item,
+    ),
+  };
+}
+
+it("streams both plan reviewers and opens their real threads beside the conversation", async () => {
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));
+  const parent = reportReviewThread("plan-review-agents", "预览并导出项目周报");
+  const astra = { instanceId: developerPreset.providerInstanceId, model: developerPreset.model };
+  const carbonThread = {
+    ...executionThread(
+      "plan-carbon",
+      "Carbon 方案评审",
+      "正在检查方案的权限边界。",
+      true,
+      "独立评审方案。",
+      carbon,
+    ),
+    systemReviewerOf: parent.id,
+    activeRun: true as const,
+  };
+  const astraThread = {
+    ...executionThread(
+      "plan-astra",
+      "Astra 方案评审",
+      "正在核对预览与下载的一致性。",
+      true,
+      "独立评审方案。",
+      astra,
+    ),
+    systemReviewerOf: parent.id,
+    activeRun: true as const,
+  };
+  const source = parent;
+  const run = taskLoopRun(source.id, {
+    phase: "challenging",
+    statusReason: { code: "challenge_started" },
+    card: null,
+    questions: [],
+    config: {
+      ...taskLoopRun(source.id).config,
+      reviewerPresetId: carbonPreset.id,
+      reviewerPresetIds: [carbonPreset.id, developerPreset.id],
+    },
+    reviewerSelection: carbon,
+    reviewerSelections: [carbon, astra],
+    reviewPanel: [],
+  });
+  const { app, router, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${source.id}`,
+    threads: [source, carbonThread, astraThread],
+    runs: [run],
+    width: 1440,
+    height: 900,
+  });
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress.getByRole("status")).toHaveTextContent("正在交叉检查方案");
+  await act(() =>
+    taskLoops.publish({
+      ...run,
+      revision: run.revision + 1,
+      reviewPanel: [
+        { stage: "challenge", selection: carbon, status: "running", threadId: carbonThread.id },
+        { stage: "challenge", selection: astra, status: "running", threadId: astraThread.id },
+      ],
+    }),
+  );
+  await vi.waitFor(() => {
+    const plan = progressStep(progress.element(), 0);
+    for (const text of [
+      "Carbon",
+      "Astra",
+      "正在检查方案的权限边界。",
+      "正在核对预览与下载的一致性。",
+    ])
+      expect(plan.textContent).toContain(text);
+    expect(reviewButtons(plan)).toHaveLength(2);
+  });
+  await vi.waitFor(() => {
+    const sourceRef = scopeThreadRef(ENVIRONMENT_ID, source.id);
+    expect(
+      appAtomRegistry.get(environmentThreadDetails.threadOutlineAtom(sourceRef))?.projection
+        .subagents,
+    ).toEqual([]);
+    expect(
+      appAtomRegistry.get(environmentThreadDetails.threadAtom(sourceRef))?.projection.nodes,
+    ).toEqual([]);
+    for (const child of [carbonThread, astraThread]) {
+      const childRef = scopeThreadRef(ENVIRONMENT_ID, child.id);
+      const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(childRef))?.source;
+      expect(shell).toMatchObject({
+        lineage: { parentThreadId: source.id, relationshipToParent: "subagent" },
+        creationSource: "server",
+        createdBy: "system",
+        forkedFrom: null,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+      expect(shell).not.toHaveProperty("launchedFrom");
+      expect(
+        appAtomRegistry.get(environmentThreadDetails.threadOutlineAtom(childRef))?.projection.thread
+          .launchedFrom,
+      ).toEqual({ threadId: source.id });
+    }
+  });
+  await act(() => updateExecutionActivity(carbonThread, "已确认权限边界，正在检查导出范围。"));
+  await act(() => updateExecutionActivity(astraThread, "已核对预览数据，正在检查下载一致性。"));
+  await vi.waitFor(() => {
+    const plan = progressStep(progress.element(), 0);
+    expect(plan.textContent).toContain("已确认权限边界，正在检查导出范围。");
+    expect(plan.textContent).toContain("已核对预览数据，正在检查下载一致性。");
+  });
+
+  await userEvent.click(reviewButtons(progressStep(progress.element(), 0))[0]!);
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", carbonThread.id);
+  await expect.element(pane.getByText("已确认权限边界，正在检查导出范围。")).toBeVisible();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+
+  await pane.getByRole("button", { name: "返回子智能体列表" }).click();
+  const agents = page.getByTestId("thread-subagents-panel");
+  await expect.element(agents.getByText(carbonThread.title)).toBeVisible();
+  await expect.element(agents.getByText(astraThread.title)).toBeVisible();
+  await vi.waitFor(() => {
+    const sidebar = Array.from(document.querySelectorAll("[data-sidebar-row]"));
+    expect(sidebar.some((row) => row.textContent?.includes(source.title))).toBe(true);
+    for (const child of [carbonThread, astraThread])
+      expect(sidebar.some((row) => row.textContent?.includes(child.title))).toBe(false);
+  });
+
+  await userEvent.click(reviewButtons(progressStep(progress.element(), 0))[1]!);
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", astraThread.id);
+  await expect.element(pane.getByText("已核对预览数据，正在检查下载一致性。")).toBeVisible();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+
+  await page.getByRole("button", { name: "切换会话详情面板" }).first().click();
+  const lineage = await vi.waitFor(() => {
+    const element = document.querySelector<HTMLElement>("[data-thread-relationships-panel]");
+    expect(element).not.toBeNull();
+    expect(element!.textContent).toContain(carbonThread.title);
+    expect(element!.textContent).toContain(astraThread.title);
+    return element!;
+  });
+  const carbonRow = page
+    .elementLocator(lineage)
+    .getByText(carbonThread.title)
+    .element()
+    .closest("li");
+  expect(carbonRow?.textContent).toMatch(/2\s*(?:分|m)/);
+  await page.elementLocator(lineage).getByText(carbonThread.title).hover();
+  const stop = page.elementLocator(lineage).getByRole("button", {
+    name: `停止子智能体 ${carbonThread.title}`,
+  });
+  await vi.waitFor(() => expect(stop.elements()).toHaveLength(1));
+  await expect.element(stop).toBeVisible();
+  await stop.click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "thread.stop", threadId: carbonThread.id }),
+    ),
+  );
+});
+
+it("shows live code-review activity and the skipped developer model without mobile overflow", async () => {
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));
+  const parent = reportReviewThread("code-review-agents", "审查周报导出改动");
+  const astra = { instanceId: developerPreset.providerInstanceId, model: developerPreset.model };
+  const carbonThread = {
+    ...executionThread(
+      "review-carbon",
+      "Carbon 代码审查",
+      "正在检查导出时的项目权限。",
+      true,
+      "独立审查改动。",
+      carbon,
+    ),
+    systemReviewerOf: parent.id,
+    activeRun: true as const,
+  };
+  const source = parent;
+  const run = taskLoopRun(source.id, {
+    phase: "reviewing",
+    statusReason: { code: "reviewing" },
+    badge: { color: "blue", needsAttention: false, round: 2, maxRounds: 2 },
+    latestSnapshot: candidate,
+    card: { ...taskCard, title: "预览并导出项目周报" },
+    config: {
+      ...taskLoopRun(source.id).config,
+      reviewerPresetId: carbonPreset.id,
+      reviewerPresetIds: [carbonPreset.id, developerPreset.id],
+    },
+    reviewerSelection: carbon,
+    reviewerSelections: [carbon, astra],
+    reviewPanel: [
+      { stage: "review", selection: carbon, status: "running", threadId: carbonThread.id },
+      { stage: "review", selection: astra, status: "skipped", skipReason: "same_as_developer" },
+    ],
+  });
+  const { app, router } = await mount({
+    path: `/${ENVIRONMENT_ID}/${source.id}`,
+    threads: [source, carbonThread],
+    runs: [run],
+    width: 1440,
+    height: 900,
+  });
+  await using _app = app;
+  const progress = page.getByTestId("task-loop-progress");
+  await expect.element(progress.getByRole("status")).toHaveTextContent("正在交叉审查改动");
+  await vi.waitFor(() => {
+    const review = progressStep(progress.element(), 3);
+    for (const text of ["Carbon", "Astra", "正在检查导出时的项目权限。", "与开发模型相同，已跳过"])
+      expect(review.textContent).toContain(text);
+    expect(reviewButtons(review)).toHaveLength(1);
+  });
+  await act(() => updateExecutionActivity(carbonThread, "正在核对下载前的权限校验。"));
+  await vi.waitFor(() =>
+    expect(progressStep(progress.element(), 3).textContent).toContain("正在核对下载前的权限校验。"),
+  );
+  await userEvent.click(reviewButtons(progressStep(progress.element(), 3))[0]!);
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toHaveAttribute("data-side-chat-pane", carbonThread.id);
+  await expect.element(pane.getByText("正在核对下载前的权限校验。")).toBeVisible();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${source.id}`);
+
+  await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, source.id)));
+  await page.viewport(390, 844);
+  await vi.waitFor(() => {
+    expectNoHorizontalOverflow();
+    const review = progressStep(progress.element(), 3);
+    expect(review.textContent).toContain("与开发模型相同，已跳过");
+    expect(reviewButtons(review)).toHaveLength(1);
+    expectWithinViewport(reviewButtons(review)[0]!);
+  });
+});
+
 it("names the available reviewer when the first preset cannot start the challenge", async () => {
   const thread = chineseThread("task-loop-panel-preflight", "计划审查");
   const run = taskLoopRun(thread.id, {
@@ -2922,7 +3181,7 @@ it("keeps the isolation error and its adjustment action readable at 390px", asyn
   await using _app = app;
   const progress = page.getByTestId("task-loop-progress");
   const status = progress.getByRole("status");
-  await expect.element(status).toHaveTextContent("没有能在禁用工具时运行的审查模型，请更换预设。");
+  await expect.element(status).toHaveTextContent("没有可用的只读审查模型，请更换预设。");
   expectWithinViewport(progress.getByRole("button", { name: "调整预设" }).element());
   expectExpandedProgress(progress.element());
   expectNoHorizontalOverflow();

@@ -313,7 +313,7 @@ export function SettingInheritance({
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
   const overrideSummary =
     overridingProjects.length > 0
-      ? gt`${{ summary }} · ${plural(
+      ? gt`${{ summary }} – ${plural(
           { count: overridingProjects.length },
           {
             one: part`${{ count: overridingProjects.length }} project override`,
@@ -332,7 +332,7 @@ export function SettingInheritance({
     )?.workspaceRoot;
     const secondary = [labels.secondary, path?.split(/[\\/]/).filter(Boolean).slice(-2).join("/")]
       .filter(Boolean)
-      .join(" · ");
+      .join(" – ");
     const layers = settingInheritanceLayers(
       target,
       environment.serverConfig.settings,
@@ -345,8 +345,8 @@ export function SettingInheritance({
       {
         id: `${target.environmentId}:${target.projectId ?? ""}`,
         target,
-        label: [labels.primary, secondary].filter(Boolean).join(" · "),
-        machineLabel: [labels.primary, labels.secondary].filter(Boolean).join(" · "),
+        label: [labels.primary, secondary].filter(Boolean).join(" – "),
+        machineLabel: [labels.primary, labels.secondary].filter(Boolean).join(" – "),
         overrides: environment.serverConfig.settings.projectSettingsOverrides,
         machine: resolveEnvironmentMachineKind(environment.serverConfig),
         layers,

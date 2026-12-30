@@ -57,7 +57,7 @@ function LinkedThreadComposer(props: {
               </ReadOnlyComposerLead>
               <ReadOnlyComposerStatus role="status">
                 {props.working
-                  ? gt`On ${{ label }} via ${{ via }} · Working`
+                  ? gt`On ${{ label }} via ${{ via }} – Working`
                   : gt`On ${{ label }} via ${{ via }}`}
               </ReadOnlyComposerStatus>
             </ReadOnlyComposerBar>

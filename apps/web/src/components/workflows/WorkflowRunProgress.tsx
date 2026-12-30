@@ -89,7 +89,7 @@ export function useWorkflowRunPhase(
   const stalled = !ended && state.tone === "working" && nowMs - changedMs > QUIET_MS;
   const text = onStep ? step.name.replaceAll(/[-_]/g, " ") : state.word;
   return {
-    text: stalled ? `${text} · ${gt`may be stalled`}` : text,
+    text: stalled ? `${text} – ${gt`may be stalled`}` : text,
     tone: stalled ? "input" : state.tone,
     since: ended ? (run.endedAt ?? run.updatedAt) : onStep ? step.startedAt : run.updatedAt,
   };

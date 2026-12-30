@@ -207,7 +207,7 @@ export function usageSourceRowNote(
 ): { readonly tone: "danger" | "muted"; readonly text: string } {
   const error = cells.map(usageSourceError).find((text) => text !== undefined);
   return error === undefined
-    ? { tone: "muted", text: `${usageSourceKindLabel(kind, resolve)} · ${url}` }
+    ? { tone: "muted", text: `${usageSourceKindLabel(kind, resolve)} – ${url}` }
     : { tone: "danger", text: error };
 }
 

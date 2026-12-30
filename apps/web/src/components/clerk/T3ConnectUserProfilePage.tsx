@@ -76,7 +76,7 @@ function T3ConnectEnvironmentRow(props: {
               {environment.label}
             </h3>
             <p className="mt-1 text-xs leading-4.5 text-muted-foreground">
-              {linkedAtLabel(environment.linkedAt, locale, m)} · {endpointLabel(environment, m)}
+              {linkedAtLabel(environment.linkedAt, locale, m)} – {endpointLabel(environment, m)}
             </p>
           </div>
           <CollapsibleTrigger

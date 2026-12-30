@@ -212,7 +212,7 @@ function itemSummary({
               <T>Authenticated</T>
             </span>
           )}
-          {authDetail ? <span>· {authDetail}</span> : null}
+          {authDetail ? <span>– {authDetail}</span> : null}
         </>
       );
     }
@@ -473,7 +473,7 @@ export function SourceControlSettingsPanel() {
   const environmentSuffix =
     aggregate && environment ? (
       <>
-        {" · "}
+        {" – "}
         <span dir={textDirection(environment.label)}>{environment.label}</span>
       </>
     ) : null;

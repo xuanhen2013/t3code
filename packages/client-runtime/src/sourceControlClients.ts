@@ -160,9 +160,9 @@ export function sourceControlProviderSummary(
   const detail = Option.getOrNull(auth.detail);
   if (auth.status === "authenticated") {
     const account = Option.getOrNull(auth.account);
-    if (account && detail) return resolve(msg`Authenticated as ${{ account }} · ${{ detail }}`);
+    if (account && detail) return resolve(msg`Authenticated as ${{ account }} – ${{ detail }}`);
     if (account) return resolve(msg`Authenticated as ${{ account }}`);
-    if (detail) return resolve(msg`Authenticated · ${{ detail }}`);
+    if (detail) return resolve(msg`Authenticated – ${{ detail }}`);
     return resolve(msg("Authenticated"));
   }
   if (auth.status === "unauthenticated") {

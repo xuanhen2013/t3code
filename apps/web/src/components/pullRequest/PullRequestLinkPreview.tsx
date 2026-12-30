@@ -157,7 +157,7 @@ export function PullRequestLinkPreview({
                 <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
                   <span className="min-w-0 truncate">{card.repository}</span>
                   <span className="shrink-0">#{card.number}</span>
-                  <span aria-hidden>·</span>
+                  <span aria-hidden>–</span>
                   {state === null ? null : (
                     <span className="inline-flex shrink-0 items-center gap-1">
                       <state.Icon aria-hidden className={`size-3 ${state.toneClassName}`} />
@@ -183,7 +183,7 @@ export function PullRequestLinkPreview({
                     <span className="min-w-0 truncate">{authorLabel}</span>
                     {createdAt === null ? null : (
                       <>
-                        <span aria-hidden>·</span>
+                        <span aria-hidden>–</span>
                         <span className="shrink-0">
                           <T>
                             opened <Var>{createdAt}</Var>
@@ -235,7 +235,7 @@ function LinkedComment({
             />
           </>
         )}
-        <span aria-hidden>·</span>
+        <span aria-hidden>–</span>
         <span className="shrink-0">
           <RelativeTime timestamp={subject.createdAt} />
         </span>
@@ -270,12 +270,12 @@ function LinkedCommit({
         <code className="shrink-0 font-mono">{commit.oid.slice(0, 7)}</code>
         {author === undefined ? null : (
           <>
-            <span aria-hidden>·</span>
+            <span aria-hidden>–</span>
             <PullRequestActorAvatar actor={author} className="size-4" />
             <span className="min-w-0 truncate">{actorLabel(author)}</span>
           </>
         )}
-        <span aria-hidden>·</span>
+        <span aria-hidden>–</span>
         <span className="shrink-0">
           <RelativeTime timestamp={commit.committedDate} />
         </span>

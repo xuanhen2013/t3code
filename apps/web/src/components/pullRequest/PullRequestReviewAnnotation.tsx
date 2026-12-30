@@ -394,7 +394,7 @@ export function ReviewThreadCard({
           {thread.isResolved
             ? gt({ context: "review thread state" })`Resolved`
             : gt({ context: "review thread state" })`Open`}{" "}
-          ·{" "}
+          –{" "}
           {gt`${plural(
             { count: commentCount },
             {

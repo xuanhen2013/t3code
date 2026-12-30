@@ -223,7 +223,7 @@ export const answeredByAgo =
 export const workflowStartedAgo =
   (workflow: string): RelativeTimeSentence =>
   ({ unit, count }) =>
-    msg`${{ workflow }} · started ${select(
+    msg`${{ workflow }} – started ${select(
       { unit },
       {
         now: "just now",

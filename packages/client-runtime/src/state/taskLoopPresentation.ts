@@ -103,6 +103,15 @@ function reviewSnapshot(run: TaskLoopRun) {
   return run.phase === "checking" ? null : currentSnapshot(run);
 }
 
+export function taskLoopHasPlanProgress(run: TaskLoopRun) {
+  return (
+    (run.reviewerSelections?.length ?? 0) > 1 ||
+    !!run.reviewPanel?.some(
+      (member) => member.stage === "challenge" && (member.threadId || member.status === "skipped"),
+    )
+  );
+}
+
 export function taskLoopReviewers(
   run: TaskLoopRun,
   presets: ServerSettings["modelPresets"],
@@ -142,7 +151,8 @@ export function taskLoopReviewers(
     selected,
     entries,
     successful: succeeded.map((entry) => entry.name).join(", "),
-    missing: entries.length - succeeded.length,
+    missing: entries.filter((entry) => entry.status === "failed" || entry.status === "timed_out")
+      .length,
   };
 }
 
@@ -164,6 +174,8 @@ export function taskLoopReviewProgress(run: TaskLoopRun, presets: ServerSettings
     selection: member.selection,
     name: member.name,
     status: member.status,
+    ...("threadId" in member && member.threadId ? { threadId: member.threadId } : {}),
+    ...("skipReason" in member && member.skipReason ? { skipReason: member.skipReason } : {}),
     count: findings.filter((item) =>
       (item.reviewers ?? [item.reviewerSelection]).some((reviewer) =>
         modelSelectionsEqual(reviewer, member.selection),

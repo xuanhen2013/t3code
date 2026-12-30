@@ -1049,7 +1049,7 @@ it.each([
     if (available) {
       const commandsBefore = [...dispatchedCommands()];
       await userEvent.keyboard("{Enter}");
-      await expect.element(page.getByText("Credit balance · 53,096")).toBeVisible();
+      await expect.element(page.getByText("Credit balance – 53,096")).toBeVisible();
       expect(dispatchedCommands()).toEqual(commandsBefore);
     }
   },
@@ -1816,6 +1816,9 @@ it("ModelPresetsSettings saves independent partners, allows related models and r
   const hint = page.getByText(
     "For a second opinion, try a reviewer from a different model family.",
   );
+  const sameModelHint = page.getByText(
+    "The developer model helps review the plan but skips code review.",
+  );
   const automatic = page.getByRole("radio", { name: /Fix automatically/ });
   const manual = page.getByRole("radio", { name: /Let me choose fixes/ });
   await expect.element(automatic).toBeChecked();
@@ -1828,6 +1831,7 @@ it("ModelPresetsSettings saves independent partners, allows related models and r
   await page.getByRole("option", { name: /@Beta/ }).click();
   await userEvent.keyboard("{Escape}");
   await expect.element(hint).toBeVisible();
+  await expect.element(sameModelHint).not.toBeInTheDocument();
   await manual.click();
   await expect.element(manual).toBeChecked();
   expect(app.partnerWrites).toEqual([
@@ -1841,26 +1845,34 @@ it("ModelPresetsSettings saves independent partners, allows related models and r
   await expect.element(page.getByRole("option", { name: /@Astra/ })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
   await page.getByRole("button", { name: "Move @Other up" }).click();
-  await expect.element(reviewer).toHaveTextContent("@Other · @Beta · @Mirror");
+  await expect.element(reviewer).toHaveAttribute("title", "@Other, @Beta, @Mirror");
+  expect([...reviewer.element().querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([
+    "@Other",
+    "@Beta",
+    "@Mirror",
+  ]);
+  await expect.element(sameModelHint).toBeVisible();
   expect(app.partnerWrites.at(-1)).toEqual({
     reviewerPresetId: different.id,
     reviewerPresetIds: [different.id, other.id, sameModel.id],
   });
   await reviewer.click();
   await page.getByRole("option", { name: /@Beta/ }).click();
-  await expect.element(hint).toBeVisible();
+  await expect.element(sameModelHint).toBeVisible();
   await page.getByRole("option", { name: /@Mirror/ }).click();
+  await expect.element(sameModelHint).not.toBeInTheDocument();
   await expect.element(hint).not.toBeInTheDocument();
   await page.getByRole("option", { name: /Auto \(prefer/ }).click();
   await expect.element(hint).not.toBeInTheDocument();
   expect(app.partnerWrites.at(-1)).toEqual({ reviewerPresetId: null, reviewerPresetIds: [] });
   await page.getByRole("option", { name: /@Astra/ }).click();
   await userEvent.keyboard("{Escape}");
-  await expect.element(hint).toBeVisible();
+  await expect.element(sameModelHint).toBeVisible();
   await page.getByRole("button", { name: "Delete preset" }).first().click();
   await expect.element(developer).toHaveTextContent("Auto (current chat model)");
   await expect.element(reviewer).toHaveTextContent("Auto (prefer a different model family)");
   await expect.element(hint).not.toBeInTheDocument();
+  await expect.element(sameModelHint).not.toBeInTheDocument();
   await expect.element(manual).toBeChecked();
 });
 
@@ -1962,7 +1974,7 @@ it("keeps unavailable presets intact and hides edits without settings permission
   const retired = { ...savedPreset, model: "retired-model" };
   {
     await using app = await mountPresetSettings({ presets: [retired] });
-    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
+    await expect.element(page.getByText("Unavailable – retired-model")).toBeVisible();
     await page.getByRole("textbox", { name: "Alias" }).fill("Retired");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(app.writes.at(-1)).toEqual([{ ...retired, alias: "Retired" }]));
@@ -1972,7 +1984,7 @@ it("keeps unavailable presets intact and hides edits without settings permission
     await expect.element(page.getByRole("combobox", { name: "Developer" })).toBeDisabled();
     await expect.element(page.getByRole("radio", { name: /Fix automatically/ })).toBeDisabled();
     await expect.element(page.getByText("@Astra")).toBeVisible();
-    await expect.element(page.getByText("Unavailable · retired-model")).toBeVisible();
+    await expect.element(page.getByText("Unavailable – retired-model")).toBeVisible();
     await expect.element(page.getByText("Read only", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("textbox", { name: "Alias" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Add preset" })).not.toBeInTheDocument();

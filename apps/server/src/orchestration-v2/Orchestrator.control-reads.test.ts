@@ -2783,6 +2783,103 @@ it.effect("rejects thread.create for an existing id", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("creates server-owned subagent lineage only under an active same-project parent", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projectId = ProjectId.make("project:server-subagent");
+    const otherProjectId = ProjectId.make("project:server-subagent-other");
+    const parentId = ThreadId.make("thread:server-subagent-parent");
+    const childId = ThreadId.make("thread:server-subagent-child");
+    const grandchildId = ThreadId.make("thread:server-subagent-grandchild");
+    const archivedId = ThreadId.make("thread:server-subagent-archived");
+    const deletedId = ThreadId.make("thread:server-subagent-deleted");
+    const create = (threadId: ThreadId, project = projectId) =>
+      ({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: project,
+        title: "Server subagent",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        branch: null,
+        worktreePath: null,
+        createdBy: "system",
+        creationSource: "server",
+      }) as const;
+
+    yield* orchestrator.dispatch(create(parentId));
+    const child = {
+      ...create(childId),
+      launchedFrom: { threadId: parentId },
+      subagentOfThreadId: parentId,
+    };
+    yield* orchestrator.dispatch(child);
+    const childThread = yield* projections.getThread(childId);
+    assert.deepEqual(childThread.lineage, {
+      parentThreadId: parentId,
+      relationshipToParent: "subagent",
+      rootThreadId: parentId,
+    });
+    assert.isNull(childThread.forkedFrom);
+    assert.deepEqual(childThread.launchedFrom, { threadId: parentId });
+
+    yield* orchestrator.dispatch({
+      ...create(grandchildId),
+      subagentOfThreadId: childId,
+    });
+    const grandchild = yield* projections.getThread(grandchildId);
+    assert.deepEqual(grandchild.lineage, {
+      parentThreadId: childId,
+      relationshipToParent: "subagent",
+      rootThreadId: parentId,
+    });
+    assert.isNull(grandchild.forkedFrom);
+
+    yield* orchestrator.dispatch(create(archivedId));
+    yield* orchestrator.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive:server-subagent-parent"),
+      threadId: archivedId,
+    });
+    yield* orchestrator.dispatch(create(deletedId));
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete:server-subagent-parent"),
+      threadId: deletedId,
+    });
+
+    for (const [name, parent, project, provenance] of [
+      ["missing", ThreadId.make("thread:missing-parent"), projectId, "server"],
+      ["self", null, projectId, "server"],
+      ["archived", archivedId, projectId, "server"],
+      ["deleted", deletedId, projectId, "server"],
+      ["other-project", parentId, otherProjectId, "server"],
+      ["forged-user", parentId, projectId, "user"],
+      ["forged-actor", parentId, projectId, "agent"],
+      ["forged-source", parentId, projectId, "mcp"],
+    ] as const) {
+      const threadId = ThreadId.make(`thread:server-subagent-refused:${name}`);
+      const command = {
+        ...create(threadId, project),
+        ...(provenance === "user"
+          ? ({ createdBy: "user", creationSource: "web" } as const)
+          : provenance === "agent"
+            ? ({ createdBy: "agent" } as const)
+            : provenance === "mcp"
+              ? ({ creationSource: "mcp" } as const)
+              : {}),
+        subagentOfThreadId: parent ?? threadId,
+      } as const;
+      const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+      assert.ok(Result.isFailure(result), `${name} parent must be rejected`);
+      assert.isNull(yield* orchestrator.getThreadShell(threadId));
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("records a new thread and delegates work without reading the parent's history", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

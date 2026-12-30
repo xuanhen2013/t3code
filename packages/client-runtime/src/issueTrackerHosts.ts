@@ -170,21 +170,21 @@ export function issueTrackerStatus({ cells }: IssueTrackerRow, resolve: M): stri
     const environment = differing.environment.label;
     switch (differing.state) {
       case "connected":
-        return resolve(msg`Mixed · connected on ${{ environment }}`);
+        return resolve(msg`Mixed – connected on ${{ environment }}`);
       case "disconnected":
-        return resolve(msg`Mixed · not connected on ${{ environment }}`);
+        return resolve(msg`Mixed – not connected on ${{ environment }}`);
       case "rejected":
-        return resolve(msg`Mixed · credential rejected on ${{ environment }}`);
+        return resolve(msg`Mixed – credential rejected on ${{ environment }}`);
       case "missing":
-        return resolve(msg`Mixed · not available on ${{ environment }}`);
+        return resolve(msg`Mixed – not available on ${{ environment }}`);
       case "checking":
         return resolve(msg`Checking ${{ environment }}…`);
       case "failed":
-        return resolve(msg`Mixed · couldn't check ${{ environment }}`);
+        return resolve(msg`Mixed – couldn't check ${{ environment }}`);
     }
   }
   return resolve(
-    msg`Mixed · connected on ${{ count: cells.filter(({ state }) => state === "connected").length }} of ${{ total: cells.length }}`,
+    msg`Mixed – connected on ${{ count: cells.filter(({ state }) => state === "connected").length }} of ${{ total: cells.length }}`,
   );
 }
 

@@ -46,9 +46,11 @@ describe("fileLinkLabelParts", () => {
     },
   ])("finds the name and lines in the label of $file", ({ file, folder, parts }) => {
     const label = fileLinkLabel(file, new Map(folder ? [[file.path, folder]] : []));
-    expect(fileLinkLabelParts(label).map((part) => label.slice(part.start, part.end))).toEqual(
-      parts,
-    );
+    for (const candidate of [label, label.replaceAll(" – ", " · ")]) {
+      expect(
+        fileLinkLabelParts(candidate).map((part) => candidate.slice(part.start, part.end)),
+      ).toEqual(parts);
+    }
   });
 });
 

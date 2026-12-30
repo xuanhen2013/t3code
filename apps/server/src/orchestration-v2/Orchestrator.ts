@@ -5408,6 +5408,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    const parent =
+      command.subagentOfThreadId === undefined
+        ? null
+        : yield* findThread(command.subagentOfThreadId);
+    if (command.subagentOfThreadId !== undefined) {
+      if (
+        command.creationSource !== "server" ||
+        command.createdBy !== "system" ||
+        !parent ||
+        parent.deletedAt !== null ||
+        parent.archivedAt !== null ||
+        parent.projectId !== command.projectId ||
+        command.workflowRun !== undefined ||
+        command.linkOrigin !== undefined ||
+        command.importedNativeThread !== undefined ||
+        command.group !== undefined
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "A server subagent requires an active parent in the same project.",
+        });
+      }
+      yield* refuseAboveDispatchModeLimit(command, command.threadId, command);
+    }
+
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
@@ -5467,16 +5493,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
       // Only stamped work names a remote parent, so a client cannot claim one.
-      ...(command.linkOrigin !== undefined && command.delegatedFrom !== undefined
-        ? { delegatedFrom: command.delegatedFrom }
-        : command.launchedFrom === undefined
-          ? {}
-          : { launchedFrom: command.launchedFrom }),
+      ...(parent !== null
+        ? { launchedFrom: { threadId: parent.id } }
+        : command.linkOrigin !== undefined && command.delegatedFrom !== undefined
+          ? { delegatedFrom: command.delegatedFrom }
+          : command.launchedFrom === undefined
+            ? {}
+            : { launchedFrom: command.launchedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       lineage: {
-        parentThreadId: null,
-        relationshipToParent: null,
-        rootThreadId: command.threadId,
+        parentThreadId: parent?.id ?? null,
+        relationshipToParent: parent ? "subagent" : null,
+        rootThreadId: parent?.lineage.rootThreadId ?? command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
       },
       forkedFrom: null,
@@ -12697,6 +12725,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       child.lineage.relationshipToParent !== "subagent" ||
       parentThreadId === null ||
+      child.forkedFrom?.type !== "node" ||
       (command.notification === undefined &&
         command.createdBy !== "user" &&
         command.usageLimitContinuationOfRunId === undefined &&
@@ -12730,16 +12759,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runStatuses: ["preparing", "starting", "running", "waiting"],
         includeLatestExecutedRun: true,
         subagentIds: [
-          ...(child.forkedFrom?.type === "node" ? [child.forkedFrom.nodeId] : []),
+          child.forkedFrom.nodeId,
           ...(answeredTaskId === undefined ? [] : [answeredTaskId]),
         ],
       })
       .pipe(mapDispatchError(command));
+    const originalId = child.forkedFrom.nodeId;
     const original = parent.subagents.find(
       (task) =>
-        task.origin === "app_owned" &&
-        task.childThreadId === child.id &&
-        task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
+        task.origin === "app_owned" && task.childThreadId === child.id && task.id === originalId,
     );
     if (original === undefined || original.result === null) return;
     // A follow-up that a child run names always ends with a result, so one still missing its
@@ -21226,6 +21254,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    // Serialize with parent archival/deletion. A child never creates or joins a launcher group.
+    if (command.type === "thread.create" && command.subagentOfThreadId !== undefined) {
+      return yield* command.subagentOfThreadId === command.threadId ||
+      (yield* findThread(command.threadId)) !== null
+        ? dispatch
+        : threadDispatch.withLock(command.subagentOfThreadId, dispatch);
+    }
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(

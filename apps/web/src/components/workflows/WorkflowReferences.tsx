@@ -196,7 +196,7 @@ export function WorkflowReferencePanel({
         <span>{reference.kind}</span>
         {reference.state === null ? null : (
           <>
-            <span aria-hidden>·</span>
+            <span aria-hidden>–</span>
             <span>{reference.state}</span>
           </>
         )}

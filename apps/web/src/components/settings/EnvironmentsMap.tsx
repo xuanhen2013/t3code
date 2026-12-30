@@ -2106,7 +2106,7 @@ const FleetScene = memo(function FleetScene({
                         )}`
                       : first.health.kind === "reachable" && first.health.expiresInDays === null
                         ? m(accessConfig[first.link.access].label)
-                        : `${m(accessConfig[first.link.access].label)} · ${healthLabel(first.health, gt)}`}
+                        : `${m(accessConfig[first.link.access].label)} – ${healthLabel(first.health, gt)}`}
                   </span>
                 )}
               </span>
@@ -2148,7 +2148,7 @@ const FleetScene = memo(function FleetScene({
           );
         }
         if (node.kind === "connect") {
-          const status = `${gt`Not added`} · ${connectAvailabilityText(node.availability, gt)}`;
+          const status = `${gt`Not added`} – ${connectAvailabilityText(node.availability, gt)}`;
           return (
             <button
               key={node.id}

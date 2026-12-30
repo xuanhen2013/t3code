@@ -9,6 +9,7 @@ import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
 import * as TaskLoopStore from "./TaskLoopStore.ts";
 import { hasChildWork } from "./TaskLoopSubtasks.ts";
+import { closeReviewPanel } from "./TaskLoopReview.ts";
 import { transition } from "./TaskLoopState.ts";
 
 function terminal(run: TaskLoopRun, status: OrchestrationV2Run["status"]) {
@@ -68,6 +69,14 @@ export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
 const reconcile = Effect.fn("TaskLoopReactor.reconcile")(function* (run: TaskLoopRun) {
   const agents = yield* TaskLoopAgents.TaskLoopAgents;
   const store = yield* TaskLoopStore.TaskLoopStore;
+  if (run.phase === "challenging" || run.phase === "reviewing") {
+    yield* agents.recoverReviewers(run);
+    run = { ...run, reviewPanel: closeReviewPanel(run) };
+    if (run.phase === "challenging") {
+      yield* store.save(yield* transition(run, "paused", "restart_interrupted"), run.revision);
+      return;
+    }
+  }
   if (run.phase === "checking" || run.phase === "reviewing" || run.phase === "delivering") {
     const manifest = yield* store.manifest(run.id);
     if (manifest && run.phase === "delivering" && run.latestSnapshot) {

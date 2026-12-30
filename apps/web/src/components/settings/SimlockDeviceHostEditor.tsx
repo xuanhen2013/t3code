@@ -192,7 +192,7 @@ export function SimlockDeviceHostEditor(props: {
                   hostId={props.isNew ? null : props.host.id}
                   gatewayUrl={checkUrl}
                   label={
-                    several ? gt`Agent token · ${{ label: environment.label }}` : gt`Agent token`
+                    several ? gt`Agent token – ${{ label: environment.label }}` : gt`Agent token`
                   }
                   token={tokens.get(environment.environmentId) ?? { kind: "cleared" }}
                   saved={savedValue(environment)}

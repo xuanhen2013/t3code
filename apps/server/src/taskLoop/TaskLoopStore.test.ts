@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -99,6 +100,61 @@ describe("TaskLoopStore", () => {
         code: "revision_conflict",
       });
     }).pipe(withStore, Effect.provide(layerConfig)),
+  );
+
+  it.effect("persists running review threads, independent completion and a skipped author", () =>
+    Effect.gen(function* () {
+      const first = { instanceId: ProviderInstanceId.make("reviewer-a"), model: "model-a" };
+      const second = { instanceId: ProviderInstanceId.make("reviewer-b"), model: "model-b" };
+      const author = { instanceId: ProviderInstanceId.make("author"), model: "author-model" };
+      const panel = [
+        {
+          selection: first,
+          stage: "review",
+          status: "running",
+          threadId: ThreadId.make("review-a"),
+        },
+        {
+          selection: second,
+          stage: "review",
+          status: "running",
+          threadId: ThreadId.make("review-b"),
+        },
+        { selection: author, stage: "review", status: "skipped", skipReason: "same_as_developer" },
+      ] as const;
+      const initial: TaskLoopRun = {
+        ...run("panel-progress", { phase: "reviewing", statusReason: { code: "reviewing" } }),
+        reviewPanel: panel,
+      };
+
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          yield* store.save(initial, 0);
+        }),
+      );
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* TaskLoopStore.TaskLoopStore;
+          const restored = (yield* store.get(initial.id))!;
+          expect(restored.reviewPanel).toEqual(panel);
+          const next: TaskLoopRun = {
+            ...restored,
+            revision: restored.revision + 1,
+            reviewPanel: [{ ...panel[0], status: "succeeded" }, panel[1], panel[2]],
+          };
+          yield* store.save(next, restored.revision);
+        }),
+      );
+      const restored = yield* withStore(
+        Effect.flatMap(TaskLoopStore.TaskLoopStore, (store) => store.get(initial.id)),
+      );
+      expect(restored?.reviewPanel).toEqual([
+        { ...panel[0], status: "succeeded" },
+        panel[1],
+        panel[2],
+      ]);
+    }).pipe(Effect.provide(layerConfig)),
   );
 
   it.effect("locks the canonical workspace and releases it when development stops", () =>

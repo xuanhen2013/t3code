@@ -527,16 +527,16 @@ function LimitRow({
           const spend = creditUsageText(memberWindow, m);
           if (!spend || accounts === 1) return spend;
           const name = account.displayName ?? account.email;
-          return name ? `${name.includes("@") ? accountInitials(name) : name} · ${spend}` : spend;
+          return name ? `${name.includes("@") ? accountInitials(name) : name} – ${spend}` : spend;
         })
       : [creditUsageText(window, m)]),
     pace && timeLeft !== null
-      ? `${m(PACE_LABEL[pace])} · ${gt`${{ timeLeft }}% of the window left`}`
+      ? `${m(PACE_LABEL[pace])} – ${gt`${{ timeLeft }}% of the window left`}`
       : null,
     reset
       ? accounts > 1 && next
-        ? gt`+${{ percent: next.restoresPercent }}% in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
-        : gt`Resets in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
+        ? gt`+${{ percent: next.restoresPercent }}% in ${{ duration: reset.duration }} – ${{ time: reset.time }}`
+        : gt`Resets in ${{ duration: reset.duration }} – ${{ time: reset.time }}`
       : null,
     sourceLabels.length > 0 ? gt`From ${{ sources: sourceLabels.join(", ") }}` : null,
   ].filter((detail) => detail !== null);
@@ -550,7 +550,7 @@ function LimitRow({
       ? gt`${{ label: window.label }}: ${{ left }}% left across ${{ accounts }} accounts`
       : gt`${{ label: window.label }}: ${{ left }}% left`;
   const ariaValue = showUsed ? gt`${{ used: displayed }}% used` : gt`${{ left }}% left`;
-  const wide = member !== undefined || window.label.length > 9 || window.label.includes("·");
+  const wide = member !== undefined || window.label.length > 9 || /[\u00b7–]/.test(window.label);
   return (
     <Tooltip>
       <TooltipTrigger

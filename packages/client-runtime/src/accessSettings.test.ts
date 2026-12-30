@@ -59,7 +59,7 @@ describe("scopedSwitch", () => {
       [target("mac", true), target("mini", true), target("hetzner-1", false)],
       mSource,
     );
-    expect(state).toMatchObject({ value: false, note: "Mixed · off on hetzner-1" });
+    expect(state).toMatchObject({ value: false, note: "Mixed – off on hetzner-1" });
     expect(names(state.writes(true))).toEqual(["hetzner-1"]);
   });
 

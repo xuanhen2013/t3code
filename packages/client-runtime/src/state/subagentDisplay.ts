@@ -68,7 +68,7 @@ export function summarizeSubagentStatuses(
   return (Object.keys(counts) as Array<keyof typeof counts>)
     .filter((key) => counts[key] > 0)
     .map((key) => resolve(SUBAGENT_STATUS_COUNTS[key]({ count: counts[key] })))
-    .join(" · ");
+    .join(" – ");
 }
 
 export function formatSubagentDisplayTitle(title: string): string {

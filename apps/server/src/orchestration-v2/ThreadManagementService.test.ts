@@ -136,7 +136,7 @@ const makeLayer = (options?: {
 };
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
-  const command: OrchestrationV2Command = {
+  const command: OrchestrationV2Command & { readonly subagentOfThreadId: ThreadId } = {
     type: "thread.create",
     createdBy: "agent",
     creationSource: "mcp",
@@ -161,6 +161,8 @@ it("stamps authoritative provenance on commands that create threads or messages"
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
     },
+    launchedFrom: { threadId: ThreadId.make("thread:forged-launcher") },
+    subagentOfThreadId: ThreadId.make("thread:forged-parent"),
     initialMessage: {
       messageId: MessageId.make("message:thread-management:forged"),
       text: "Forged",
@@ -182,6 +184,8 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("reviewPullRequest");
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
+  expect(stamped).not.toHaveProperty("launchedFrom");
+  expect(stamped).not.toHaveProperty("subagentOfThreadId");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
 });

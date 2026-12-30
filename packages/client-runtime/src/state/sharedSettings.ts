@@ -94,7 +94,7 @@ export function projectToolApprovals(
         return {
           approval,
           environmentId: environment.environmentId,
-          detail: [checkout ?? approval.projectId, provider, environment.label].join(" · "),
+          detail: [checkout ?? approval.projectId, provider, environment.label].join(" – "),
         };
       }),
   );

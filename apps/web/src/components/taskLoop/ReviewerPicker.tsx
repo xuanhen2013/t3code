@@ -1,5 +1,15 @@
+import { presetsShareModelOrProvider } from "@t3tools/client-runtime/provider-models";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
+import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import type { ModelPreset } from "@t3tools/contracts/settings";
-import { reviewerPresets, type TaskLoopConfigPatch } from "@t3tools/contracts/taskLoop";
+import {
+  reviewerPresets,
+  taskLoopModelName,
+  type TaskLoopConfigPatch,
+} from "@t3tools/contracts/taskLoop";
 import { useGT } from "gt-react";
 import { ArrowUpIcon, LockKeyholeIcon } from "lucide-react";
 import { composerFloatingLayerProps } from "../chat/composerEventScope";
@@ -118,5 +128,57 @@ export function ReviewerPicker({
         </div>
       )}
     </div>
+  );
+}
+
+export function ReviewerHint({
+  presets,
+  config,
+  environmentId,
+  current,
+}: {
+  presets: readonly ModelPreset[];
+  config: TaskLoopConfigPatch;
+  environmentId: EnvironmentId;
+  current?: ModelSelection | undefined;
+}) {
+  const gt = useGT();
+  const providers =
+    useEnvironmentProvidersIgnoringCheckedAt().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const instances = useEnvironmentSettings(environmentId, (settings) => settings.providerInstances);
+  const developer = presets.find((preset) => preset.id === config.developerPresetId);
+  const { reviewerPresetIds } = reviewerPresets(config);
+  const reviewers = presets.filter((preset) => reviewerPresetIds.includes(preset.id));
+  const canonical = (instanceId: ModelSelection["instanceId"], model: string) => {
+    const provider = providers.find((entry) => entry.instanceId === instanceId);
+    const available = provider?.models.find(
+      (entry) => entry.slug === model || entry.aliases?.includes(model),
+    );
+    return taskLoopModelName(available?.slug ?? model);
+  };
+  const author = developer
+    ? canonical(developer.providerInstanceId, developer.model)
+    : !config.developerPresetId && current
+      ? canonical(current.instanceId, current.model)
+      : null;
+  const same = reviewers.some(
+    (preset) => canonical(preset.providerInstanceId, preset.model) === author,
+  );
+  if (
+    !same &&
+    !(
+      developer &&
+      reviewers.some((preset) =>
+        presetsShareModelOrProvider(developer, preset, providers, instances),
+      )
+    )
+  )
+    return null;
+  return (
+    <p role="status" className="text-xs text-muted-foreground">
+      {same
+        ? gt`The developer model helps review the plan but skips code review.`
+        : gt`For a second opinion, try a reviewer from a different model family.`}
+    </p>
   );
 }

@@ -319,7 +319,7 @@ const instanceName = ({ instanceId, driver, explicitInstance }: ProviderInstance
   });
 
 /**
- * "Claude" for a provider's only account, else "Claude · Work". The grid's column is narrow, so it
+ * "Claude" for a provider's only account, else "Claude – Work". The grid's column is narrow, so it
  * leads with the part that tells the accounts apart: `account`, with `provider` under it.
  */
 function accountName(
@@ -337,7 +337,7 @@ function accountName(
   const own = alone ? undefined : names.find((name) => name !== provider);
   if (own === undefined) return { name: provider };
   if (!own.toLowerCase().startsWith(provider.toLowerCase())) {
-    return { name: `${provider} · ${own}`, account: own, provider };
+    return { name: `${provider} – ${own}`, account: own, provider };
   }
   const rest = /^[\s·:–—-]+(\S.*)$/u.exec(own.slice(provider.length))?.[1];
   return rest === undefined ? { name: own } : { name: own, account: rest, provider };
@@ -435,7 +435,7 @@ function accountRows(
       grid:
         account === undefined
           ? undefined
-          : { name: account, detail: [provider, detail].filter(Boolean).join(" · ") },
+          : { name: account, detail: [provider, detail].filter(Boolean).join(" – ") },
       states,
       added: new Set(match.cells.map(({ environment }) => environment.environmentId)),
       driver: first.instance.driver,
@@ -545,7 +545,7 @@ export function providerCellNote(cell: ProviderCell, resolve: M): ProviderNote {
     text:
       enablementNote === undefined || dot === "warning" || dot === "danger"
         ? says
-        : `${says} · ${enablementNote}`,
+        : `${says} – ${enablementNote}`,
   };
 }
 

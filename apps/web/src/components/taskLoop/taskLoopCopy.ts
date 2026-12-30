@@ -22,7 +22,7 @@ export const taskLoopReason = {
   preset_missing: msg("Choose an existing model preset."),
   provider_unavailable: msg("Connect the selected provider to continue."),
   model_unavailable: msg("Choose an available model."),
-  isolation_unavailable: msg("No reviewer can run without tools. Choose a different preset."),
+  isolation_unavailable: msg("No read-only reviewer is available. Choose another preset."),
   invalid_output: msg("The reviewer returned an invalid plan. Try again."),
   challenge_timeout: msg("The requirements review timed out. Try again."),
   challenge_failed: msg("The requirements review failed. Check the reviewer."),

@@ -86,7 +86,7 @@ export function buildProjectSearchItems(
         <span className="truncate">
           {metadata.environmentLabels.map((label, index) => (
             <Fragment key={label}>
-              {index > 0 ? " · " : null}
+              {index > 0 ? " – " : null}
               <bdi dir={textDirection(label)}>{label}</bdi>
             </Fragment>
           ))}

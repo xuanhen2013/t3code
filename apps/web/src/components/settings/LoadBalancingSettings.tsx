@@ -46,7 +46,7 @@ function summarizeLoadPreferences(
       ? []
       : [resolve(summaryLabels[preference]({ environment: environment.label }))];
   });
-  return parts.length === 0 ? null : parts.join(" · ");
+  return parts.length === 0 ? null : parts.join(" – ");
 }
 
 export function LoadBalancingSettings({

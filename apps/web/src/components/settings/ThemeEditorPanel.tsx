@@ -1279,13 +1279,13 @@ export function ThemeEditorPanel({
           {isMinimized ? null : (
             <p className="truncate text-xs text-muted-foreground">
               {isInspecting
-                ? gt`Select an element · Esc to cancel`
+                ? gt`Select an element – Esc to cancel`
                 : selectedRole
                   ? gt`${{
                       label: isAdvanced
                         ? themeEditorRoleLabel(selectedRole, messages)
                         : getThemeRoleLabel(selectedRole, messages),
-                    }} · ${plural(
+                    }} – ${plural(
                       { count: usageCount ?? 0 },
                       {
                         one: part`${{ count: usageCount ?? 0 }} use`,

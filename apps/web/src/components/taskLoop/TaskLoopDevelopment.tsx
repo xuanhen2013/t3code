@@ -8,7 +8,8 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { fileDisplayName, isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CircleIcon, XIcon } from "lucide-react";
-import { use } from "react";
+import type { TaskLoopReviewReceipt } from "@t3tools/contracts/taskLoop";
+import { use, type ReactNode } from "react";
 import {
   useAssistantMessageText,
   useQuietThreadShell,
@@ -114,16 +115,54 @@ function DevelopmentRow({
   else if (status === "cancelled") detail = gt`Cancelled`;
   else if (code === "preparing_workspace") detail = gt`Preparing a separate workspace…`;
   else if (status === "pending") detail = gt`Waiting`;
-  else if (threadId) detail = <LiveActivity plan={plan} threadId={threadId} />;
-  else detail = gt`Waiting for the model to respond…`;
-  const name = child ? child.name : development.lead;
+  return (
+    <AgentRow
+      plan={plan}
+      threadId={threadId}
+      name={child ? child.name : development.lead}
+      title={child?.title}
+      marker={!!child}
+      status={status}
+      issue={!!issue}
+      detail={detail}
+    />
+  );
+}
+
+function AgentRow({
+  plan,
+  threadId,
+  name,
+  title,
+  marker,
+  status,
+  issue,
+  detail,
+}: {
+  plan: TaskPlan;
+  threadId: ThreadId | null | undefined;
+  name: string | null | undefined;
+  title?: string | undefined;
+  marker: boolean;
+  status: string | null;
+  issue: boolean;
+  detail: ReactNode;
+}) {
+  const gt = useGT();
+  const activity =
+    detail ??
+    (threadId ? (
+      <LiveActivity plan={plan} threadId={threadId} />
+    ) : (
+      gt`Waiting for the model to respond…`
+    ));
   return (
     <div className="flex min-w-0 items-center gap-2">
-      {child && (
+      {marker && (
         <span aria-hidden="true" className="flex w-3 shrink-0 justify-center">
           {issue ? (
             <XIcon className="size-3.5 text-destructive-foreground" />
-          ) : status === "completed" ? (
+          ) : status === "completed" || status === "succeeded" ? (
             <CheckIcon className="size-3.5 text-success-foreground" />
           ) : status === "running" ? (
             <span className="size-1.5 rounded-full bg-info" />
@@ -134,17 +173,23 @@ function DevelopmentRow({
       )}
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
         <span className="flex min-w-0 max-w-full items-baseline gap-1.5">
-          {child && (
+          {title && (
             <SharedTooltipTrigger
-              label={child.title}
+              label={title}
               render={<span className="truncate font-medium text-foreground" />}
             >
-              {child.title}
+              {title}
             </SharedTooltipTrigger>
           )}
           {name && <bdi className="max-w-full truncate">{name}</bdi>}
         </span>
-        <span className="min-w-0 flex-1 basis-40 truncate">
+        <span
+          className={
+            status === "skipped"
+              ? "min-w-0 flex-1 basis-40 wrap-anywhere"
+              : "min-w-0 flex-1 basis-40 truncate"
+          }
+        >
           {issue && typeof detail === "string" ? (
             <SharedTooltipTrigger
               label={detail}
@@ -153,7 +198,7 @@ function DevelopmentRow({
               {detail}
             </SharedTooltipTrigger>
           ) : (
-            detail
+            activity
           )}
         </span>
       </div>
@@ -185,6 +230,57 @@ export function DevelopmentRows({
         <DevelopmentRow key={child.id} plan={plan} development={development} child={child} />
       ))}
       {!parallel && <DevelopmentRow plan={plan} development={development} />}
+    </div>
+  );
+}
+
+type Reviewer = Omit<TaskLoopReviewReceipt, "stage" | "status"> & {
+  name: string;
+  status: TaskLoopReviewReceipt["status"] | null;
+  count?: number;
+};
+
+export function ReviewerRows({ plan, members }: { plan: TaskPlan; members: readonly Reviewer[] }) {
+  const gt = useGT();
+  return (
+    <div className="min-w-0 space-y-0.5">
+      {members.map(({ selection, name, status, threadId, skipReason, count }) => {
+        let detail;
+        if (status === "skipped") {
+          switch (skipReason) {
+            case "same_as_developer":
+              detail = gt`Same as the developer model, skipped`;
+              break;
+            case "permission_denied":
+              detail = gt`Permission denied, skipped`;
+              break;
+            case "provider_unavailable":
+              detail = gt`Provider unavailable, skipped`;
+              break;
+            case "model_unavailable":
+              detail = gt`Model unavailable, skipped`;
+              break;
+            default:
+              detail = gt`Skipped`;
+          }
+        } else if (status === "timed_out") detail = gt`Timed out`;
+        else if (status === "failed") detail = gt`Failed`;
+        else if (count) detail = gt`Findings: ${{ count }}`;
+        else if (status === "succeeded") detail = gt`Completed`;
+        else if (!status) detail = gt`Waiting`;
+        return (
+          <AgentRow
+            key={JSON.stringify(selection)}
+            plan={plan}
+            threadId={threadId}
+            name={name}
+            status={status}
+            marker
+            issue={status === "failed" || status === "timed_out"}
+            detail={detail}
+          />
+        );
+      })}
     </div>
   );
 }

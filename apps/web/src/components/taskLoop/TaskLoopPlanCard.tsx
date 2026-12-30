@@ -27,7 +27,10 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { TaskLoopPlanContext, type TaskPlan } from "./TaskLoopPlanState";
 import { RecipePopover, presetName } from "./TaskLoopRecipe";
 import { Consensus, ReviewPanel } from "./ReviewPanel";
-import { taskLoopReviewers } from "@t3tools/client-runtime/state/taskLoopPresentation";
+import {
+  taskLoopHasPlanProgress,
+  taskLoopReviewers,
+} from "@t3tools/client-runtime/state/taskLoopPresentation";
 import { TaskPlanMarkdown } from "./TaskPlanMarkdown";
 import { cardLabel, taskLoopReason } from "./taskLoopCopy";
 
@@ -493,7 +496,7 @@ export function TaskLoopPlanCard() {
   const gt = useGT();
   if (!plan) return null;
   if (plan.run.phase === "challenging") {
-    if ((plan.run.reviewerSelections?.length ?? 0) > 1) return null;
+    if (taskLoopHasPlanProgress(plan.run)) return null;
     return (
       <div className="chat-content-lane py-2">
         <PlanAnalysis plan={plan} />

@@ -288,7 +288,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
             <SharedTooltipTrigger render={<span />} label={expiresAbsolute}>
               {formatExpiresInLabel(pairingLink.expiresAt, nowMs, m)}
             </SharedTooltipTrigger>
-            <span aria-hidden> · </span>
+            <span aria-hidden> – </span>
             <AccessScopeSummary scopes={pairingLink.scopes} label={gt`Pairing link scopes`} />
           </p>
           {mayBeUsed ? (

@@ -9,7 +9,7 @@ import { useGT, useMessages } from "gt-react";
 import { CheckIcon, CircleAlertIcon, CircleIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "~/lib/utils";
-import { DevelopmentRows } from "./TaskLoopDevelopment";
+import { DevelopmentRows, ReviewerRows } from "./TaskLoopDevelopment";
 import type { TaskPlan } from "./TaskLoopPlanState";
 import { taskLoopReason } from "./taskLoopCopy";
 
@@ -93,7 +93,8 @@ function PlanStep({ plan }: { plan: TaskPlan }) {
       : direct
         ? gt`Started directly from your request`
         : gt`Confirmed`;
-  const reviewers = checking ? panel.selected : panel.entries;
+  const native = panel.entries.some((member) => member.threadId || member.status === "skipped");
+  const reviewers = native ? [] : checking ? panel.selected : panel.entries;
   return (
     <Step
       label={label}
@@ -111,7 +112,9 @@ function PlanStep({ plan }: { plan: TaskPlan }) {
           ))}
         </>
       }
-    />
+    >
+      {native && <ReviewerRows plan={plan} members={panel.entries} />}
+    </Step>
   );
 }
 
@@ -170,6 +173,7 @@ function ReviewStep({ plan, review }: { plan: TaskPlan; review: Review }) {
       ? null
       : run.statusReason.code;
   const panel = taskLoopReviewProgress(run, recipe.presets);
+  const native = panel.some((member) => member.threadId || member.status === "skipped");
   const reviewing = run.phase === "reviewing";
   const failed = code === "review_failed" || code === "review_timeout";
   const skipped = run.phase === "completed" && code === "development_completed";
@@ -204,28 +208,31 @@ function ReviewStep({ plan, review }: { plan: TaskPlan; review: Review }) {
       detail={
         <>
           {!showResults && <span>{fallback}</span>}
-          {panel.map(({ selection, name, status, count }) => {
-            let result = fallback;
-            if (status === "timed_out" || status === "failed")
-              result = hasResults ? gt`No response (using other reviews)` : gt`No response`;
-            else if (count) result = gt`Findings: ${{ count }}`;
-            else if (status === "succeeded" && !attention) result = gt`Passed`;
-            return (
-              <span
-                key={JSON.stringify(selection)}
-                className="inline-flex flex-wrap items-baseline gap-x-1.5 rounded bg-accent px-1.5 text-2xs text-foreground/75"
-              >
-                <bdi className="font-medium">{name}</bdi>
-                {showResults && <span className="text-muted-foreground">{result}</span>}
-              </span>
-            );
-          })}
+          {!native &&
+            panel.map(({ selection, name, status, count }) => {
+              let result = fallback;
+              if (status === "timed_out" || status === "failed")
+                result = hasResults ? gt`No response (using other reviews)` : gt`No response`;
+              else if (count) result = gt`Findings: ${{ count }}`;
+              else if (status === "succeeded" && !attention) result = gt`Passed`;
+              return (
+                <span
+                  key={JSON.stringify(selection)}
+                  className="inline-flex flex-wrap items-baseline gap-x-1.5 rounded bg-accent px-1.5 text-2xs text-foreground/75"
+                >
+                  <bdi className="font-medium">{name}</bdi>
+                  {showResults && <span className="text-muted-foreground">{result}</span>}
+                </span>
+              );
+            })}
           {!!fixes && (
             <span className="tabular-nums">{gt`Automatic fixes: ${{ count: fixes }}`}</span>
           )}
         </>
       }
-    />
+    >
+      {native && <ReviewerRows plan={plan} members={panel} />}
+    </Step>
   );
 }
 

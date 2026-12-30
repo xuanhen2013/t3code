@@ -85,7 +85,7 @@ export function projectCloneProgressSummary(
   // The detail carries git's last transfer speed, which a stall makes a lie.
   if (snapshot.stalled) parts.push(resolve(msg({ context: "git clone progress" })`Stalled`));
   else if (snapshot.detail) parts.push(snapshot.detail);
-  return parts.join(" · ");
+  return parts.join(" – ");
 }
 
 /** @public */

@@ -209,7 +209,7 @@ function UserFileCard({
             <T>Sending…</T>
           ) : (
             <>
-              {!pastedText && `${extension} · `}
+              {!pastedText && `${extension} – `}
               {formatBytes(file.sizeBytes)}
             </>
           )}
@@ -1479,9 +1479,9 @@ function UserMessageDeliveryMarker({ row }: { row: Extract<TimelineRow, { kind: 
     >
       <Redo2Icon aria-hidden="true" className="size-3" />
       {unread
-        ? gt`Steer · waiting to be read`
+        ? gt`Steer – waiting to be read`
         : gt({ context: "noun, a message that steers the running turn" })`Steer`}
-      {problem ? <span aria-hidden="true">·</span> : null}
+      {problem ? <span aria-hidden="true">–</span> : null}
       {problem}
     </SharedTooltipTrigger>
   );
