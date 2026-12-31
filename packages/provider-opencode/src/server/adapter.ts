@@ -822,7 +822,13 @@ export function openCodePermissionRules(
     pattern: name,
     action: "deny" as const,
   }));
-  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  const rules = openCodeRuntimePermissionRules(runtimePolicy);
+  if (runtimePolicy.readOnlyReview)
+    rules.push(
+      { permission: "task", pattern: "*", action: "deny" },
+      { permission: "t3-code_t3_submit_output", pattern: "*", action: "allow" },
+    );
+  return [...rules, ...skillRules];
 }
 
 function openCodeRuntimePermissionRules(
@@ -833,10 +839,11 @@ function openCodeRuntimePermissionRules(
   const rawApprovalPolicy = runtimePolicy.approvalPolicy;
   const approvalPolicy = nonEmptyString(rawApprovalPolicy);
   const requiresApproval =
-    approvalPolicy === undefined
+    !runtimePolicy.readOnlyReview &&
+    (approvalPolicy === undefined
       ? (typeof rawApprovalPolicy === "object" && rawApprovalPolicy !== null) ||
         runtimePolicy.runtimeMode !== "full-access"
-      : approvalPolicy !== "never";
+      : approvalPolicy !== "never");
   const externallySandboxed = sandboxType === "externalSandbox";
   const dangerFullAccess = sandboxType === "dangerFullAccess";
   const implicitFullAccess =
@@ -5523,6 +5530,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
               }
               if (pending.question !== undefined) {
+                if (requestInput.decision === "decline" || requestInput.decision === "cancel") {
+                  const params = { requestID: pending.nativeRequestId };
+                  yield* sdkCall("question.reject", params, (signal) =>
+                    client.question.reject(params, { signal }),
+                  ).pipe(Effect.timeout("10 seconds"));
+                  return;
+                }
                 if (requestInput.answers === undefined) {
                   return yield* protocolError(
                     `OpenCode question request ${requestInput.requestId} requires answers`,

@@ -1744,6 +1744,103 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 });
 
 describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mode", () => {
+  it.effect.each([
+    { permission: "--permission-mode bypassPermissions", allowed: "allowedTools", managed: false },
+    { permission: "--dangerously-skip-permissions", allowed: "allowed-tools", managed: false },
+    { permission: "--permission-mode bypassPermissions", allowed: "allowedTools", managed: true },
+  ] as const)(
+    "keeps a system review read-only with $allowed and managed MCP=$managed",
+    ({ permission, allowed, managed }) =>
+      Effect.gen(function* () {
+        const launchArgs = [
+          permission,
+          "--tools Bash",
+          `--${allowed} Write`,
+          "--mcp-config /tmp/other-mcp.json",
+          "--chrome",
+          "--allow-dangerously-skip-permissions",
+          "--verbose",
+        ].join(" ");
+        const runtimePolicy = {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          sandboxPolicy: { type: "readOnly" },
+          approvalPolicy: "on-request",
+          readOnlyReview: true,
+        } as const;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const h = yield* makeClaudeHarness({
+          runtimePolicy,
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
+          fileSystem: {
+            ...fileSystem,
+            exists: (file) =>
+              /[/\\]managed-mcp\.json$/.test(file)
+                ? Effect.succeed(managed)
+                : fileSystem.exists(file),
+          },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, {
+            tools: {
+              servers: [
+                {
+                  name: "github",
+                  transport: { type: "stdio", command: "unused", args: [], env: [] },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "review",
+            },
+          }),
+        );
+        yield* h.startTurn("Review the changes.");
+        const options = h.claude.latestOptions();
+        assert.equal(options?.permissionMode, "plan");
+        assert.deepEqual(options?.tools, ["Read", "Glob", "Grep"]);
+        assert.isFunction(options?.canUseTool);
+        assert.isUndefined(options?.allowDangerouslySkipPermissions);
+        assert.isUndefined(options?.extraArgs?.["permission-mode"]);
+        assert.isUndefined(options?.extraArgs?.["dangerously-skip-permissions"]);
+        for (const flag of [
+          "tools",
+          allowed,
+          "mcp-config",
+          "chrome",
+          "allow-dangerously-skip-permissions",
+        ]) {
+          assert.notProperty(options?.extraArgs ?? {}, flag);
+        }
+        assert.property(options?.extraArgs ?? {}, "verbose");
+        assert.include(options?.allowedTools ?? [], "mcp__t3-code__t3_submit_output");
+        assert.notInclude(options?.allowedTools ?? [], "Write");
+        assert.notInclude(options?.allowedTools ?? [], "mcp__t3-code__*");
+        assert.isFalse(
+          (options?.allowedTools ?? []).some((tool) => tool.startsWith("mcp__github__")),
+        );
+        assert.deepEqual(Object.keys(options?.mcpServers ?? {}), ["t3-code"]);
+        assert.equal(options?.strictMcpConfig, managed ? undefined : true);
+
+        const ordinary = ClaudeAdapter.makeClaudeQueryOptions({
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          nativeThreadId: "ordinary-launch-flags",
+          resume: false,
+          cwd: "/workspace",
+          settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs },
+        });
+        for (const flag of [
+          "tools",
+          allowed,
+          "mcp-config",
+          "chrome",
+          "allow-dangerously-skip-permissions",
+        ]) {
+          assert.property(ordinary.extraArgs ?? {}, flag);
+        }
+        assert.isUndefined(ordinary.strictMcpConfig);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it("marks asks that full access could not auto-allow and strips ANSI from the CLI's reason", () => {
     const presentation = ClaudeAdapter.claudeApprovalPresentation({
       permissionMode: "bypassPermissions",

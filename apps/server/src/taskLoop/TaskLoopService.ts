@@ -365,7 +365,7 @@ const make = Effect.gen(function* () {
     );
     const options = draft ? { challengeDraft: draft } : {};
     const resolved = yield* Effect.result(
-      agents.resolveReviewers(context, run.config, "challenge"),
+      agents.resolveReviewers(context, run.config, "challenge", run),
     );
     if (Result.isFailure(resolved))
       return yield* store.save(
@@ -377,7 +377,7 @@ const make = Effect.gen(function* () {
         run.revision,
         options,
       );
-    const { selections, panel } = resolved.success;
+    const { selections, panel, reviewerModes } = resolved.success;
     const reviewPanel = yield* preparePanel(panel, "challenge");
     if (!selections.reviewerSelection) {
       return yield* store.save(
@@ -407,7 +407,7 @@ const make = Effect.gen(function* () {
       );
       const job = Effect.gen(function* () {
         const result = yield* agents
-          .runChallenge(context, started, conversation.text, (entry) =>
+          .runChallenge({ ...context, reviewerModes }, started, conversation.text, (entry) =>
             reportReviewer(started, entry),
           )
           .pipe(
@@ -961,7 +961,7 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Result.isFailure(resolved)) return yield* parkCandidate(checked, "review_failed");
-    const { selections, panel } = resolved.success;
+    const { selections, panel, reviewerModes } = resolved.success;
     const receipts = yield* preparePanel(panel, "review");
     const reviewing = yield* advance(checked, (latest) => {
       const selected = {
@@ -975,7 +975,7 @@ const make = Effect.gen(function* () {
     });
     if (reviewing.phase !== "reviewing") return reviewing;
     const outcome = yield* agents
-      .runDiffReview(reviewContext, reviewing, candidate, (entry) =>
+      .runDiffReview({ ...reviewContext, reviewerModes }, reviewing, candidate, (entry) =>
         reportReviewer(reviewing, entry),
       )
       .pipe(

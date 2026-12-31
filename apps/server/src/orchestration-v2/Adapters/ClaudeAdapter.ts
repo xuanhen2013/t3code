@@ -258,6 +258,7 @@ import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import {
   claudeLocalSettingsDirectory,
   claudeSignedOutMessage,
+  hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
@@ -3139,6 +3140,7 @@ export function makeClaudeQueryOptions(input: {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
+  readonly readOnlyReview?: { readonly managedMcpConfig: boolean };
   readonly canUseTool?: CanUseTool;
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
@@ -3170,6 +3172,15 @@ export function makeClaudeQueryOptions(input: {
   } = input.settings === undefined
     ? {}
     : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  // User launch flags must not add tools or pre-approve them outside the review policy.
+  if (input.readOnlyReview) {
+    delete extraArgs.tools;
+    delete extraArgs.allowedTools;
+    delete extraArgs["allowed-tools"];
+    delete extraArgs["allow-dangerously-skip-permissions"];
+    delete extraArgs["mcp-config"];
+    delete extraArgs.chrome;
+  }
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
@@ -3255,11 +3266,12 @@ export function makeClaudeQueryOptions(input: {
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
-    permissionMode:
-      (launchArgPermissionMode as PermissionMode | null | undefined) ??
-      (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
-        ? "bypassPermissions"
-        : (input.permissionMode ?? "default")),
+    permissionMode: input.readOnlyReview
+      ? "plan"
+      : ((launchArgPermissionMode as PermissionMode | null | undefined) ??
+        (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+          ? "bypassPermissions"
+          : (input.permissionMode ?? "default"))),
     includePartialMessages: true,
     promptSuggestions: input.promptSuggestions === true,
     ...(compiledSelection.effort === undefined
@@ -3299,6 +3311,9 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(environment === undefined ? {} : { env: environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.readOnlyReview && !input.readOnlyReview.managedMcpConfig
+      ? { strictMcpConfig: true }
+      : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -3442,6 +3457,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly readOnlyReview?: true;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
@@ -3461,7 +3477,7 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers),
+      ...(input.readOnlyReview ? {} : claudeUserMcpServers(tools.servers)),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
@@ -17168,6 +17184,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
+            ...(turnInput.runtimePolicy.readOnlyReview ? { readOnlyReview: true } : {}),
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
             ...(queryPolicy.allowedTools === undefined
@@ -17477,6 +17494,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               {
                 ...adapterOptions.environment,
                 ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+                ...(turnInput.runtimePolicy.readOnlyReview
+                  ? { ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_ENABLE_CFC: "0" }
+                  : {}),
               },
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
@@ -17498,6 +17518,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               (flags) => flags.homeWidgets,
             ),
             permissionMode: queryPolicy.permissionMode,
+            ...(turnInput.runtimePolicy.readOnlyReview
+              ? {
+                  readOnlyReview: {
+                    managedMcpConfig: yield* hasClaudeManagedMcpConfig().pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(HostProcess.Platform, hostPlatform),
+                    ),
+                  },
+                }
+              : {}),
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
               : {

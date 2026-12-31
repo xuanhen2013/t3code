@@ -1256,7 +1256,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const responses: unknown[] = [];
       let toolName = "delegate_task";
-      const open = Effect.fnUntraced(function* (scenario: string) {
+      let persistence: ReadonlyArray<string> | undefined = ["session", "always"];
+      const open = Effect.fnUntraced(function* (scenario: string, review = false) {
         yield* sessions.set({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make(`thread-${scenario}`),
@@ -1268,7 +1269,15 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         });
         return yield* openCodexHarness({
           scenario,
-          runtimePolicy: { runtimeMode: "approval-required" },
+          runtimePolicy: review
+            ? {
+                runtimeMode: "approval-required",
+                interactionMode: "plan",
+                readOnlyReview: true,
+                sandboxPolicy: { type: "readOnly" },
+                approvalPolicy: "on-request",
+              }
+            : { runtimeMode: "approval-required" },
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
@@ -1283,7 +1292,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     _meta: {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: toolName,
-                      persist: ["session", "always"],
+                      ...(persistence === undefined ? {} : { persist: persistence }),
                     },
                     requestedSchema: { type: "object", properties: {} },
                   },
@@ -1324,6 +1333,45 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         { action: "accept", content: {} },
         { action: "accept", content: {} },
       ]);
+
+      const review = yield* open("mcp-approval-system-review", true);
+      const reviewStart = review.controller
+        .requests()
+        .find((request) => request.method === "thread/start")?.params as {
+        readonly sandbox?: unknown;
+        readonly approvalPolicy?: unknown;
+        readonly approvalsReviewer?: unknown;
+      };
+      assert.deepEqual(
+        [reviewStart?.sandbox, reviewStart?.approvalPolicy, reviewStart?.approvalsReviewer],
+        ["read-only", "on-request", "user"],
+      );
+      const delegated = yield* review.thread.startTurn("Attempt to delegate a review.");
+      const reviewRequest = yield* delegated.awaitRequest();
+      yield* delegated.respond({ requestId: reviewRequest.id, decision: "cancel" });
+      yield* delegated.awaitTerminal();
+      assert.deepEqual(responses.at(-1), { action: "cancel" });
+
+      toolName = "t3_submit_output";
+      for (const offered of [[], undefined] as const) {
+        persistence = offered;
+        const output = yield* review.thread.startTurn("Submit the review result.");
+        const firstOutput = yield* Effect.raceFirst(
+          output
+            .awaitRequest()
+            .pipe(Effect.map((request) => ({ type: "request", request }) as const)),
+          output
+            .awaitTerminal()
+            .pipe(Effect.map((terminal) => ({ type: "terminal", terminal }) as const)),
+        );
+        if (firstOutput.type === "request") {
+          yield* output.respond({ requestId: firstOutput.request.id, decision: "cancel" });
+          yield* output.awaitTerminal();
+        }
+        assert.equal(firstOutput.type, "terminal");
+        assert.deepEqual(responses.at(-1), { action: "accept", content: {} });
+      }
+      persistence = ["session", "always"];
 
       toolName = "t3_thread_wait";
       const otherTool = yield* second.thread.startTurn("Wait for a thread.");
@@ -2599,42 +2647,69 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("returns a Codex question's answer under its native question id", () =>
-    Effect.gen(function* () {
-      let answerPayload: unknown;
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: "question-native-id",
-        client: {
-          onTurnStart: ({ threadId, turnId, controller }) =>
-            Effect.gen(function* () {
-              answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
-                threadId,
-                turnId,
-                itemId: "question-id-item",
-                isBlocking: true,
-                questions: [
-                  {
-                    id: " choice ",
-                    header: "Choice",
-                    question: "Which option?",
-                    options: [{ label: "A", description: "Option A" }],
-                  },
-                ],
-              });
-              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
-            }),
-        },
-      });
-      const turn = yield* thread.startTurn("Pick one.");
-      const request = yield* turn.awaitRequest();
-      const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
-      assert.equal(questionItem?.type, "user_input_request");
-      const publishedId =
-        questionItem?.type === "user_input_request" ? questionItem.questions[0]!.id : "";
-      yield* turn.respond({ requestId: request.id, answers: { [publishedId]: ["A"] } });
-      yield* turn.awaitTerminal();
-      assert.deepEqual(answerPayload, { answers: { " choice ": { answers: ["A"] } } });
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  it.effect.each(["answer", "decline"] as const)(
+    "finishes a Codex question and continues the turn when the response is %s",
+    (response) =>
+      Effect.gen(function* () {
+        let answerPayload: unknown;
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: `question-native-id-${response}`,
+          ...(response === "decline"
+            ? {
+                runtimePolicy: {
+                  runtimeMode: "approval-required",
+                  interactionMode: "plan",
+                  readOnlyReview: true,
+                  sandboxPolicy: { type: "readOnly" },
+                  approvalPolicy: "on-request",
+                },
+              }
+            : {}),
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
+                  threadId,
+                  turnId,
+                  itemId: "question-id-item",
+                  isBlocking: true,
+                  questions: [
+                    {
+                      id: " choice ",
+                      header: "Choice",
+                      question: "Which option?",
+                      options: [{ label: "A", description: "Option A" }],
+                    },
+                  ],
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Pick one.");
+        const request = yield* turn.awaitRequest();
+        const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
+        assert.equal(questionItem?.type, "user_input_request");
+        const publishedId =
+          questionItem?.type === "user_input_request" ? questionItem.questions[0]!.id : "";
+        yield* turn.respond(
+          response === "answer"
+            ? { requestId: request.id, answers: { [publishedId]: ["A"] } }
+            : { requestId: request.id, decision: "decline" },
+        );
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.deepEqual(
+          answerPayload,
+          response === "answer" ? { answers: { " choice ": { answers: ["A"] } } } : { answers: {} },
+        );
+        assert.isTrue(
+          Exit.isFailure(
+            yield* harness.session
+              .respondToRuntimeRequest({ requestId: request.id, decision: "decline" })
+              .pipe(Effect.exit),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>

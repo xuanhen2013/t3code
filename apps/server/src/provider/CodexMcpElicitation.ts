@@ -36,7 +36,7 @@ const McpElicitationMetadata = Schema.Struct({
 const CodexMcpToolApprovalMetadata = Schema.Struct({
   codex_approval_kind: Schema.Literal("mcp_tool_call"),
   tool_name: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/)),
-  persist: Schema.Array(Schema.String),
+  persist: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 const isCodexMcpToolApprovalMetadata = Schema.is(CodexMcpToolApprovalMetadata);
 const McpElicitationFormField = Schema.Struct({
@@ -186,21 +186,18 @@ export function describeMcpElicitation(
   };
 }
 
-export function persistableCodexMcpTool(
-  payload: EffectCodexSchema.McpServerElicitationRequestParams,
-): string | undefined {
+export function codexMcpToolApproval(payload: EffectCodexSchema.McpServerElicitationRequestParams) {
   const metadata = payload._meta;
   const form = mcpElicitationFormFields(payload);
   if (
     !isCodexMcpToolApprovalMetadata(metadata) ||
-    !metadata.persist.includes("always") ||
     form === undefined ||
     Object.keys(form.properties ?? {}).length !== 0 ||
     (form.required?.length ?? 0) !== 0
   ) {
     return undefined;
   }
-  return metadata.tool_name;
+  return { tool: metadata.tool_name, persistable: metadata.persist?.includes("always") === true };
 }
 
 // The Claude SDK drops the server's `_meta.persist`, so the schema is the only session signal it passes on.

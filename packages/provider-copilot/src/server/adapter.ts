@@ -2057,6 +2057,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 return { kind: "approve-once" };
               }
               if (
+                !state.policy.readOnlyReview &&
                 invocation.requiresHumanApproval !== true &&
                 invocation.canAcceptAssistedApproval === true
               )

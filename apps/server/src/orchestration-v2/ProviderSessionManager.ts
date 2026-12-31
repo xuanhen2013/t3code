@@ -14,6 +14,7 @@ import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
+  isSystemReviewThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
   OrchestrationV2RuntimeRequest,
@@ -672,6 +673,13 @@ export const layerWithOptions = (
               mcpProject: mcpProjectFor(settings, thread),
               tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
             };
+            if (isSystemReviewThread(thread))
+              return {
+                browser: false,
+                device: false,
+                mcpProject: undefined,
+                tools: agentTools([], mcp.tools.disabledSkills, mcp.tools.disabledAgentMcpServers),
+              };
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -890,7 +898,8 @@ export const layerWithOptions = (
             thread: OrchestrationV2AppThread,
           ): Effect.fn.Return<McpProviderSessionConfig | undefined> {
             const session = yield* mcpSessions.read(threadId);
-            if (!session || Option.isNone(serverSettings)) return session;
+            if (!session || Option.isNone(serverSettings) || isSystemReviewThread(thread))
+              return session;
             const settings = yield* serverSettings.value.getSettings.pipe(
               Effect.orElseSucceed(() => undefined),
             );

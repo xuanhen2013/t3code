@@ -1,6 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -10,10 +9,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import * as TaskLoopEvidence from "./TaskLoopEvidence.ts";
 
-it.effect("allows ten minutes for reviewers by default", () =>
+it.effect("does not impose a reviewer deadline by default", () =>
   Effect.gen(function* () {
     const timeout = yield* TaskLoopAgents.ReviewTimeout;
-    expect(Duration.toMillis(Duration.fromInputUnsafe(timeout))).toBe(600_000);
+    expect(timeout).toBeNull();
   }),
 );
 

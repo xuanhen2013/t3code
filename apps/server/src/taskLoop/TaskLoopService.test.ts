@@ -3,7 +3,17 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderSessionId,
+  type RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
@@ -37,7 +47,13 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import { makeMessage, messageUpdatedEvent, runEvent } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeMessage,
+  makeNode,
+  makeProviderSession,
+  messageUpdatedEvent,
+  runEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import type * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -138,6 +154,13 @@ interface FixtureOptions {
   readonly beforeSource?: () => Effect.Effect<void>;
   readonly reviewerCannotUseRuntime?: boolean;
   readonly reviewerCannotUsePlan?: boolean;
+  readonly developerRuntimeModes?: readonly RuntimeMode[];
+  readonly reviewerRuntimeModes?: readonly RuntimeMode[];
+  readonly developerRuntimeModeLimits?: readonly RuntimeMode[];
+  readonly reviewerRuntimeModeLimits?: readonly RuntimeMode[];
+  readonly runtimeModeLimitCwds?: string[];
+  readonly reviewerRecoveryWaits?: Array<ThreadManagement.ThreadManagementWaitInput>;
+  readonly reviewerLiveApproval?: boolean;
   readonly challengeGeneration?: ReviewGeneration;
   readonly structuredReview?: (
     input: ChallengeInput,
@@ -172,6 +195,15 @@ const makeProvider = (
   const available = () =>
     enabled &&
     (selection.instanceId !== reviewerId || options.reviewerAvailable?.current !== false);
+  const supportedRuntimeModes =
+    selection.instanceId === developerId
+      ? options.developerRuntimeModes
+      : (options.reviewerRuntimeModes ??
+        (options.reviewerCannotUseRuntime ? (["full-access"] as const) : undefined));
+  const runtimeModeLimits =
+    selection.instanceId === developerId
+      ? options.developerRuntimeModeLimits
+      : options.reviewerRuntimeModeLimits;
   const snapshot: ServerProvider = {
     instanceId: selection.instanceId,
     driver,
@@ -184,9 +216,7 @@ const makeProvider = (
       ? { installedVersion: options.codexVersion }
       : {}),
     checkedAt: at,
-    ...(selection.instanceId === reviewerId && options.reviewerCannotUseRuntime
-      ? { supportedRuntimeModes: ["full-access"] as const }
-      : {}),
+    ...(supportedRuntimeModes === undefined ? {} : { supportedRuntimeModes }),
     ...(selection.instanceId === reviewerId && options.reviewerCannotUsePlan
       ? { supportedInteractionModes: ["default"] as const }
       : {}),
@@ -256,6 +286,21 @@ const makeProvider = (
       generateThreadTitle: unexpected,
       generateReviewGuide: unexpected,
     },
+    ...(runtimeModeLimits
+      ? {
+          runtimeModeLimitsForCwd: (cwd: string) =>
+            Effect.sync(() => {
+              options.runtimeModeLimitCwds?.push(cwd);
+              return runtimeModeLimits.map((mode) => ({
+                mode,
+                reason:
+                  selection.instanceId === developerId
+                    ? ("managed-settings" as const)
+                    : ("project-settings" as const),
+              }));
+            }),
+        }
+      : {}),
   };
 };
 
@@ -377,7 +422,81 @@ const makeFixtureLayer = (
     Effect.gen(function* () {
       const threads = yield* ThreadManagement.ThreadManagementService;
       const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
       const reviewers = new Map<ThreadId, Readonly<Record<string, Schema.Json>>>();
+      const waitCounts = new Map<ThreadId, number>();
+      const simulateRequests =
+        options.reviewerRecoveryWaits !== undefined || options.reviewerLiveApproval;
+      const addReviewQuestion = (
+        threadId: ThreadId,
+        runId: RunId,
+        suffix: string,
+        approval = false,
+      ) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const nodeId = NodeId.make(`node:${threadId}:${suffix}`);
+          const requestId = RuntimeRequestId.make(`request:${threadId}:${suffix}`);
+          const session = makeProviderSession(ProviderSessionId.make(`session:${threadId}`), now, {
+            driver: ProviderDriverKind.make("claude"),
+            providerInstanceId: reviewerId,
+            cwd: workspace,
+          });
+          yield* sink
+            .write({
+              events: [
+                ...(approval
+                  ? [
+                      {
+                        id: EventId.make(`event:${threadId}:${suffix}:session`),
+                        type: "provider-session.attached" as const,
+                        threadId,
+                        occurredAt: now,
+                        payload: session,
+                      },
+                    ]
+                  : []),
+                {
+                  id: EventId.make(`event:${threadId}:${suffix}:node`),
+                  type: "node.updated",
+                  threadId,
+                  runId,
+                  nodeId,
+                  occurredAt: now,
+                  payload: makeNode(threadId, nodeId, now, {
+                    runId,
+                    kind: approval ? "approval_request" : "user_input_request",
+                    status: "waiting",
+                    runtimeRequestId: requestId,
+                    completedAt: null,
+                  }),
+                },
+                {
+                  id: EventId.make(`event:${threadId}:${suffix}:request`),
+                  type: "runtime-request.updated",
+                  threadId,
+                  runId,
+                  nodeId,
+                  occurredAt: now,
+                  payload: {
+                    id: requestId,
+                    nodeId,
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: approval ? "command" : "user_input",
+                    status: "pending",
+                    responseCapability: approval
+                      ? { type: "live", providerSessionId: session.id, supportsFeedback: true }
+                      : { type: "message" },
+                    createdAt: now,
+                    resolvedAt: null,
+                  },
+                },
+              ],
+            })
+            .pipe(Effect.orDie);
+          return requestId;
+        });
       return ThreadManagement.ThreadManagementService.of({
         ...threads,
         dispatch: (command) => {
@@ -387,7 +506,20 @@ const makeFixtureLayer = (
             command.initialMessage?.outputSchema
           )
             reviewers.set(command.threadId, command.initialMessage.outputSchema);
-          return threads.dispatch(command);
+          return threads.dispatch(command).pipe(
+            Effect.tap((result) => {
+              if (
+                !options.reviewerRecoveryWaits ||
+                command.type !== "thread.create" ||
+                !reviewers.has(command.threadId)
+              )
+                return Effect.void;
+              const created = result.storedEvents.find(({ event }) => event.type === "run.created");
+              return created?.event.type === "run.created"
+                ? addReviewQuestion(command.threadId, created.event.payload.id, "startup")
+                : Effect.void;
+            }),
+          );
         },
         interruptThread: (input) =>
           threads.interruptThread(input).pipe(
@@ -410,6 +542,37 @@ const makeFixtureLayer = (
             const schema = reviewers.get(input.threadId);
             if (!schema || !run?.outputSchema || !message)
               return yield* threads.waitForThread(input);
+            options.reviewerRecoveryWaits?.push(input);
+            const waits = (waitCounts.get(input.threadId) ?? 0) + 1;
+            waitCounts.set(input.threadId, waits);
+            if (options.reviewerLiveApproval && waits === 1) {
+              const afterSequence = yield* sink.latestSequence().pipe(Effect.orDie);
+              const requestId = yield* addReviewQuestion(input.threadId, run.id, "live", true);
+              yield* orchestrator.streamReactorEvents("lifecycle", afterSequence).pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "runtime-request.updated" &&
+                    event.threadId === input.threadId &&
+                    event.payload.id === requestId &&
+                    event.payload.status === "resolved",
+                ),
+                Stream.runHead,
+                Effect.map(Option.getOrThrow),
+                Effect.orDie,
+              );
+            }
+            if (options.reviewerRecoveryWaits) {
+              const pending = yield* threads
+                .getThreadRecords(input.threadId, ["runtimeRequests"], {
+                  runtimeRequestStatuses: ["pending"],
+                })
+                .pipe(Effect.orDie);
+              expect(pending.runtimeRequests).toEqual([]);
+              if (waits <= 3) {
+                if (waits === 1) yield* addReviewQuestion(input.threadId, run.id, "slice");
+                return { threadId: input.threadId, run, timedOut: true };
+              }
+            }
             expect(run.outputSchema).toEqual(schema);
             const request: ChallengeInput = {
               cwd: projection.thread.worktreePath ?? workspace,
@@ -425,20 +588,46 @@ const makeFixtureLayer = (
             const response: Effect.Effect<
               { readonly text: string; readonly value?: Schema.Json },
               Error
-            > = options.structuredReview
-              ? options.structuredReview(request)
-              : (
-                  options.challengeGeneration?.(request) ??
-                  Effect.succeed(options.response ?? JSON.stringify(output))
-                ).pipe(Effect.map((text) => ({ text })));
+            > = simulateRequests
+              ? Effect.succeed({ value: JSON.parse(JSON.stringify(output)), text: "unused" })
+              : options.structuredReview
+                ? options.structuredReview(request)
+                : (
+                    options.challengeGeneration?.(request) ??
+                    Effect.succeed(options.response ?? JSON.stringify(output))
+                  ).pipe(Effect.map((text) => ({ text })));
             const result = yield* response.pipe(Effect.result);
             const now = yield* DateTime.now;
+            let submitted = run;
+            if (simulateRequests && Result.isSuccess(result) && "value" in result.success) {
+              const running = {
+                ...run,
+                status: "running" as const,
+                startedAt: run.startedAt ?? now,
+              };
+              yield* sink
+                .write({
+                  events: [runEvent(`fixture:review-start:${run.id}`, "run.updated", running)],
+                })
+                .pipe(Effect.orDie);
+              yield* threads
+                .submitRunOutput({
+                  threadId: input.threadId,
+                  commandId: CommandId.make(`fixture:review-submit:${run.id}`),
+                  json: JSON.stringify(result.success.value),
+                })
+                .pipe(Effect.orDie);
+              const records = yield* threads
+                .getThreadRecords(input.threadId, ["runs"])
+                .pipe(Effect.orDie);
+              submitted = records.runs.find((candidate) => candidate.id === run.id)!;
+            }
             const completed = {
-              ...run,
+              ...submitted,
               status: Result.isSuccess(result) ? ("completed" as const) : ("failed" as const),
-              startedAt: run.startedAt ?? now,
+              startedAt: submitted.startedAt ?? now,
               completedAt: now,
-              ...(Result.isSuccess(result) && "value" in result.success
+              ...(!simulateRequests && Result.isSuccess(result) && "value" in result.success
                 ? { output: { value: result.success.value, submittedAt: DateTime.formatIso(now) } }
                 : {}),
             };
@@ -890,7 +1079,7 @@ it.live("challenges an unsent draft without adding messages to the source thread
         createdBy: "system",
         creationSource: "server",
         interactionMode: "plan",
-        runtimeMode: "approval-required",
+        runtimeMode: "full-access",
         launchedFrom: { threadId: sourceId },
         lineage: {
           parentThreadId: sourceId,
@@ -912,6 +1101,99 @@ it.live("challenges an unsent draft without adding messages to the source thread
       expect(prompt).not.toContain(fakeCredential);
     }),
   ),
+);
+
+it.live("clears pending reviewer questions while waiting through timed-out slices", () => {
+  const waits: Array<ThreadManagement.ThreadManagementWaitInput> = [];
+  const interrupts: Array<ThreadManagement.ThreadManagementInterruptInput> = [];
+  return withFixture(
+    { reviewerRecoveryWaits: waits, reviewerInterrupts: interrupts },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const started = yield* service.challenge({
+          requestId: "review-pending-recovery",
+          sourceThreadId: sourceId,
+        });
+        const ready = yield* settled(service, started.id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          card: output.card,
+          reviewPanel: [{ status: "succeeded" }],
+        });
+        expect(waits).toHaveLength(4);
+        expect(new Set(waits.map(({ threadId }) => threadId))).toEqual(
+          new Set([calls[0]!.threadId]),
+        );
+        expect(new Set(waits.map(({ runId }) => runId)).size).toBe(1);
+        expect(waits.every(({ timeoutMs }) => Number.isFinite(timeoutMs) && timeoutMs > 0)).toBe(
+          true,
+        );
+        expect(interrupts).toEqual([]);
+        const records = yield* threads.getThreadRecords(calls[0]!.threadId, [
+          "runtimeRequests",
+          "runs",
+        ]);
+        expect(records.runtimeRequests).toHaveLength(2);
+        expect(
+          records.runtimeRequests.map(({ status, decision }) => ({ status, decision })),
+        ).toEqual([
+          { status: "resolved", decision: expect.stringMatching(/^(decline|cancel)$/) },
+          { status: "resolved", decision: expect.stringMatching(/^(decline|cancel)$/) },
+        ]);
+        expect(records.runs[0]).toMatchObject({ status: "completed", output: { value: output } });
+      }),
+  );
+});
+
+it.live(
+  "declines a live reviewer approval from the lifecycle stream and completes its output",
+  () =>
+    withFixture({ reviewerLiveApproval: true }, ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const sink = yield* EventSink.EventSinkV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const afterSequence = yield* sink.latestSequence();
+        // Replay from this checkpoint so a late-scheduled reactor cannot miss the event.
+        const fromCheckpoint = Orchestrator.OrchestratorV2.of({
+          ...orchestrator,
+          streamReactorEvents: (stream) => orchestrator.streamReactorEvents(stream, afterSequence),
+        });
+        const reactor = TaskLoopReactor.layer.pipe(
+          Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, fromCheckpoint)),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* TaskLoopService.TaskLoopService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const started = yield* service.challenge({
+            requestId: "review-live-approval",
+            sourceThreadId: sourceId,
+          });
+          const ready = yield* settled(service, started.id);
+          expect(ready).toMatchObject({ phase: "awaiting_card", card: output.card });
+          expect(calls).toHaveLength(1);
+          const records = yield* threads.getThreadRecords(calls[0]!.threadId, [
+            "runtimeRequests",
+            "runs",
+          ]);
+          expect(records.runtimeRequests).toMatchObject([
+            {
+              kind: "command",
+              status: "resolved",
+              decision: "decline",
+              feedback: expect.any(String),
+            },
+          ]);
+          expect(records.runs[0]).toMatchObject({
+            status: "completed",
+            output: { value: output },
+          });
+        }).pipe(Effect.provide(reactor));
+      }),
+    ),
 );
 
 it.live(
@@ -1610,27 +1892,47 @@ it.live("pauses explicitly when the configured reviewer preset is disabled", () 
   ),
 );
 
-it.live(
-  "pauses when an explicit reviewer cannot use the required mode and again if its preset is deleted",
-  () =>
-    withFixture({ reviewerCannotUseRuntime: true }, ({ workspace, calls }) =>
+it.live.each([
+  {
+    restriction: "the driver supports only full access",
+    preset: "reviewer",
+    options: { reviewerCannotUseRuntime: true },
+  },
+  {
+    restriction: "Codex managed requirements forbid read-only for the checkout",
+    preset: "developer",
+    options: {
+      developerRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+      developerRuntimeModeLimits: ["approval-required"],
+    },
+  },
+] as const)(
+  "pauses when $restriction and again if its preset is deleted",
+  ({ preset, options }) => {
+    const checkedCwds: string[] = [];
+    return withFixture({ ...options, runtimeModeLimitCwds: checkedCwds }, ({ workspace, calls }) =>
       Effect.gen(function* () {
         yield* seed(workspace);
         const service = yield* TaskLoopService.TaskLoopService;
         const settings = yield* ServerSettings.ServerSettingsService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        expect((yield* threads.getThreadShell(sourceId))?.runtimeMode).toBe("full-access");
         const paused = yield* service.challenge({
           requestId: "reviewer-cannot-isolate",
           sourceThreadId: sourceId,
-          config: { reviewerPresetId: "reviewer" },
+          config: { reviewerPresetId: preset },
         });
         expect(paused).toMatchObject({
           phase: "paused",
           statusReason: { code: "permission_denied" },
           executionThreadId: null,
+          reviewPanel: [{ status: "skipped", skipReason: "permission_denied" }],
         });
+        expect(paused.reviewPanel?.[0]?.threadId).toBeUndefined();
+        if (preset === "developer") expect(checkedCwds).toContain(workspace);
         const current = yield* settings.getSettings;
         yield* settings.updateSettings({
-          modelPresets: current.modelPresets.filter((preset) => preset.id !== "reviewer"),
+          modelPresets: current.modelPresets.filter((item) => item.id !== preset),
         });
         const missing = yield* service.resume({
           runId: paused.id,
@@ -1643,7 +1945,8 @@ it.live(
         });
         expect(calls).toHaveLength(0);
       }),
-    ),
+    );
+  },
 );
 
 it.live.each([
@@ -1680,6 +1983,82 @@ it.live.each([
         expect((yield* threads.getThreadShell(sourceId))?.runtimeMode).toBe("full-access");
       }),
     ),
+);
+
+it.live.each([
+  {
+    name: "Antigravity chooses its highest supported mode below the parent",
+    parent: "auto",
+    expected: "auto-accept-edits",
+    preset: "developer",
+    options: {
+      antigravity: {
+        models: [{ slug: "unseen", name: "Unseen", isCustom: false, capabilities: null }],
+        passive: false,
+      },
+      developerRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+    },
+  },
+  {
+    name: "managed policy limits the reviewer",
+    parent: "full-access",
+    expected: "auto-accept-edits",
+    preset: "reviewer",
+    options: { maxRuntimeMode: "auto-accept-edits" },
+  },
+  {
+    name: "an unfrozen review is not limited by the developer's mode fallback",
+    parent: "full-access",
+    expected: "full-access",
+    preset: "reviewer",
+    options: {
+      developerRuntimeModes: ["approval-required"],
+      reviewerRuntimeModes: ["approval-required", "full-access"],
+    },
+  },
+  {
+    name: "folder limits exclude the otherwise highest reviewer mode",
+    parent: "auto-accept-edits",
+    expected: "approval-required",
+    preset: "reviewer",
+    options: {
+      reviewerRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+      reviewerRuntimeModeLimits: ["auto-accept-edits"],
+    },
+  },
+] as const)("starts a plan reviewer when $name", ({ parent, expected, preset, options }) =>
+  withFixture(options, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const service = yield* TaskLoopService.TaskLoopService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      if (parent !== "full-access")
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(`command:review-parent:${parent}`),
+          threadId: sourceId,
+          runtimeMode: parent,
+        });
+      const started = yield* service.challenge({
+        requestId: `review-mode:${preset}:${parent}`,
+        sourceThreadId: sourceId,
+        config: { developerPresetId: "developer", reviewerPresetIds: [preset] },
+      });
+      const ready = yield* settled(service, started.id);
+      expect(ready).toMatchObject({
+        phase: "awaiting_card",
+        reviewPanel: [{ status: "succeeded" }],
+      });
+      expect(calls).toHaveLength(1);
+      expect(yield* threads.getThreadShell(calls[0]!.threadId)).toMatchObject({
+        createdBy: "system",
+        interactionMode: "plan",
+        runtimeMode: expected,
+        lineage: { parentThreadId: sourceId, relationshipToParent: "subagent" },
+      });
+    }),
+  ),
 );
 
 it.live.each([
@@ -1770,29 +2149,34 @@ it.live("does not log the challenge prompt on success or a provider failure", ()
 });
 
 it.live("uses an older Codex as a native plan reviewer without a text generation helper", () =>
-  withFixture({ codexVersion: "0.178.0" }, ({ workspace, calls }) =>
-    Effect.gen(function* () {
-      yield* seed(workspace);
-      const service = yield* TaskLoopService.TaskLoopService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const started = yield* service.challenge({
-        requestId: "older-codex-reviewer",
-        sourceThreadId: sourceId,
-        config: { developerPresetId: "developer", reviewerPresetIds: ["developer"] },
-      });
-      const ready = yield* settled(service, started.id);
-      expect(ready).toMatchObject({
-        phase: "awaiting_card",
-        reviewPanel: [{ selection: developerSelection, status: "succeeded" }],
-      });
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.instanceId).toBe(developerId);
-      expect(yield* threads.getThreadShell(calls[0]!.threadId)).toMatchObject({
-        interactionMode: "plan",
-        runtimeMode: "approval-required",
-        lineage: { parentThreadId: sourceId, relationshipToParent: "subagent" },
-      });
-    }),
+  withFixture(
+    {
+      codexVersion: "0.178.0",
+      developerRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+    },
+    ({ workspace, calls }) =>
+      Effect.gen(function* () {
+        yield* seed(workspace);
+        const service = yield* TaskLoopService.TaskLoopService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const started = yield* service.challenge({
+          requestId: "older-codex-reviewer",
+          sourceThreadId: sourceId,
+          config: { developerPresetId: "developer", reviewerPresetIds: ["developer"] },
+        });
+        const ready = yield* settled(service, started.id);
+        expect(ready).toMatchObject({
+          phase: "awaiting_card",
+          reviewPanel: [{ selection: developerSelection, status: "succeeded" }],
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.instanceId).toBe(developerId);
+        expect(yield* threads.getThreadShell(calls[0]!.threadId)).toMatchObject({
+          interactionMode: "plan",
+          runtimeMode: "full-access",
+          lineage: { parentThreadId: sourceId, relationshipToParent: "subagent" },
+        });
+      }),
   ),
 );
 
@@ -3261,6 +3645,35 @@ const reviewSettled = (service: TaskLoopService.TaskLoopService["Service"], id: 
     Effect.map(Option.getOrThrow),
   );
 
+it.live("keeps a code reviewer below the run's frozen mode after the parent is raised", () =>
+  withFixture(cleanReview, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      const { service, write } = yield* repoFixture(workspace);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const setSourceMode = (runtimeMode: RuntimeMode) =>
+        orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(`command:frozen-source:${runtimeMode}`),
+          threadId: sourceId,
+          runtimeMode,
+        });
+      yield* setSourceMode("auto-accept-edits");
+      const run = yield* service.launch(directInput("frozen-review-mode"));
+      expect(run.runtimeMode).toBe("auto-accept-edits");
+      yield* setSourceMode("full-access");
+      yield* write("feature.ts", "export const value = 1;\n");
+      const reviewed = yield* finishRound(run);
+      expect(reviewed.reviewPanel).toMatchObject([{ stage: "review", status: "succeeded" }]);
+      expect(calls).toHaveLength(1);
+      expect(yield* threads.getThreadShell(calls[0]!.threadId)).toMatchObject({
+        interactionMode: "plan",
+        runtimeMode: "auto-accept-edits",
+      });
+    }),
+  ),
+);
+
 it.live.each(["json", "fenced", "structured", "invalid-structured"] as const)(
   "uses the %s review result and rejects invalid structured data even with a valid reply",
   (mode) => {
@@ -4167,7 +4580,7 @@ it.live("persists concurrent challenge threads and each completion in preset ord
             expect(input.cwd).toBe(workspace);
             expect(yield* threads.getThreadShell(threadId)).toMatchObject({
               interactionMode: "plan",
-              runtimeMode: "approval-required",
+              runtimeMode: "full-access",
               lineage: { parentThreadId: sourceId, relationshipToParent: "subagent" },
               forkedFrom: null,
             });

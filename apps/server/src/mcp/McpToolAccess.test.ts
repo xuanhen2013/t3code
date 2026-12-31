@@ -50,6 +50,7 @@ const codexInstanceId = ProviderInstanceId.make("codex");
 const claudeInstanceId = ProviderInstanceId.make("claude");
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
+const reviewThreadId = ThreadId.make("thread:system-review");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
 const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
@@ -64,6 +65,7 @@ const seedThread = (
     readonly runtimeMode?: RuntimeMode;
     readonly interactionMode?: ProviderInteractionMode;
     readonly archivedAt?: DateTime.Utc | null;
+    readonly systemReview?: boolean;
   } = {},
 ) =>
   projections.apply({
@@ -76,6 +78,17 @@ const seedThread = (
         ...McpToolAccessTestkit.liveThreadShell(threadId, options),
         projectId,
       }).thread,
+      ...(options.systemReview === true
+        ? {
+            createdBy: "system" as const,
+            creationSource: "server" as const,
+            lineage: {
+              parentThreadId: fullAccessThreadId,
+              relationshipToParent: "subagent" as const,
+              rootThreadId: fullAccessThreadId,
+            },
+          }
+        : {}),
       archivedAt: options.archivedAt ?? null,
     },
   });
@@ -208,6 +221,13 @@ const makeSeededThreadsLayer = () => {
       });
       yield* seedRun(projections, planThreadId, "running");
 
+      yield* seedThread(projections, reviewThreadId, {
+        runtimeMode: "full-access",
+        interactionMode: "plan",
+        systemReview: true,
+      });
+      yield* seedRun(projections, reviewThreadId, "running");
+
       yield* seedThread(projections, fullAccessThreadId);
       yield* seedRun(projections, fullAccessThreadId, "running");
 
@@ -285,6 +305,10 @@ const ProbeToolkit = Toolkit.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
   ),
+  Tool.make("submit_output", probe).annotate(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  ),
   Tool.make("writes", probe),
   Tool.make("writes_with_capability", probe),
   Tool.make("writes_threads", {
@@ -306,6 +330,7 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
   acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
+  submit_output: McpToolAccess.actsAsCaller(() => ran, "submit_output"),
   writes: McpToolAccess.writes(() => ran, { linkedCallers: { refused: "drive the probe" } }),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
   writes_threads: McpToolAccess.writesThreads(
@@ -353,6 +378,7 @@ export const refusedAtCompileTime = () => {
       reads: unchecked,
       reads_as_caller: unchecked,
       acts_as_caller: unchecked,
+      submit_output: unchecked,
       writes: unchecked,
       writes_with_capability: unchecked,
       writes_threads: unchecked,
@@ -392,6 +418,7 @@ const call = (
 
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
+const review = threadCaller(reviewThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
 const ended = threadCaller(endedThreadId);
 const background = threadCaller(backgroundThreadId);
@@ -429,6 +456,16 @@ it.layer(probeServer())("local tool access", (it) => {
   it.effect.each([
     ["reads", ended, {}, "ran"],
     ["reads", readOnlyClient, {}, "ran"],
+    ["reads", review, {}, "ran"],
+    ["reads_as_caller", review, {}, "ran"],
+    ["acts_as_caller", review, {}, "capability_denied"],
+    ["submit_output", review, {}, "ran"],
+    ["submit_output", ended, {}, "parent_not_active"],
+
+    ["writes", review, {}, "capability_denied"],
+    ["writes_with_capability", review, {}, "capability_denied"],
+    ["writes_threads", review, {}, "capability_denied"],
+    ["starts_threads", review, {}, "capability_denied"],
 
     ["writes", readOnlyClient, {}, "capability_denied"],
     ["writes_threads", readOnlyClient, { threadId: supervisedThreadId }, "capability_denied"],
@@ -585,7 +622,7 @@ it.layer(probeServer())("local tool access", (it) => {
   );
 
   // Discovery hides these tools. The handler must refuse on its own if that ever changes.
-  it.effect.each(["reads_as_caller", "acts_as_caller"] as const)(
+  it.effect.each(["reads_as_caller", "acts_as_caller", "submit_output"] as const)(
     "%s refuses an outside client behind discovery",
     (tool) =>
       Effect.gen(function* () {

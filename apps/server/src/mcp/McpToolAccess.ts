@@ -1,5 +1,8 @@
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
+import {
+  isSystemReviewThread,
+  type OrchestrationV2LinkOrigin,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -161,9 +164,23 @@ const liveCaller = Effect.fn("McpToolAccess.liveCaller")(function* <E, R>(
   return current;
 });
 
-const writingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(loadCaller())));
+const refuseReviewWrite = ({ caller }: Caller) =>
+  caller && isSystemReviewThread(caller)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Read-only reviewers can only read and submit their own result.",
+        }),
+      )
+    : Effect.void;
 
-const orchestratingCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(readCaller())));
+const activeCaller = refuseReadOnlyClient.pipe(Effect.andThen(liveCaller(loadCaller())));
+const writingCaller = activeCaller.pipe(Effect.tap(refuseReviewWrite));
+
+const orchestratingCaller = refuseReadOnlyClient.pipe(
+  Effect.andThen(liveCaller(readCaller())),
+  Effect.tap(refuseReviewWrite),
+);
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
@@ -188,11 +205,12 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
 
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+  action?: "submit_output",
 ) =>
   declare(
     (params: P) =>
       requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
+        Effect.andThen(action === "submit_output" ? activeCaller : writingCaller),
         Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,

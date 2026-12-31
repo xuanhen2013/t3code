@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 export interface AcpRuntimePolicy {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly readOnlyReview?: true;
   readonly cwd: string | null;
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
@@ -269,6 +270,7 @@ function acpOperationDisposition(
   if (isAcpReadKind(toolKind)) {
     return acpReadDisposition(runtimePolicy);
   }
+  if (runtimePolicy.readOnlyReview) return "deny";
   if (acpPolicyRequiresApproval(runtimePolicy)) {
     return "ask";
   }

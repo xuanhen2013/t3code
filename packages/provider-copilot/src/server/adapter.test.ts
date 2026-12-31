@@ -47,7 +47,12 @@ const open = (options: {
     return { copilot, harness, thread: yield* harness.ensureThread() };
   });
 
-const askToWrite = (session: FakeCopilotSession, file: string, humanOnly = false) => {
+const askToWrite = (
+  session: FakeCopilotSession,
+  file: string,
+  humanOnly = false,
+  assisted = false,
+) => {
   const promptRequest = {
     kind: "write",
     toolCallId: "write-1",
@@ -64,6 +69,7 @@ const askToWrite = (session: FakeCopilotSession, file: string, humanOnly = false
         requestId: "permission-1",
         promptRequest,
         ...(humanOnly ? { requiresHumanApproval: true } : {}),
+        ...(assisted ? { canAcceptAssistedApproval: true } : {}),
       } as never,
     ),
   ).then((answer) => (answer?.kind === "attributed" ? answer.result : answer));
@@ -574,29 +580,64 @@ describe("CopilotAdapter", () => {
     );
 
     it.effect.each([
-      { mode: "approval-required", humanOnly: false },
-      { mode: "auto-accept-edits", humanOnly: false },
-      { mode: "full-access", humanOnly: true },
-    ] as const)("asks when Copilot still requests approval in $mode", ({ mode, humanOnly }) =>
+      { mode: "approval-required", humanOnly: false, assisted: false, review: false },
+      { mode: "auto-accept-edits", humanOnly: false, assisted: false, review: false },
+      { mode: "full-access", humanOnly: true, assisted: false, review: false },
+      { mode: "approval-required", humanOnly: false, assisted: true, review: true },
+    ] as const)(
+      "asks when Copilot requests approval in $mode (review=$review)",
+      ({ mode, humanOnly, assisted, review }) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            let result: string | undefined;
+            const { thread } = yield* open({
+              runtimeMode: mode,
+              onSend: (session, message) => {
+                session.readPrompt(message);
+                void askToWrite(session, `${CWD}/a.ts`, humanOnly, assisted).then((answer) => {
+                  // Copilot abandons the turn after a refusal that carries no feedback.
+                  result = answer?.kind === "reject" && answer.feedback ? "refused" : answer?.kind;
+                  session.idle();
+                });
+              },
+            });
+            const turn = yield* thread.startTurn(
+              "Write it",
+              review ? { runtimePolicy: { interactionMode: "plan", readOnlyReview: true } } : {},
+            );
+            const first = yield* Effect.raceFirst(
+              turn
+                .awaitRequest()
+                .pipe(Effect.map((request) => ({ type: "request", request }) as const)),
+              turn.awaitTerminal().pipe(Effect.map(() => ({ type: "terminal" }) as const)),
+            );
+            if (first.type !== "request")
+              return assert.fail("Copilot approved the request without asking");
+            const pending = first.request;
+            yield* turn.respond({ requestId: pending.id, decision: "decline" });
+            yield* turn.awaitTerminal();
+            assert.equal(result, "refused");
+          }),
+        ),
+    );
+
+    it.effect("keeps assisted approval available to ordinary Copilot threads", () =>
       Effect.scoped(
         Effect.gen(function* () {
           let result: string | undefined;
-          const { thread } = yield* open({
-            runtimeMode: mode,
+          const { harness, thread } = yield* open({
+            runtimeMode: "approval-required",
             onSend: (session, message) => {
               session.readPrompt(message);
-              void askToWrite(session, `${CWD}/a.ts`, humanOnly).then((answer) => {
-                // Copilot abandons the turn after a refusal that carries no feedback.
-                result = answer?.kind === "reject" && answer.feedback ? "refused" : answer?.kind;
+              void askToWrite(session, `${CWD}/a.ts`, false, true).then((answer) => {
+                result = answer?.kind;
                 session.idle();
               });
             },
           });
-          const turn = yield* thread.startTurn("Write it");
-          const pending = yield* turn.awaitRequest();
-          yield* turn.respond({ requestId: pending.id, decision: "decline" });
-          yield* turn.awaitTerminal();
-          assert.equal(result, "refused");
+          assert.equal((yield* thread.turn("Write it")).terminal.status, "completed");
+          assert.equal(result, "approve-once");
+          assert.isEmpty(harness.requests());
         }),
       ),
     );

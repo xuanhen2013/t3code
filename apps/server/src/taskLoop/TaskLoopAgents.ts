@@ -7,8 +7,13 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { isManagedDriverAllowed, isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
-import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  isSystemReviewThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
   resolveProjectProviderInstanceEnabled,
@@ -40,6 +45,7 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -64,8 +70,62 @@ import { digest } from "./TaskLoopState.ts";
 import { mergeChallenges, mergeFindings, pinnedReviewers } from "./TaskLoopReview.ts";
 import { boundedText, safeText, makeEvidence } from "./TaskLoopEvidence.ts";
 
-export const ReviewTimeout = Context.Reference<Duration.Input>("t3/taskLoop/ReviewTimeout", {
-  defaultValue: () => "10 minutes",
+export const ReviewTimeout = Context.Reference<Duration.Input | null>("t3/taskLoop/ReviewTimeout", {
+  defaultValue: () => null,
+});
+const WAIT_SLICE = Duration.minutes(5);
+
+export const declineReviewRequest = Effect.fn("TaskLoopAgents.declineReviewRequest")(function* (
+  threads: ThreadManagement.ThreadManagementServiceShape,
+  thread: OrchestrationV2ThreadShell,
+  request: OrchestrationV2RuntimeRequest,
+) {
+  const capability = request.responseCapability;
+  if (
+    request.status !== "pending" ||
+    capability.type === "not_resumable" ||
+    !isSystemReviewThread(thread)
+  )
+    return;
+  // Event delivery and the initial scan can see the same request. Share one durable receipt.
+  const id =
+    "task-loop:decline:" + digest(encodePrompt([thread.id, request.id, request.createdAt]));
+  const respond = (commandId: string) =>
+    threads.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make(commandId),
+      threadId: thread.id,
+      requestId: request.id,
+      createdBy: "system",
+      creationSource: "server",
+      decision: "decline",
+      ...(request.kind !== "user_input" && capability.type === "live" && capability.supportsFeedback
+        ? {
+            feedback:
+              "Read-only review mode cannot prompt for approvals. Continue with available read-only tools and submit via t3_submit_output.",
+          }
+        : {}),
+    });
+  yield* respond(id).pipe(
+    // Rejected commands also have durable receipts. Recheck before trying a fresh id.
+    Effect.catch(() =>
+      Effect.gen(function* () {
+        yield* Effect.sleep("50 millis");
+        const { runtimeRequests } = yield* threads.getThreadRecords(
+          thread.id,
+          ["runtimeRequests"],
+          {
+            runtimeRequestStatuses: ["pending"],
+          },
+        );
+        if (runtimeRequests.some((pending) => pending.id === request.id))
+          yield* respond(id + ":" + (yield* Clock.currentTimeMillis));
+      }).pipe(Effect.retry({ times: 1 })),
+    ),
+    Effect.catch(() =>
+      Effect.logWarning("Could not decline task loop reviewer request", { threadId: thread.id }),
+    ),
+  );
 });
 const family = (slug: string) => {
   const model = modelName(slug);
@@ -101,7 +161,6 @@ const isSplit = Schema.is(TaskLoopSubtasks);
 
 const reviewInstructions =
   "Read only. Never edit files, run destructive or mutating commands, delegate work, or ask for elevated permissions. Submit the result via t3_submit_output. If that tool is unavailable, reply with only the JSON object, without commentary.";
-const reviewerMode = { runtimeMode: "approval-required", interactionMode: "plan" } as const;
 const decodeSchema = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
 
 function outputSchema(schema: Schema.Top) {
@@ -274,6 +333,9 @@ const make = Effect.gen(function* () {
     return { thread, project, root, cwd, settings, runtimeMode };
   });
   type Source = Effect.Success<ReturnType<typeof source>>;
+  type ReviewSource = Source & {
+    readonly reviewerModes: ReadonlyMap<ModelSelection["instanceId"], RuntimeMode>;
+  };
 
   const prepareWorktree = Effect.fn("TaskLoopAgents.prepareWorktree")(function* (
     context: Source,
@@ -321,6 +383,7 @@ const make = Effect.gen(function* () {
     sourceModels: readonly string[] = [],
   ) {
     const { thread, settings, cwd } = context;
+    const reviewerModes = new Map<ModelSelection["instanceId"], RuntimeMode>();
     const instances = yield* registry.listInstances;
     const published = yield* providers.getProviders;
     const catalog = yield* Effect.forEach(instances, (instance) =>
@@ -382,18 +445,25 @@ const make = Effect.gen(function* () {
       if (reviewer) {
         // A hidden composer toggle does not rule out plan turns on ACP drivers.
         const { supportedInteractionModes, supportedRuntimeModes } = entry.snapshot;
-        const mode = reviewerMode.runtimeMode;
-        if (
-          (supportedInteractionModes && !supportedInteractionModes.includes("plan")) ||
-          isRuntimeModeAbove(mode, context.runtimeMode) ||
-          isRuntimeModeAbove(mode, frozen?.runtimeMode) ||
-          isRuntimeModeAbove(mode, settingsService.managedPolicy?.limits?.maxRuntimeMode) ||
-          (supportedRuntimeModes && !supportedRuntimeModes.includes(mode))
-        )
+        if (supportedInteractionModes && !supportedInteractionModes.includes("plan"))
           return yield* new TaskLoopError({ code: "permission_denied" });
         const limits = yield* entry.instance.runtimeModeLimitsForCwd?.(cwd) ?? Effect.succeed([]);
-        if (limits.some((limit) => limit.mode === mode))
+        const supported = (candidate: RuntimeMode) =>
+          (supportedRuntimeModes?.includes(candidate) ?? true) &&
+          !limits.some((limit) => limit.mode === candidate);
+        // RuntimePolicy also needs the driver's supervised mode to enforce a read-only turn.
+        // Codex, for example, can be managed to disallow its read-only sandbox.
+        if (!supported("approval-required"))
           return yield* new TaskLoopError({ code: "permission_denied" });
+        const mode = RuntimeMode.literals.findLast(
+          (candidate) =>
+            !isRuntimeModeAbove(candidate, context.runtimeMode) &&
+            !isRuntimeModeAbove(candidate, frozen?.runtimeMode) &&
+            !isRuntimeModeAbove(candidate, settingsService.managedPolicy?.limits?.maxRuntimeMode) &&
+            supported(candidate),
+        );
+        if (!mode) return yield* new TaskLoopError({ code: "permission_denied" });
+        reviewerModes.set(selection.instanceId, mode);
       }
       const descriptors =
         entry.snapshot.driver === "antigravity"
@@ -473,6 +543,7 @@ const make = Effect.gen(function* () {
           reviewerSelections: [],
         },
         panel,
+        reviewerModes,
       };
     }
     if (ids.length) {
@@ -562,7 +633,7 @@ const make = Effect.gen(function* () {
       panel[0]?.error?.code === "provider_unavailable"
     )
       return yield* panel[0].error;
-    return { selections, panel };
+    return { selections, panel, reviewerModes };
   });
 
   const resolve = Effect.fn("TaskLoopAgents.resolve")(function* (
@@ -671,7 +742,7 @@ const make = Effect.gen(function* () {
   });
 
   const reviewThread = Effect.fn("TaskLoopAgents.reviewThread")(function* (
-    context: Source,
+    context: ReviewSource,
     run: TaskLoopRun,
     stage: TaskLoopReviewReceipt["stage"],
     selection: ModelSelection,
@@ -679,6 +750,9 @@ const make = Effect.gen(function* () {
     prompt: string,
   ) {
     const timeout = yield* ReviewTimeout;
+    const runtimeMode = context.reviewerModes.get(selection.instanceId);
+    if (!runtimeMode) return yield* new TaskLoopError({ code: "permission_denied" });
+    const reviewerMode = { runtimeMode, interactionMode: "plan" } as const;
     const projectId = context.thread.projectId;
     const messageId = MessageId.make("task-loop:message:" + threadId);
     const failed = TaskLoopError.redact("challenge_failed");
@@ -721,30 +795,49 @@ const make = Effect.gen(function* () {
       );
     // Creation commits the initial turn. Close the interruption gap between that commit
     // and waiting on the turn, including when the worker is cancelled during dispatch.
-    const completed = yield* Effect.acquireUseRelease(
+    const wait = Effect.acquireUseRelease(
       start,
       Effect.fnUntraced(function* (runId) {
         if (!runId) return yield* failed();
-        const waited = yield* threads
-          .waitForThread({
-            projectId,
-            threadId,
-            runId,
-            timeoutMs: Duration.toMillis(Duration.fromInputUnsafe(timeout)),
-          })
-          .pipe(Effect.mapError(failed));
-        if (waited.timedOut) return yield* new TaskLoopError({ code: "challenge_timeout" });
-        if (!waited.run) return yield* failed();
-        return waited.run;
+        const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout ?? WAIT_SLICE));
+        while (true) {
+          const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failed));
+          if (
+            !shell ||
+            shell.projectId !== projectId ||
+            shell.archivedAt !== null ||
+            shell.deletedAt !== null ||
+            !isSystemReviewThread(shell)
+          )
+            return yield* failed();
+          const { runtimeRequests } = yield* threads
+            .getThreadRecords(threadId, ["runtimeRequests"], {
+              runtimeRequestStatuses: ["pending"],
+            })
+            .pipe(Effect.mapError(failed));
+          for (const request of runtimeRequests)
+            yield* declineReviewRequest(threads, shell, request);
+          const waited = yield* threads
+            .waitForThread({ projectId, threadId, runId, timeoutMs })
+            .pipe(Effect.mapError(failed));
+          if (waited.timedOut && timeout !== null)
+            return yield* new TaskLoopError({ code: "challenge_timeout" });
+          if (waited.run && ThreadManagement.isTerminalRunStatus(waited.run.status))
+            return waited.run;
+          if (!waited.timedOut) return yield* failed();
+        }
       }),
       (runId, exit) =>
         Exit.isFailure(exit) ? stopReviewer(projectId, threadId, runId) : Effect.void,
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: timeout,
-        orElse: () => Effect.fail(new TaskLoopError({ code: "challenge_timeout" })),
-      }),
     );
+    const completed = yield* timeout === null
+      ? wait
+      : wait.pipe(
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () => Effect.fail(new TaskLoopError({ code: "challenge_timeout" })),
+          }),
+        );
     if (completed.status !== "completed") return yield* failed();
     const limit = (stage === "challenge" ? 256 : 128) * 1024;
     let reply: string;
@@ -771,7 +864,7 @@ const make = Effect.gen(function* () {
   });
 
   const runChallenge = Effect.fn("TaskLoopAgents.runChallenge")(function* (
-    context: Source,
+    context: ReviewSource,
     run: TaskLoopRun,
     text: string,
     report: Report,
@@ -837,7 +930,7 @@ const make = Effect.gen(function* () {
   });
 
   const runDiffReview = Effect.fn("TaskLoopAgents.runDiffReview")(function* (
-    context: Source,
+    context: ReviewSource,
     run: TaskLoopRun,
     candidate: Effect.Success<ReturnType<typeof pipeline.snapshots.capture>>,
     report: Report,

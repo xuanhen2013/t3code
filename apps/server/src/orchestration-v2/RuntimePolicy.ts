@@ -1,7 +1,7 @@
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { isSystemReviewThread, OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
@@ -178,8 +178,21 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const runtimeMode = providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes);
+        // Plan alone permits writes on several drivers. Keep the inherited mode on the thread,
+        // but never select native auto-review, automatic edits or bypass for a reviewer.
+        if (isSystemReviewThread(input.thread))
+          return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+            runtimeMode: "approval-required",
+            maxRuntimeMode: "approval-required",
+            interactionMode: "plan",
+            readOnlyReview: true,
+            sandboxPolicy: { type: "readOnly" },
+            ...(runtimeMode === "approval-required" ? {} : { approvalPolicy: "on-request" }),
+            cwd,
+          });
         const policy = {
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode,
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),

@@ -1,9 +1,14 @@
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
+} from "@t3tools/contracts/orchestrationV2";
 import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
 import * as TaskLoopService from "./TaskLoopService.ts";
@@ -36,6 +41,16 @@ function terminal(run: TaskLoopRun, status: OrchestrationV2Run["status"]) {
       return transition(run, "cancelled", "execution_cancelled");
   }
 }
+
+export const onRuntimeRequestUpdated = Effect.fn("TaskLoopReactor.onRuntimeRequestUpdated")(
+  function* (threadId: ThreadId, request: OrchestrationV2RuntimeRequest) {
+    if (request.status !== "pending") return;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.retry({ times: 2 }));
+    if (shell) yield* TaskLoopAgents.declineReviewRequest(threads, shell, request);
+  },
+  Effect.catch(() => Effect.logWarning("Could not check task loop reviewer request")),
+);
 
 export const onRunUpdated = Effect.fn("TaskLoopReactor.onRunUpdated")(
   function* (event: OrchestrationV2Run) {
@@ -187,15 +202,20 @@ export const layer = Layer.effectDiscard(
     const store = yield* TaskLoopStore.TaskLoopStore;
     yield* forkParked(
       orchestrator.streamReactorEvents("lifecycle").pipe(
-        Stream.runForEach((event) =>
-          event.type === "run.updated" && store.isProtected(event.threadId)
-            ? onRunUpdated(event.payload).pipe(
+        Stream.runForEach(
+          Effect.fnUntraced(function* (event) {
+            if (event.type === "runtime-request.updated" && event.payload.status === "pending")
+              yield* onRuntimeRequestUpdated(event.threadId, event.payload).pipe(
+                Effect.forkIn(scope),
+              );
+            else if (event.type === "run.updated" && store.isProtected(event.threadId))
+              yield* onRunUpdated(event.payload).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("Task loop update failed", { code: error.code }),
                 ),
                 Effect.forkIn(scope),
-              )
-            : Effect.void,
+              );
+          }),
         ),
         Effect.catch(() => Effect.logWarning("Task loop event stream stopped")),
       ),

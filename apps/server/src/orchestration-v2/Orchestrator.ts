@@ -14658,7 +14658,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {
               messageId: MessageId.make(`approval-feedback:${command.requestId}`),
               text: command.feedback,
-              createdBy: "user" as const,
+              createdBy: command.createdBy === "system" ? ("system" as const) : ("user" as const),
               creationSource: "server" as const,
             }
           : runtimeRequest.responseCapability.type === "live" &&
