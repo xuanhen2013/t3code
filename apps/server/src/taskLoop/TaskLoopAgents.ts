@@ -504,7 +504,9 @@ const make = Effect.gen(function* () {
       !isRuntimeModeAbove(mode, runtimeMode) &&
       (developer.snapshot.supportedRuntimeModes?.includes(mode) ?? true) &&
       !limits.some((limit) => limit.mode === mode);
-    const mode = ([runtimeMode, "approval-required"] as const).find(permitted);
+    const mode = ([runtimeMode, "auto", "auto-accept-edits", "approval-required"] as const).find(
+      permitted,
+    );
     if (!mode) return yield* new TaskLoopError({ code: "permission_denied" });
     if (
       frozen?.developerSelection &&

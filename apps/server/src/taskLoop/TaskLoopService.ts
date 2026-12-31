@@ -712,6 +712,10 @@ const make = Effect.gen(function* () {
   });
   const { snapshots, checks, commit, push, verifyRemote } = agents.pipeline;
   const workers = yield* FiberMap.make<string, TaskLoopRun, TaskLoopError>();
+  const serviceScope = yield* Effect.scope;
+  // A confirmed delivery must survive an RPC disconnect. Shutdown still owns the worker.
+  const runConfirmed = (delivery: Effect.Effect<TaskLoopRun, TaskLoopError>) =>
+    delivery.pipe(Effect.forkIn(serviceScope), Effect.flatMap(Fiber.join));
   const saveStage = Effect.fn("TaskLoopService.saveStage")(function* (
     run: TaskLoopRun,
     phase: TaskLoopRun["phase"],
@@ -1194,7 +1198,7 @@ const make = Effect.gen(function* () {
             "completed",
             "delivered_local",
           );
-        return yield* finishPush(run, manifest);
+        return yield* finishPush(run, manifest).pipe(runConfirmed);
       }
       if (
         (code !== "ready_to_commit" && code !== "gitee_remote_unavailable") ||
@@ -1209,7 +1213,7 @@ const make = Effect.gen(function* () {
           : run.config.deliveryTarget === "pull_request"
             ? "pull_request"
             : "local_commit",
-      ).pipe(Effect.uninterruptible);
+      ).pipe(runConfirmed);
     }
     if (input.kind === "allow_test_changes" || input.kind === "revert_tests_and_fix") {
       if (code !== "test_protected" || !run.protectionViolations?.length)
@@ -1311,7 +1315,7 @@ const make = Effect.gen(function* () {
     const verified = yield* Effect.result(snapshots.verify(manifest, run));
     if (Result.isFailure(verified)) return yield* park(run, "workspace_changed");
     if (input.action === "proceed_delivery")
-      return yield* deliver({ ...run, findings }, manifest).pipe(Effect.uninterruptible);
+      return yield* deliver({ ...run, findings }, manifest).pipe(runConfirmed);
     const nextRound = run.badge.round + 1;
     return yield* repair(
       {

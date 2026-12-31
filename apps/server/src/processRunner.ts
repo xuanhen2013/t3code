@@ -30,7 +30,8 @@ export interface ProcessRunInput {
   readonly shell?: boolean | undefined;
   readonly cwd?: string | undefined;
   readonly spawnCwd?: string | undefined;
-  readonly timeout?: Duration.Input | undefined;
+  /** Omit for the default deadline, or pass null to run until completion or interruption. */
+  readonly timeout?: Duration.Input | null | undefined;
   /** Waiting for the preceding poll counts against this call's timeout. */
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
@@ -242,14 +243,13 @@ function finalizeRunProcess<R>(
   input: ProcessRunInput,
 ): Effect.Effect<ProcessRunOutput, ProcessRunError, Exclude<R, Scope.Scope>> {
   const timeout = Duration.fromInputUnsafe(input.timeout ?? DEFAULT_TIMEOUT);
+  const waitForExit = input.timeout === null ? Effect.asSome : Effect.timeoutOption(timeout);
   const timeoutBehavior = input.timeoutBehavior ?? "error";
 
   const timed = Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
-      const exit = yield* restore(
-        effect.pipe(Scope.provide(scope), Effect.timeoutOption(timeout)),
-      ).pipe(Effect.exit);
+      const exit = yield* restore(effect.pipe(Scope.provide(scope), waitForExit)).pipe(Effect.exit);
       if (Exit.hasInterrupts(exit) || (Exit.isSuccess(exit) && Option.isNone(exit.value))) {
         // A child in uninterruptible sleep (macOS `U`, Linux `D`) survives SIGKILL and never
         // reports exit, so the release's kill may never finish; stop waiting for it.

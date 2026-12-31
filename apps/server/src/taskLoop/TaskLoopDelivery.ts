@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ProcessRunner from "../processRunner.ts";
@@ -24,8 +25,8 @@ import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { boundedText, giteeRemote, safeText, type CheckedGit } from "./TaskLoopEvidence.ts";
 import { makeSnapshots, type ProtectionManifest } from "./TaskLoopSnapshot.ts";
 
-export const CheckTimeout = Context.Reference<Duration.Input>("t3/taskLoop/CheckTimeout", {
-  defaultValue: () => "120 seconds",
+export const CheckTimeout = Context.Reference<Duration.Input | null>("t3/taskLoop/CheckTimeout", {
+  defaultValue: () => null,
 });
 const failed = TaskLoopError.redact("workspace_unavailable");
 const changed = () => new TaskLoopError({ code: "workspace_changed" });
@@ -238,11 +239,12 @@ export const makeDelivery = Effect.gen(function* () {
       .writeFileString(message, safeText(run.card.title) + "\n")
       .pipe(Effect.mapError(failed));
     yield* git(["read-tree", snapshot.treeOid], { index });
+    // Hooks can outlive the service unless shutdown can interrupt their processes.
     const hook = (name: string, ...args: string[]) =>
       git(["hook", "run", "--ignore-missing", name, ...(args.length ? ["--", ...args] : [])], {
         index,
         hooks: true,
-      });
+      }).pipe(Effect.interruptible);
     yield* hook("pre-commit");
     yield* hook("prepare-commit-msg", message, "message");
     yield* hook("commit-msg", message);
@@ -292,12 +294,26 @@ export const makeDelivery = Effect.gen(function* () {
           yield* snapshots.verify(manifest, run);
           yield* checkHead(git, branch, manifest.head);
           if (target === "gitee_push") yield* verifyRemote(manifest);
-          yield* git(["update-ref", "-m", "task loop commit", ref, sha, manifest.head], {
-            index,
-            hooks: true,
-          });
-          yield* Effect.tryPromise({ try: () => NodeFSP.rename(lock, actualIndex), catch: failed });
-          installed = true;
+          const updated = yield* git(
+            ["update-ref", "-m", "task loop commit", ref, sha, manifest.head],
+            {
+              index,
+              hooks: true,
+            },
+          ).pipe(Effect.interruptible, Effect.exit);
+          // A reference-transaction hook can still be running after Git has moved HEAD.
+          // Finish installing the matching index before propagating a shutdown interruption.
+          if (
+            Exit.isSuccess(updated) ||
+            (Exit.hasInterrupts(updated) && (yield* Effect.isSuccess(checkHead(git, branch, sha))))
+          ) {
+            yield* Effect.tryPromise({
+              try: () => NodeFSP.rename(lock, actualIndex),
+              catch: failed,
+            });
+            installed = true;
+          }
+          return yield* updated;
         }),
       () =>
         installed
@@ -385,7 +401,7 @@ export const makeDelivery = Effect.gen(function* () {
         receipt.commitSha + ":refs/heads/" + receipt.branch,
       ],
       { hooks: true },
-    );
+    ).pipe(Effect.interruptible);
     return {
       ...receipt,
       pushedRemote: remote.name,

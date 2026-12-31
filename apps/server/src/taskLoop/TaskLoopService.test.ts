@@ -31,9 +31,11 @@ import type {
 import { TaskLoopChallengeInput, TaskLoopError } from "@t3tools/contracts/taskLoop";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -146,6 +148,7 @@ interface FixtureOptions {
   readonly panel?: boolean;
   readonly checkCommand?: string;
   readonly redirectedGiteePushes?: Array<readonly string[]>;
+  readonly observeProcess?: (input: ProcessRunner.ProcessRunInput) => ProcessRunner.ProcessRunInput;
   readonly antigravity?: { readonly models: ServerProvider["models"]; readonly passive: boolean };
   readonly codexVersion?: string;
   readonly response?: string;
@@ -687,27 +690,29 @@ const makeFixtureLayer = (
           ),
         ).pipe(Layer.provide(base));
   // Only the URL lookup is synthetic. Git pushes into a real, isolated local bare repository.
-  const transport = options.redirectedGiteePushes
-    ? Layer.effect(
-        ProcessRunner.ProcessRunner,
-        Effect.map(ProcessRunner.ProcessRunner, (runner) =>
-          ProcessRunner.ProcessRunner.of({
-            run: (input) => {
-              if (input.command === "git" && input.args.includes("push"))
-                options.redirectedGiteePushes?.push(input.args);
-              const result = runner.run(input);
-              return input.command === "git" &&
-                input.args.includes("get-url") &&
-                input.args.includes("--push")
-                ? result.pipe(
-                    Effect.map((r) => ({ ...r, stdout: "git@gitee.com:fixture/project.git\n" })),
-                  )
-                : result;
-            },
-          }),
-        ),
-      ).pipe(Layer.provide(store))
-    : Layer.empty;
+  const transport =
+    options.redirectedGiteePushes || options.observeProcess
+      ? Layer.effect(
+          ProcessRunner.ProcessRunner,
+          Effect.map(ProcessRunner.ProcessRunner, (runner) =>
+            ProcessRunner.ProcessRunner.of({
+              run: (input) => {
+                if (input.command === "git" && input.args.includes("push"))
+                  options.redirectedGiteePushes?.push(input.args);
+                const result = runner.run(options.observeProcess?.(input) ?? input);
+                return options.redirectedGiteePushes &&
+                  input.command === "git" &&
+                  input.args.includes("get-url") &&
+                  input.args.includes("--push")
+                  ? result.pipe(
+                      Effect.map((r) => ({ ...r, stdout: "git@gitee.com:fixture/project.git\n" })),
+                    )
+                  : result;
+              },
+            }),
+          ),
+        ).pipe(Layer.provide(store))
+      : Layer.empty;
   const originalAgents = agentLayer.pipe(
     Layer.provide(transport),
     Layer.provide(managedSettings),
@@ -2102,6 +2107,39 @@ it.live.each([
       });
     }),
   ),
+);
+
+it.live.each([
+  { maxRuntimeMode: undefined, expected: "auto" },
+  { maxRuntimeMode: "auto-accept-edits", expected: "approval-required" },
+] as const)(
+  "uses the highest supported developer mode within managed and frozen limits: $expected",
+  ({ maxRuntimeMode, expected }) =>
+    withFixture(
+      {
+        ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+        developerRuntimeModes: ["auto", "approval-required"],
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          yield* seed(workspace);
+          const service = yield* TaskLoopService.TaskLoopService;
+          const agents = yield* TaskLoopAgents.TaskLoopAgents;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const run = yield* service.launch(directInput(`developer-fallback-${expected}`));
+          expect(run).toMatchObject({ phase: "developing", runtimeMode: expected });
+          expect((yield* threads.getThreadShell(sourceId))?.runtimeMode).toBe("full-access");
+          expect((yield* threads.getThreadShell(run.executionThreadId!))?.runtimeMode).toBe(
+            expected,
+          );
+          const source = yield* agents.source(sourceId);
+          const frozen = yield* agents.resolve(source, run.config, {
+            ...run,
+            runtimeMode: "approval-required",
+          });
+          expect(frozen.runtimeMode).toBe("approval-required");
+        }),
+    ),
 );
 
 it.live.each([
@@ -3577,6 +3615,24 @@ const defect = {
   impact: "Caller sees an invalid answer",
 };
 const cleanReview = { checkCommand: "test -f feature.ts", response: '{"findings":[]}' };
+const longRunningChild =
+  "process.stdout.write('task-loop-child:' + process.pid + '\\n'); " +
+  "setTimeout(() => process.stdout.write('task-loop-natural-exit\\n', () => process.exit(0)), 30_000)";
+const observeChild = (started: Deferred.Deferred<number>) => {
+  let output = "";
+  return {
+    wrap: (input: ProcessRunner.ProcessRunInput): ProcessRunner.ProcessRunInput => ({
+      ...input,
+      onStdoutChunk: (chunk) => {
+        input.onStdoutChunk?.(chunk);
+        output += new TextDecoder().decode(chunk);
+        const pid = output.match(/task-loop-child:(\d+)\n/)?.[1];
+        if (pid) Deferred.doneUnsafe(started, Exit.succeed(Number(pid)));
+      },
+    }),
+    completed: () => output.includes("task-loop-natural-exit"),
+  };
+};
 
 it.live("pins only successful code reviewers or reviewers responsible for findings", () =>
   withFixture({ panel: true }, ({ workspace }) =>
@@ -5904,6 +5960,50 @@ it.live(
     ),
 );
 
+it.live.each(["pause", "cancel"] as const)(
+  "interrupts an unlimited local check on %s",
+  (operation) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<number>();
+      const observed: { check?: ProcessRunner.ProcessRunInput } = {};
+      const child = observeChild(started);
+      const platform = yield* HostProcess.Platform;
+      const command = `${platform === "win32" ? "" : "exec "}"${process.execPath}" -e "${longRunningChild}"`;
+      yield* withFixture(
+        {
+          ...cleanReview,
+          checkCommand: command,
+          observeProcess: (input) => {
+            if (!input.args.some((arg) => arg.includes("task-loop-child:"))) return input;
+            observed.check = input;
+            return child.wrap(input);
+          },
+        },
+        ({ workspace, calls }) =>
+          Effect.gen(function* () {
+            const { service, write } = yield* repoFixture(workspace);
+            const store = yield* TaskLoopStore.TaskLoopStore;
+            const run = yield* service.launch(directInput(`stop-check-${operation}`));
+            yield* write("feature.ts", "export const value = 1;\n");
+            const round = yield* finishRound(run).pipe(Effect.forkScoped);
+            const pid = yield* Deferred.await(started);
+            expect(observed.check?.timeout).toBeNull();
+            const checking = (yield* store.get(run.id))!;
+            expect(checking.phase).toBe("checking");
+            const stopped = yield* operation === "pause"
+              ? service.pause(cas(checking))
+              : service.cancel(cas(checking));
+            yield* Fiber.await(round);
+            expect(stopped.phase).toBe(operation === "pause" ? "paused" : "cancelled");
+            expect(yield* store.get(run.id)).toEqual(stopped);
+            expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+            expect(child.completed()).toBe(false);
+            expect(calls).toHaveLength(0);
+          }),
+      );
+    }),
+);
+
 it.live.each(["failure", "timeout"] as const)(
   "M2 short-circuits review for check %s and limits fresh retries",
   (mode) =>
@@ -6270,10 +6370,15 @@ it.live(
   "M2 delivers only the checked branch to an isolated Gitee transport and never replays delivery or checks on restart",
   () => {
     const pushes: Array<readonly string[]> = [];
+    const processInputs: Array<ProcessRunner.ProcessRunInput> = [];
     return withFixture(
       {
         ...cleanReview,
         redirectedGiteePushes: pushes,
+        observeProcess: (input) => {
+          processInputs.push(input);
+          return input;
+        },
         response: JSON.stringify({ findings: [defect] }),
       },
       ({ workspace, calls }) =>
@@ -6313,6 +6418,16 @@ it.live(
             deliveryReceipt: { target: "gitee_push", pushedRemote: "origin", branch: "main" },
           });
           expect(pushes).toHaveLength(1);
+          const gitCommands = processInputs.filter((input) => input.command === "git");
+          expect(
+            gitCommands.find(
+              (input) => input.args.includes("hook") && input.args.includes("pre-commit"),
+            )?.timeout,
+          ).toBeNull();
+          expect(gitCommands.find((input) => input.args.includes("push"))?.timeout).toBeNull();
+          expect(gitCommands.find((input) => input.args.includes("rev-parse"))?.timeout).toBe(
+            "30 seconds",
+          );
           const receipt = done.deliveryReceipt!;
           expect(pushes[0]?.at(-1)).toBe(receipt.commitSha + ":refs/heads/main");
           expect(pushes[0]?.some((arg) => arg.startsWith("--force"))).toBe(false);
@@ -6337,6 +6452,12 @@ it.live(
             },
             done.revision,
           );
+          expect(yield* service.pause(cas(pending)).pipe(Effect.flip)).toMatchObject({
+            code: "invalid_phase",
+          });
+          expect(yield* service.cancel(cas(pending)).pipe(Effect.flip)).toMatchObject({
+            code: "invalid_phase",
+          });
           yield* reopenStore(
             Effect.gen(function* () {
               const fresh = yield* TaskLoopStore.TaskLoopStore;
@@ -6499,6 +6620,73 @@ it.live.each(["reject", "mutate"] as const)(
         expect(yield* runGit("diff", "--cached", "--name-only")).toBe("");
       }),
     ),
+);
+
+it.live.each(["pre-commit", "update-ref"] as const)(
+  "keeps delivery after RPC disconnect and cleans up %s on service shutdown",
+  (stage) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<number>();
+      const observed: { hook?: ProcessRunner.ProcessRunInput } = {};
+      const child = observeChild(started);
+      yield* withFixture(
+        {
+          ...cleanReview,
+          checkCommand: `"${process.execPath}" -e "process.exit(0)"`,
+          observeProcess: (input) => {
+            if (
+              input.command !== "git" ||
+              !input.args.includes(stage) ||
+              (stage === "pre-commit" && !input.args.includes("hook"))
+            )
+              return input;
+            observed.hook = input;
+            // For update-ref, move HEAD with real Git before holding the process open.
+            const script =
+              stage === "update-ref"
+                ? "require('node:child_process').execFileSync('git', process.argv.slice(1)); " +
+                  longRunningChild
+                : longRunningChild;
+            return child.wrap({
+              ...input,
+              command: process.execPath,
+              args: stage === "update-ref" ? ["-e", script, "--", ...input.args] : ["-e", script],
+              shell: false,
+            });
+          },
+        },
+        ({ workspace }) =>
+          Effect.gen(function* () {
+            const { service, write, runGit } = yield* repoFixture(workspace);
+            const store = yield* TaskLoopStore.TaskLoopStore;
+            const run = yield* service.launch(directInput("delivery-shutdown"));
+            yield* write("feature.ts", "export const value = 1;\n");
+            const ready = yield* finishRound(run);
+            expect(ready.statusReason.code).toBe("ready_to_commit");
+            const before = yield* runGit("rev-parse", "HEAD");
+            const pid = yield* Effect.gen(function* () {
+              const active = yield* TaskLoopService.TaskLoopService;
+              const rpc = yield* active
+                .resolveDecision({ ...cas(ready), kind: "confirm_delivery", action: "commit_now" })
+                .pipe(Effect.forkChild);
+              const pid = yield* Deferred.await(started);
+              expect(observed.hook?.timeout).toBeNull();
+              expect((yield* store.get(run.id))?.phase).toBe("delivering");
+              yield* Fiber.interrupt(rpc);
+              expect(Exit.hasInterrupts(yield* Fiber.await(rpc))).toBe(true);
+              expect((yield* store.get(run.id))?.phase).toBe("delivering");
+              expect(() => process.kill(pid, 0)).not.toThrow();
+              return pid;
+            }).pipe(Effect.provide(Layer.fresh(TaskLoopService.layer)));
+            expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+            expect(child.completed()).toBe(false);
+            const after = yield* runGit("rev-parse", "HEAD");
+            if (stage === "pre-commit") expect(after).toBe(before);
+            else expect(after).not.toBe(before);
+            expect(yield* runGit("diff", "--cached", "--name-only")).toBe("");
+          }),
+      );
+    }),
 );
 
 it.live(

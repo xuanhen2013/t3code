@@ -176,7 +176,7 @@ export const makeEvidence = Effect.gen(function* () {
         command: "git",
         cwd,
         shell: false,
-        timeout: options.hooks ? "120 seconds" : "30 seconds",
+        timeout: options.hooks ? null : "30 seconds",
         stdin: options.stdin,
         onStdoutChunk: options.onStdoutChunk,
         outputMode: options.truncate ? "truncate" : "error",

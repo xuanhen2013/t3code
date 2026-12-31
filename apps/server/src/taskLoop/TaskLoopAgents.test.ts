@@ -7,12 +7,14 @@ import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as TaskLoopAgents from "./TaskLoopAgents.ts";
+import { CheckTimeout } from "./TaskLoopDelivery.ts";
 import * as TaskLoopEvidence from "./TaskLoopEvidence.ts";
 
-it.effect("does not impose a reviewer deadline by default", () =>
+it.effect("does not impose reviewer or local check deadlines by default", () =>
   Effect.gen(function* () {
     const timeout = yield* TaskLoopAgents.ReviewTimeout;
     expect(timeout).toBeNull();
+    expect(yield* CheckTimeout).toBeNull();
   }),
 );
 

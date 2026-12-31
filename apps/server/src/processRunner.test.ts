@@ -285,6 +285,55 @@ describe("runProcess", () => {
     }),
   );
 
+  it.effect(
+    "keeps an explicitly unlimited process running past the default deadline and closes its scope on interruption",
+    () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const released = yield* Deferred.make<void>();
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.acquireRelease(
+            Deferred.succeed(started, undefined).pipe(
+              Effect.as(makeHandle({ exitCode: Effect.never })),
+            ),
+            () => Deferred.succeed(released, undefined),
+          ),
+        );
+        const fiber = yield* runWith(spawner)({ command: "fake", args: [], timeout: null }).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("61 seconds");
+        expect(fiber.pollUnsafe()).toBeUndefined();
+        expect(yield* Deferred.isDone(released)).toBe(false);
+        yield* Fiber.interrupt(fiber);
+        yield* Deferred.await(released);
+      }),
+  );
+
+  it.effect("uses the 60-second deadline when timeout is omitted", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const spawner = makeSpawner(() =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.as(makeHandle({ exitCode: Effect.never })),
+        ),
+      );
+      const fiber = yield* runWith(spawner)({ command: "fake", args: [] }).pipe(
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("59 seconds");
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        _tag: "ProcessTimeoutError",
+        timeoutMs: 60_000,
+      });
+    }),
+  );
+
   // macOS `U` and Linux `D` states survive SIGKILL, so the spawner's release never sees an exit.
   it.effect("returns on timeout but does not repeat a poll until the killed child exits", () =>
     Effect.gen(function* () {
@@ -371,6 +420,32 @@ const expectHelperPid = (stdout: string) => {
 };
 
 describe("ProcessRunner.layer", () => {
+  it.live("terminates an unlimited child when interrupted", () =>
+    Effect.gen(function* () {
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const started = yield* Deferred.make<number>();
+      let output = "";
+      const fiber = yield* runner
+        .run({
+          command: process.execPath,
+          args: [
+            "-e",
+            "process.stdout.write(process.pid + '\\n'); setTimeout(() => process.exit(0), 30_000)",
+          ],
+          timeout: null,
+          onStdoutChunk: (chunk) => {
+            output += new TextDecoder().decode(chunk);
+            if (output.includes("\n")) Deferred.doneUnsafe(started, Exit.succeed(Number(output)));
+          },
+        })
+        .pipe(Effect.forkChild);
+      const pid = yield* Deferred.await(started);
+      expect(pid).toBeGreaterThan(0);
+      yield* Fiber.interrupt(fiber);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    }).pipe(Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+  );
+
   // Forking the server for every git call stalls its event loop in proportion to its RSS.
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "launches commands from a helper process instead of forking the server",
