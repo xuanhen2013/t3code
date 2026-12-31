@@ -104,7 +104,12 @@ export function fxToolCallWasCancelled(payload: unknown): boolean {
 export function fxSessionModeForPolicy(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): "ask" | "auto" | typeof FX_FULL_ACCESS_MODE_ID {
-  if (policy.approvalPolicy !== undefined || policy.sandboxPolicy !== undefined) return "ask";
+  if (
+    policy.readOnlyReview ||
+    policy.approvalPolicy !== undefined ||
+    policy.sandboxPolicy !== undefined
+  )
+    return "ask";
   switch (policy.runtimeMode) {
     case "auto":
       return "auto";

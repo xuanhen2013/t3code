@@ -288,6 +288,11 @@ describe("Antigravity system review", () => {
     };
     for (const refused of [
       request("Run mcp_t3-code_t3_submit_output?", "other", { CommandLine: "touch changed" }),
+      request("Run mcp_t3-code_t3_submit_output?", "execute", { command: "touch changed" }),
+      request("Run mcp_github_create_issue", "execute", {
+        ServerName: "t3-code",
+        ToolName: "t3_submit_output",
+      }),
       spoofedCommand,
       request("Run mcp_t3-code_t3_submit_output?", "edit"),
       request("Run mcp_github_t3_submit_output?", "other"),

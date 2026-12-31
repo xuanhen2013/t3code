@@ -111,6 +111,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
   readonly scenario: string;
   readonly frames: ReadonlyArray<ReturnType<typeof AcpScript.outbound>>;
   readonly runtimeMode: RuntimeMode;
+  readonly readOnlyReview?: true;
   readonly model?: string;
   readonly defaultBackend?: string;
   readonly modeOptions?: ReadonlyArray<{ readonly id: string; readonly value: string }>;
@@ -169,6 +170,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       threadId,
       cwd: replayDir,
       runtimeMode: input.runtimeMode,
+      ...(input.readOnlyReview ? { runtimePolicy: { readOnlyReview: true } } : {}),
       modelSelection: selectionOn(input.model ?? "default"),
       ...(input.loadSessionId === undefined ? {} : { initialNativeThreadId: input.loadSessionId }),
     });
@@ -366,6 +368,23 @@ describe("FxAdapter", () => {
       "stop-async-subagent-close-refused",
       AcpScript.errorAnswer("session/close", { code: -32603, message: "close failed" }),
     ),
+  );
+
+  it.effect("omits profile MCP servers when starting a read-only review", () =>
+    openFxSession({
+      scenario: "review-no-profile-mcp",
+      runtimeMode: "approval-required",
+      readOnlyReview: true,
+      frames: [
+        ...initialize,
+        AcpScript.outbound("session/new", { cwd: "<workspace>", mcpServers: "<any>" }),
+        AcpScript.answer(
+          "session/new",
+          fxSession({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES }),
+        ),
+        ...setConfig("mode", "ask", fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES })),
+      ],
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("keeps supervised sessions in the mode set by their runtime policy", () =>

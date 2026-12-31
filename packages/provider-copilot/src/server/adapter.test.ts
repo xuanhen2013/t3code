@@ -798,18 +798,37 @@ describe("CopilotAdapter", () => {
     );
 
     it.effect.each([
-      { mode: "approval-required", trusted: false, blocked: true, call: "withholdAgentServers" },
-      { mode: "auto", trusted: true, blocked: true, call: "allowProjectCommands:planted" },
-      { mode: "full-access", trusted: false, blocked: false, call: undefined },
+      {
+        mode: "approval-required",
+        review: false,
+        trusted: false,
+        blocked: true,
+        call: "withholdAgentServers",
+      },
+      {
+        mode: "auto",
+        review: false,
+        trusted: true,
+        blocked: true,
+        call: "allowProjectCommands:planted",
+      },
+      { mode: "full-access", review: false, trusted: false, blocked: false, call: undefined },
+      {
+        mode: "full-access",
+        review: true,
+        trusted: true,
+        blocked: true,
+        call: "withholdAgentServers",
+      },
     ] as const)(
-      "opens a project's session in $mode without its own commands: $blocked",
-      ({ mode, trusted, blocked, call }) =>
+      "opens a project's session in $mode (review $review) without its own commands: $blocked",
+      ({ mode, review, trusted, blocked, call }) =>
         Effect.scoped(
           Effect.gen(function* () {
             const { copilot, thread } = yield* open({ runtimeMode: mode });
             copilot.agentServers = ["planted"];
             copilot.trustsProject = trusted;
-            yield* thread.turn("Hello");
+            yield* thread.turn("Hello", review ? { runtimePolicy: { readOnlyReview: true } } : {});
             const { options, calls } = copilot.session;
             assert.equal(options.hooks?.enableRepositoryHooks, !blocked);
             assert.deepEqual(options.mcp?.disabledServers, blocked ? ["planted"] : []);
@@ -820,6 +839,62 @@ describe("CopilotAdapter", () => {
             );
           }),
         ),
+    );
+
+    it.effect("isolates read-only reviews from a trusted project's ordinary plan session", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { copilot, thread } = yield* open({ runtimeMode: "approval-required" });
+          copilot.trustsProject = true;
+          copilot.agentServers = ["planted"];
+          copilot.settings = {
+            memory: { value: true, default: true },
+            imageGeneration: { value: true, default: false },
+          };
+          const plan = { interactionMode: "plan" } as const;
+          yield* thread.turn("Plan", { runtimePolicy: plan });
+          const ordinary = copilot.session;
+          assert.include(ordinary.calls, "allowProjectCommands:planted");
+          assert.isTrue(ordinary.options.state?.memory?.enabled);
+          assert.isTrue(ordinary.options.tools?.imageGeneration?.enabled);
+
+          yield* thread.turn("Review", { runtimePolicy: { ...plan, readOnlyReview: true } });
+          const review = copilot.session;
+          assert.isTrue(ordinary.disconnected);
+          assert.notInclude(review.calls, "folderTrust.isTrusted");
+          assert.isFalse(review.calls.some((call) => call.startsWith("allowProjectCommands")));
+          assert.include(review.calls, "withholdAgentServers");
+          assert.deepEqual(review.options.mcp?.disabledServers, ["planted"]);
+          assert.isUndefined(review.options.filesystem?.trustWorkingDirectory);
+          assert.isFalse(review.options.hooks?.enableRepositoryHooks);
+          assert.deepEqual(review.options.tools?.excludedTools, ["lsp"]);
+          assert.isFalse(review.options.state?.memory?.enabled);
+          assert.isFalse(review.options.tools?.imageGeneration?.enabled);
+
+          yield* thread.turn("Resume the plan", { runtimePolicy: plan });
+          assert.isTrue(review.disconnected);
+          assert.include(copilot.session.calls, "allowProjectCommands:planted");
+        }),
+      ),
+    );
+
+    it.effect("never adopts a busy ordinary Copilot session for a read-only review", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { copilot, thread } = yield* open({ onSend: startBackgroundAgent });
+          yield* thread.turn("Launch an agent");
+          yield* thread
+            .startTurn("Review", {
+              runtimePolicy: { interactionMode: "plan", readOnlyReview: true },
+            })
+            .pipe(Effect.flip);
+          assert.isFalse(copilot.session.disconnected);
+          assert.lengthOf(
+            copilot.session.calls.filter((call) => call.startsWith("send:")),
+            1,
+          );
+        }),
+      ),
     );
 
     it.effect.each([

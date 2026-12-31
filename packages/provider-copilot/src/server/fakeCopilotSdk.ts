@@ -138,7 +138,10 @@ export class FakeCopilotSession {
         await call(`selectAgent:${id}`);
         return id === undefined || this.runtime.agents.includes(id);
       },
-      trustsProject: async () => this.runtime.trustsProject,
+      trustsProject: async () => {
+        await call("folderTrust.isTrusted");
+        return this.runtime.trustsProject;
+      },
       allowProjectCommands: (servers) => call(`allowProjectCommands:${servers.join()}`),
       withholdAgentServers: () => call("withholdAgentServers"),
       todos: async () => this.todos,

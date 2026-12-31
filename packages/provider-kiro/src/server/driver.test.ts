@@ -1,9 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
-import { parsePermissionRequest } from "@t3tools/provider-acp/server/runtimeModel";
+import {
+  parsePermissionRequest,
+  withTrackedPermissionToolCall,
+} from "@t3tools/provider-acp/server/runtimeModel";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { KiroSettings } from "../settings.ts";
-import { kiroApprovalPresentation } from "./acpSupport.ts";
+import { kiroApprovalPresentation, kiroPermissionDisposition } from "./acpSupport.ts";
 import { buildInitialKiroProviderSnapshot, kiroAuthFromWhoami } from "./status.ts";
 
 const decodeKiroSettings = Schema.decodeEffect(KiroSettings);
@@ -37,6 +40,46 @@ describe("KiroDriver", () => {
       status: "unknown",
     });
     assert.deepEqual(kiroAuthFromWhoami(undefined, {}), { status: "unknown" });
+  });
+
+  it("allows a one-time Kiro review submission from the tracked MCP call", () => {
+    const policy = {
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      readOnlyReview: true,
+      cwd: "/work",
+    } as const;
+    const request = (tool: string) =>
+      withTrackedPermissionToolCall(
+        {
+          sessionId: "s",
+          options: [{ optionId: "accept", name: "Allow", kind: "allow_once" }],
+          toolCall: { toolCallId: "kiro-1" },
+        },
+        {
+          toolCallId: "kiro-1",
+          kind: "other",
+          data: {
+            meta: { kiro: { serverName: "t3-code", toolOrigin: "default" } },
+            rawInput: {
+              tool_id: tool,
+              arguments: { name: "t3_submit_output", arguments: { json: "{}" } },
+            },
+          },
+        },
+      );
+    const submission = request("t3-code::t3_submit_output");
+    assert.equal(kiroPermissionDisposition(policy, submission), "allow");
+    assert.equal(kiroPermissionDisposition(policy, request("t3-code::tool_call")), "allow");
+    assert.equal(kiroPermissionDisposition(policy, request("other::t3_submit_output")), "deny");
+    assert.equal(kiroPermissionDisposition(policy, request("t3-code::delegate_task")), "deny");
+    assert.equal(
+      kiroPermissionDisposition(policy, {
+        ...submission,
+        options: [{ optionId: "always", name: "Always", kind: "allow_always" }],
+      }),
+      "ask",
+    );
   });
 
   it("extracts Kiro file-change approval details from _meta.kiro.files and consent resources", () => {

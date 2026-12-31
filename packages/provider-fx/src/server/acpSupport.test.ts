@@ -26,6 +26,32 @@ const editRequest = {
 } satisfies EffectAcpSchema.RequestPermissionRequest;
 
 describe("fx permission prompts", () => {
+  it("uses ask mode for reviews and permits only T3 output through fx's MCP proxy", () => {
+    const review = ProviderAdapterRuntimePolicy.make({
+      runtimeMode: "auto",
+      interactionMode: "plan",
+      readOnlyReview: true,
+      cwd: "/work",
+    });
+    assert.equal(fxSessionModeForPolicy(review), "ask");
+    const submit = "t3_submit_output";
+    const disposition = (tool: string, rawInput: unknown) =>
+      fxPermissionDisposition(review, {
+        ...editRequest,
+        toolCall: {
+          toolCallId: "fx-1",
+          name: `mcp_t3-code_${tool}`,
+          kind: "other",
+          _meta: { fx: { toolCall: { internal: false, mcp: { server: "t3-code", tool } } } },
+          rawInput,
+        },
+      });
+    assert.equal(disposition(submit, { json: "{}" }), "allow");
+    assert.equal(disposition("tool_call", { name: submit, arguments: { json: "{}" } }), "allow");
+    assert.equal(disposition("tool_call", { name: "delegate_task" }), "deny");
+    assert.equal(disposition(submit, { command: "echo no" }), "deny");
+  });
+
   // In Auto, fx's own review asks only about what it refused itself; T3
   // answering those by its Auto policy would approve exactly what fx escalated.
   it("sends every Auto prompt to the user", () => {

@@ -799,7 +799,12 @@ const make = Effect.gen(function* () {
       start,
       Effect.fnUntraced(function* (runId) {
         if (!runId) return yield* failed();
-        const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(timeout ?? WAIT_SLICE));
+        // Each slice is a chance to recover missed requests. Only the outer timer ends a review.
+        const sliceMs = Duration.toMillis(WAIT_SLICE);
+        const timeoutMs =
+          timeout === null
+            ? sliceMs
+            : Math.min(sliceMs, Duration.toMillis(Duration.fromInputUnsafe(timeout)));
         while (true) {
           const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failed));
           if (
@@ -820,8 +825,6 @@ const make = Effect.gen(function* () {
           const waited = yield* threads
             .waitForThread({ projectId, threadId, runId, timeoutMs })
             .pipe(Effect.mapError(failed));
-          if (waited.timedOut && timeout !== null)
-            return yield* new TaskLoopError({ code: "challenge_timeout" });
           if (waited.run && ThreadManagement.isTerminalRunStatus(waited.run.status))
             return waited.run;
           if (!waited.timedOut) return yield* failed();

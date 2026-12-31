@@ -315,10 +315,135 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+const REVIEW_OUTPUT = "t3_submit_output";
+const T3_TOOL_PREFIX = /^(?:mcp__t3-code__|mcp::t3-code::|mcp_t3-code_|t3-code::|t3-code__)/;
+
+function mcpServerNames(record: Record<string, unknown> | undefined) {
+  return [
+    record?.server,
+    record?.serverName,
+    record?.server_name,
+    record?.serverId,
+    record?.mcpServerName,
+    record?.mcp_server_name,
+    record?.ServerName,
+  ].filter((name) => name !== undefined);
+}
+
+function hasCommand(input: Record<string, unknown> | undefined) {
+  return (
+    input !== undefined &&
+    ["command", "CommandLine", "commandLine", "command_line", "cmd", "executable"].some(
+      (key) => key in input,
+    )
+  );
+}
+
+export function acpPermissionHasCommand(request: EffectAcpSchema.RequestPermissionRequest) {
+  const input = unknownRecord(request.toolCall.rawInput);
+  return (
+    request.subject?.type === "command" ||
+    hasCommand(input) ||
+    hasCommand(unknownRecord(input?.arguments)) ||
+    hasCommand(unknownRecord(input?.Arguments)) ||
+    hasCommand(unknownRecord(input?.tool_input))
+  );
+}
+
+function reviewProxyInput(input: Record<string, unknown> | undefined) {
+  if (!input) return undefined;
+  if (input.ServerName !== undefined) return unknownRecord(input.Arguments);
+  if (input.tool_input !== undefined) return unknownRecord(input.tool_input);
+  const args = unknownRecord(input.arguments);
+  // fx supplies the proxy input directly. Codex and Kiro wrap it in the call's arguments.
+  if (input.name !== undefined && args?.name !== undefined) return undefined;
+  if (input.tool_id !== undefined || input.tool !== undefined || input.name === undefined)
+    return args;
+  return input;
+}
+
+function isReviewOutput(tool: unknown, params: Record<string, unknown> | undefined) {
+  if (hasCommand(params)) return false;
+  return (
+    tool === REVIEW_OUTPUT ||
+    (tool === "tool_call" &&
+      params?.name === REVIEW_OUTPUT &&
+      !hasCommand(unknownRecord(params.arguments)))
+  );
+}
+
+// Display titles and shell fallback commands are useful for tool cards, never for authorization.
+function reviewMcpDisposition(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): "allow" | "deny" | undefined {
+  const { toolCall } = request;
+  const input = unknownRecord(toolCall.rawInput);
+  if (acpPermissionHasCommand(request)) return "deny";
+  const codexMcp =
+    toolCall._meta?.is_mcp_tool_call === true || request._meta?.is_mcp_tool_call === true;
+  if (input?.server !== undefined && input.tool !== undefined && !codexMcp) return "deny";
+  const records = [input];
+  const servers: unknown[] = [];
+  for (const meta of [toolCall._meta, request._meta]) {
+    if (!meta) continue;
+    const fxCall = unknownRecord(unknownRecord(meta.fx)?.toolCall);
+    const claude = unknownRecord(meta.claudeCode);
+    const claudeServer = unknownRecord(claude?.mcpServer);
+    if (claudeServer) servers.push(claudeServer.name);
+    records.push(meta, unknownRecord(fxCall?.mcp), unknownRecord(meta.kiro), claude);
+  }
+  const tools = new Set<unknown>();
+  const addTool = (name: unknown) => {
+    if (name === undefined) return;
+    if (typeof name === "string" && T3_TOOL_PREFIX.test(name)) {
+      servers.push("t3-code");
+      tools.add(name.replace(T3_TOOL_PREFIX, ""));
+    } else {
+      tools.add(name);
+    }
+  };
+  if (toolCall.name != null && toolCall.name !== "call_mcp_tool") addTool(toolCall.name);
+  for (const record of records) {
+    if (!record) continue;
+    servers.push(...mcpServerNames(record));
+    for (const key of [
+      "tool",
+      "toolId",
+      "tool_id",
+      "toolName",
+      "tool_name",
+      "mcpToolName",
+      "ToolName",
+    ]) {
+      addTool(record[key]);
+    }
+  }
+  if (servers.length === 0) {
+    const namedMcp = [...tools].some(
+      (tool) => typeof tool === "string" && /^mcp(?:_|::)/.test(tool),
+    );
+    return codexMcp || namedMcp || tools.has(REVIEW_OUTPUT) || tools.has("tool_call")
+      ? "deny"
+      : undefined;
+  }
+  if (
+    servers.some((server) => server !== "t3-code") ||
+    tools.size !== 1 ||
+    (toolCall.kind != null && !["other", "execute", "read"].includes(toolCall.kind))
+  )
+    return "deny";
+  const [tool] = tools;
+  return isReviewOutput(tool, reviewProxyInput(input)) ? "allow" : "deny";
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
+  if (runtimePolicy.readOnlyReview) {
+    const disposition = reviewMcpDisposition(request);
+    if (disposition !== undefined) return disposition;
+  }
   return acpOperationDisposition(runtimePolicy, {
     kind: request.subject?.type === "command" ? "execute" : request.toolCall.kind,
     changedPaths: acpChangedPathsOfToolCall(request.toolCall),
@@ -329,13 +454,51 @@ export function acpMcpToolApprovalElicitationDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.CreateElicitationRequest,
   nativeRequestId?: string,
-): "ask" | "allow" | undefined {
+  trackedInput?: unknown,
+): AcpPermissionDisposition | undefined {
+  const meta = unknownRecord(request._meta);
   if (
     request.mode !== "form" ||
-    (unknownRecord(request._meta)?.codex_approval_kind !== "mcp_tool_call" &&
+    (meta?.codex_approval_kind !== "mcp_tool_call" &&
       nativeRequestId?.startsWith("mcp_tool_call_approval_") !== true)
   ) {
     return undefined;
+  }
+  if (runtimePolicy.readOnlyReview) {
+    const form = unknownRecord(request.requestedSchema);
+    const tracked = unknownRecord(trackedInput);
+    const tool = meta?.tool_name;
+    const trackedParams = unknownRecord(tracked?.arguments);
+    if (
+      !meta ||
+      (meta.codex_approval_kind !== undefined && meta.codex_approval_kind !== "mcp_tool_call") ||
+      meta.source === "connector" ||
+      meta.codex_requires_user_input === true ||
+      !isReviewOutput(
+        tool,
+        meta.tool_params === undefined ? trackedParams : unknownRecord(meta.tool_params),
+      ) ||
+      form?.type !== "object" ||
+      Object.keys(unknownRecord(form.properties) ?? {}).length > 0 ||
+      (Array.isArray(form.required) && form.required.length > 0) ||
+      (tracked?.tool !== undefined && tracked.tool !== tool) ||
+      (trackedParams !== undefined && !isReviewOutput(tool, trackedParams)) ||
+      hasCommand(tracked)
+    )
+      return "deny";
+    // codex-acp forwards _meta but drops serverName. Its message-only form names the
+    // server in Codex's standard approval question when there is no correlated call.
+    const servers = [
+      ...mcpServerNames(meta),
+      ...mcpServerNames(unknownRecord(request)),
+      ...mcpServerNames(tracked),
+    ];
+    const question = /^Allow the (.+) MCP server to run tool "([^"]+)"\?$/.exec(request.message);
+    if (question && (question[1] !== "t3-code" || question[2] !== tool)) return "deny";
+    return (servers.length > 0 || question !== null) &&
+      servers.every((server) => server === "t3-code")
+      ? "allow"
+      : "deny";
   }
   // T3's authenticated MCP endpoint enforces scope; only explicit approval mode needs a user prompt.
   return acpPolicyRequiresApproval(runtimePolicy) ? "ask" : "allow";

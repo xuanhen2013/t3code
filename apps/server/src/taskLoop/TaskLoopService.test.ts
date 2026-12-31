@@ -45,6 +45,7 @@ import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import {
@@ -160,6 +161,7 @@ interface FixtureOptions {
   readonly reviewerRuntimeModeLimits?: readonly RuntimeMode[];
   readonly runtimeModeLimitCwds?: string[];
   readonly reviewerRecoveryWaits?: Array<ThreadManagement.ThreadManagementWaitInput>;
+  readonly reviewerWaitStarted?: Queue.Queue<ThreadManagement.ThreadManagementWaitInput>;
   readonly reviewerLiveApproval?: boolean;
   readonly challengeGeneration?: ReviewGeneration;
   readonly structuredReview?: (
@@ -545,6 +547,11 @@ const makeFixtureLayer = (
             options.reviewerRecoveryWaits?.push(input);
             const waits = (waitCounts.get(input.threadId) ?? 0) + 1;
             waitCounts.set(input.threadId, waits);
+            if (options.reviewerWaitStarted) {
+              if (waits === 1) yield* addReviewQuestion(input.threadId, run.id, "slice");
+              yield* Queue.offer(options.reviewerWaitStarted, input);
+              return yield* threads.waitForThread(input);
+            }
             if (options.reviewerLiveApproval && waits === 1) {
               const afterSequence = yield* sink.latestSequence().pipe(Effect.orDie);
               const requestId = yield* addReviewQuestion(input.threadId, run.id, "live", true);
@@ -1147,6 +1154,42 @@ it.live("clears pending reviewer questions while waiting through timed-out slice
       }),
   );
 });
+
+it.effect("rescans pending questions every five minutes until the review deadline", () =>
+  Effect.gen(function* () {
+    const waits = yield* Queue.unbounded<ThreadManagement.ThreadManagementWaitInput>();
+    const interrupts: Array<ThreadManagement.ThreadManagementInterruptInput> = [];
+    yield* withFixture(
+      { reviewerWaitStarted: waits, reviewerInterrupts: interrupts },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          yield* seed(workspace);
+          const service = yield* TaskLoopService.TaskLoopService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const started = yield* service.challenge({
+            requestId: "finite-review-deadline",
+            sourceThreadId: sourceId,
+          });
+          const first = yield* Queue.take(waits);
+          expect(first.timeoutMs).toBe(300_000);
+          const requests = threads.getThreadRecords(first.threadId, ["runtimeRequests"]);
+          expect((yield* requests).runtimeRequests).toMatchObject([{ status: "pending" }]);
+          yield* TestClock.adjust("5 minutes");
+          expect(yield* Queue.take(waits)).toEqual(first);
+          expect((yield* requests).runtimeRequests).toMatchObject([{ status: "resolved" }]);
+          yield* TestClock.adjust("59 seconds");
+          expect(interrupts).toEqual([]);
+          yield* TestClock.adjust("1 second");
+          expect(yield* settled(service, started.id)).toMatchObject({
+            phase: "paused",
+            statusReason: { code: "challenge_timeout" },
+            reviewPanel: [{ status: "timed_out", threadId: first.threadId }],
+          });
+          expect(interrupts).toMatchObject([{ threadId: first.threadId, runId: first.runId }]);
+        }).pipe(Effect.provideService(TaskLoopAgents.ReviewTimeout, "6 minutes")),
+    );
+  }),
+);
 
 it.live(
   "declines a live reviewer approval from the lifecycle stream and completes its output",

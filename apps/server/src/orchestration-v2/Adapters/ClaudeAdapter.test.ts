@@ -720,7 +720,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
   });
 
   it("passes workspace folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
-    const options = ClaudeAdapter.makeClaudeQueryOptions({
+    const input = {
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-add-dir",
       resume: false,
@@ -735,7 +735,8 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         launchArgs:
           '--add-dir ../apps ../lib --verbose --add-dir=/shared --plugin-dir ./a --plugin-dir=./b.zip --append-system-prompt "--plugin-dir=./prompt"',
       },
-    });
+    };
+    const options = ClaudeAdapter.makeClaudeQueryOptions(input);
     assert.deepEqual(options.additionalDirectories, [
       "/workspace",
       "/repos/api",
@@ -754,15 +755,24 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       { type: "local", path: "./b.zip" },
     ]);
     assert.isUndefined(options.extraArgs?.["plugin-dir"]);
-    const bare = ClaudeAdapter.makeClaudeQueryOptions({
+    const readOnlyReview = { managedMcpConfig: false };
+    const review = ClaudeAdapter.makeClaudeQueryOptions({ ...input, readOnlyReview });
+    assert.deepEqual(review.additionalDirectories, ["/workspace", "/repos/api", "/attachments"]);
+    assert.isUndefined(review.plugins);
+    assert.isUndefined(review.extraArgs?.["plugin-dir"]);
+    assert.isUndefined(review.extraArgs?.["add-dir"]);
+    const bareInput = {
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
       nativeThreadId: "native-bare-plugin-dir",
       resume: false,
       cwd: "/workspace",
       settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs: "--plugin-dir --verbose" },
-    });
+    };
+    const bare = ClaudeAdapter.makeClaudeQueryOptions(bareInput);
     assert.isUndefined(bare.plugins);
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
+    const bareReview = ClaudeAdapter.makeClaudeQueryOptions({ ...bareInput, readOnlyReview });
+    assert.isUndefined(bareReview.extraArgs?.["plugin-dir"]);
   });
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {

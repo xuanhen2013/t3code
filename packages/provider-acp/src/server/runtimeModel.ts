@@ -1246,6 +1246,12 @@ export function withTrackedPermissionToolCall(
     ...params,
     toolCall: {
       ...params.toolCall,
+      ...(params.toolCall.name === undefined && typeof tracked.data.name === "string"
+        ? { name: tracked.data.name }
+        : {}),
+      ...(params.toolCall._meta === undefined && isRecord(tracked.data.meta)
+        ? { _meta: tracked.data.meta as NonNullable<EffectAcpSchema.ToolCallUpdate["_meta"]> }
+        : {}),
       ...(title === undefined && typeof tracked.data.title === "string"
         ? { title: tracked.data.title }
         : {}),

@@ -4649,6 +4649,57 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("answers review approvals from the matching MCP call without prompting", () =>
+    Effect.gen(function* () {
+      const responses: unknown[] = [];
+      const acp = yield* openAcpHarness({
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        runtime: {
+          onPrompt: Effect.fn("review.onPrompt")(function* (_p, _o, ctrl) {
+            for (const server of ["t3-code", "other"]) {
+              const toolCallId = `mcp-${server}`;
+              yield* ctrl.emitSessionUpdate(
+                u.tc(toolCallId, "Submit output", "execute", "pending", {
+                  _meta: { is_mcp_tool_call: true },
+                  rawInput: { server, tool: "t3_submit_output", arguments: { json: "{}" } },
+                }),
+              );
+              const permission = yield* ctrl.requestPermission({
+                sessionId: SESSION_ID,
+                toolCall: { toolCallId, kind: "execute" },
+                _meta: { is_mcp_tool_approval: true },
+                options: [
+                  { kind: "allow_once", name: "Allow", optionId: "allow" },
+                  { kind: "reject_once", name: "Deny", optionId: "deny" },
+                ],
+              });
+              const elicitation = yield* ctrl.requestElicitation({
+                sessionId: SESSION_ID,
+                toolCallId,
+                mode: "form",
+                message: "Submit output?",
+                _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "t3_submit_output" },
+                requestedSchema: { type: "object", properties: {} },
+              });
+              responses.push(permission.outcome, elicitation);
+              yield* ctrl.emitSessionUpdate(u.done(toolCallId));
+            }
+            return END_TURN;
+          }),
+        },
+      });
+      yield* acp.thread.turn("Review", { runtimePolicy: { readOnlyReview: true } });
+      assert.isEmpty(acp.eventsOf("runtime_request.updated"));
+      assert.deepEqual(responses, [
+        { outcome: "selected", optionId: "allow" },
+        { action: "accept", content: {} },
+        { outcome: "selected", optionId: "deny" },
+        { action: "decline" },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "wires form elicitations across accept, cancel, decline, and full-access MCP auto-approve",
     () =>
