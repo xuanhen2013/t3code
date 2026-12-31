@@ -58,6 +58,7 @@ import * as DesktopLinuxUrlHandler from "./DesktopLinuxUrlHandler.ts";
 import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
+import * as DesktopThreadNotifications from "./DesktopThreadNotifications.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -113,6 +114,7 @@ interface StubbedDesktop {
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
+  readonly signalsTakenOver?: Deferred.Deferred<void>;
   readonly answerDialog?: (options: Electron.MessageBoxOptions) => number;
 }
 
@@ -168,6 +170,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
           register: () => Effect.void,
           relaunch: () => Effect.void,
+          takeOverSignals: stub.signalsTakenOver
+            ? Deferred.succeed(stub.signalsTakenOver, undefined).pipe(Effect.asVoid)
+            : Effect.void,
         }),
         Effect.provideService(DesktopClerk.DesktopClerk, {
           configure: () => Effect.void,
@@ -270,6 +275,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
+          Layer.mock(DesktopThreadNotifications.DesktopThreadNotifications, {}),
           Layer.mock(DesktopWebLinks.DesktopWebLinks, {}),
           Layer.mock(DesktopWslEnvironment.DesktopWslEnvironment, {}),
           Layer.mock(ElectronMenu.ElectronMenu, {}),
@@ -314,6 +320,7 @@ it.effect.each([false])(
       const historyStarted = yield* Deferred.make<void>();
       const releaseHistory = yield* Deferred.make<void>();
       const tokenRequested = yield* Deferred.make<void>();
+      const signalsTakenOver = yield* Deferred.make<void>();
       const events: string[] = [];
       onBeforeRequest.mockReset();
       onBeforeRequest.mockImplementationOnce(() => {
@@ -332,6 +339,7 @@ it.effect.each([false])(
         beforeReady: Deferred.succeed(readyStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseReady)),
         ),
+        signalsTakenOver,
         initializeSnapShot: Deferred.await(releaseSnapShot),
         registerLinuxUrlHandler: Deferred.succeed(registrationStarted, undefined).pipe(
           Effect.andThen(Deferred.await(releaseRegistration)),
@@ -363,8 +371,11 @@ it.effect.each([false])(
       yield* Deferred.await(registrationStarted);
       // Window creation must not wait on capture shortcut registration.
       yield* Deferred.await(windowStarted);
+      // Signal takeover waits until startup finishes so a blocked boot can still be interrupted.
+      assert.isFalse(yield* Deferred.isDone(signalsTakenOver));
       yield* Deferred.succeed(releaseSnapShot, undefined);
       yield* Deferred.await(tokenRequested);
+      yield* Deferred.await(signalsTakenOver);
       // The backend spawns before menus, and its token is minted without waiting for the renderer.
       assert.deepEqual(
         events.filter((event) => event !== "token"),

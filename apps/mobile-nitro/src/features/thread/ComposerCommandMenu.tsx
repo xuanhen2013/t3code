@@ -143,7 +143,15 @@ type CommandItem =
       readonly id: string;
       /** T3's own commands, which the composer runs rather than sends. */
       readonly type: "command";
-      readonly command: "side" | "btw" | "clear" | "fork" | "usage" | "secret" | "wrapped";
+      readonly command:
+        | "side"
+        | "btw"
+        | "clear"
+        | "fork"
+        | "usage"
+        | "usage-limits"
+        | "secret"
+        | "wrapped";
       readonly label: string;
       readonly description: string;
     }
@@ -322,7 +330,7 @@ function slashItems(input: {
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
   const local = (
-    command: "side" | "btw" | "clear" | "fork" | "secret" | "wrapped",
+    command: "side" | "btw" | "clear" | "fork" | "usage-limits" | "secret" | "wrapped",
     description: string,
   ) => {
     if (command.includes(query)) {
@@ -354,7 +362,7 @@ function slashItems(input: {
       resolveProviderSlashCommandsForCwd(input.provider, input.cwd),
       input.local.offersUsageLimits,
     );
-    if (alias && USAGE_LIMITS_COMMAND.name.includes(query)) {
+    if (alias && alias.command.includes(query)) {
       items.push({ id: "cmd:usage", type: "command", ...alias });
     }
     const providerCommands = getProviderSlashCommandsForSlashMenu(
@@ -367,7 +375,10 @@ function slashItems(input: {
       if (command.name.toLowerCase() === "fork") continue;
       if (command.name === "clear" && input.local.offersFreshSession) continue;
       // Opens the Usage tab; sent as text, the provider would not know it.
-      if (command.name === USAGE_LIMITS_COMMAND.name) continue;
+      if (command.name === USAGE_LIMITS_COMMAND.name) {
+        if (input.local.offersUsageLimits) local("usage-limits", command.description ?? "");
+        continue;
+      }
       if (command.name === "compact" && !input.local.hasCompactableConversation) continue;
       if (!input.hasThread && input.provider.driver === "codex" && command.name === "feedback") {
         continue;
@@ -889,7 +900,7 @@ function MenuPopover(props: {
   const [now] = useState(() => Date.now());
   const shells = useAtomValue(
     trigger.kind === "path" && trigger.query.trim() !== ""
-      ? environmentThreadShells.threadShellsAtom
+      ? environmentThreadShells.visibleThreadShellsAtom
       : NO_SHELLS,
   );
   const projects = useAtomValue(
@@ -1078,7 +1089,8 @@ function MenuPopover(props: {
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);
     }
-    if (item.type === "command" && item.command === "usage") openAppLink({ kind: "usage" });
+    if (item.type === "command" && (item.command === "usage" || item.command === "usage-limits"))
+      openAppLink({ kind: "usage" });
     if (item.type === "command" && item.command === "wrapped") navigation.navigate("Wrapped");
   };
   const rows = items.map((item, index) => ({

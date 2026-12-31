@@ -62,7 +62,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           assert.equal(error._tag, "TelemetryLockedError");
         }
         assert.isFalse(yield* analytics.record("server.boot.heartbeat", { threadCount: 1 }));
-        assert.isFalse(yield* analytics.record("mcp.tool.invoked", { tool: "t3_thread_read" }));
+        for (const tool of ["t3_thread_read", "t3_thread_send", "html_preview", "html_render"]) {
+          for (const delivery of ["local", "linked"]) {
+            assert.isFalse(
+              yield* analytics.record("mcp.tool.invoked", {
+                tool,
+                callerProvider: "codex",
+                delivery,
+                outcome: "ok",
+              }),
+            );
+          }
+        }
         assert.isFalse(yield* analytics.record("agent.feedback", { expected: "private text" }));
         assert.isFalse(
           yield* analytics.recordError({ runtime: "server", source: "defect", errorTag: "Error" }),

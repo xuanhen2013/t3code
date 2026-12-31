@@ -73,7 +73,7 @@ import { useLinkedThreadOpener } from "~/state/linkedThreadView";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment, threadFamilies } from "~/state/threads";
+import { environmentThreadShells, threadEnvironment, threadFamilies } from "~/state/threads";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -924,7 +924,7 @@ function EnabledThreadSubagentsPanel({
     shells: descendantShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
     isThreadHidden: (targetId) => hiddenKeys.has(threadKey({ environmentId, threadId: targetId })),
-    childShellsComplete: familyReadState === "settled",
+    excludedChildIds: useAtomValue(environmentThreadShells.excludedSubagentIdsAtom(threadRef)),
     resolve: m,
   });
 
@@ -973,6 +973,7 @@ function EnabledThreadSubagentsPanel({
   };
 
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  if (hiddenKeys.has(threadKey(threadRef))) return null;
   const loadingEmpty =
     familyReadState === "pending" ||
     (familyReadState !== "failed" &&
