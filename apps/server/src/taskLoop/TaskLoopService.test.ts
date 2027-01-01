@@ -66,6 +66,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { InternalContinuationCommandId } from "../orchestration-v2/CommandPolicy.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { checkOutput, outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -143,6 +144,12 @@ type ReviewCall = {
   readonly threadId: ThreadId;
   readonly outputSchema: Readonly<Record<string, Schema.Json>>;
 };
+type ReviewWake = {
+  threadId: ThreadId;
+  original: RunId;
+  continuation: RunId;
+  outputSchema: Readonly<Record<string, Schema.Json>> | undefined;
+};
 
 interface FixtureOptions {
   readonly panel?: boolean;
@@ -163,6 +170,14 @@ interface FixtureOptions {
   readonly runtimeModeLimitCwds?: string[];
   readonly reviewerRecoveryWaits?: Array<ThreadManagement.ThreadManagementWaitInput>;
   readonly reviewerWaitStarted?: Queue.Queue<ThreadManagement.ThreadManagementWaitInput>;
+  readonly reviewerReminders?: Array<CommandId>;
+  readonly reviewerDelegated?: {
+    readonly waits: Array<ThreadManagement.ThreadManagementWaitInput>;
+    readonly pending: Queue.Queue<{ threadId: ThreadId; original: RunId }>;
+    readonly wake: Deferred.Deferred<void>;
+    readonly resumed: Queue.Queue<ReviewWake>;
+    readonly release: Deferred.Deferred<void>;
+  };
   readonly reviewerLiveApproval?: Queue.Queue<{ threadId: ThreadId; requestId: RuntimeRequestId }>;
   readonly challengeGeneration?: ReviewGeneration;
   readonly structuredReview?: (
@@ -499,6 +514,8 @@ const makeFixtureLayer = (
       return ThreadManagement.ThreadManagementService.of({
         ...threads,
         dispatch: (command) => {
+          if (command.commandId.startsWith("task-loop:remind:"))
+            options.reviewerReminders?.push(command.commandId);
           if (
             command.type === "thread.create" &&
             command.subagentOfThreadId !== undefined &&
@@ -519,7 +536,7 @@ const makeFixtureLayer = (
           Effect.gen(function* () {
             if (!reviewers.has(input.threadId)) return yield* threads.waitForThread(input);
             const projection = yield* threads
-              .getThreadRecords(input.threadId, ["messages", "runs"])
+              .getThreadRecords(input.threadId, ["messages", "runs", "providerThreads"])
               .pipe(Effect.orDie);
             const run = projection.runs.find((candidate) => candidate.id === input.runId);
             const message = projection.messages.find(
@@ -531,6 +548,129 @@ const makeFixtureLayer = (
             options.reviewerRecoveryWaits?.push(input);
             const waits = (waitCounts.get(input.threadId) ?? 0) + 1;
             waitCounts.set(input.threadId, waits);
+            if (options.reviewerDelegated) {
+              const delegated = options.reviewerDelegated;
+              delegated.waits.push(input);
+              const now = yield* DateTime.now;
+              if (waits > 1) return yield* threads.waitForThread(input);
+              const original = {
+                ...run,
+                status: "completed" as const,
+                startedAt: run.startedAt ?? now,
+                completedAt: now,
+              };
+              const providerThread = projection.providerThreads.find(
+                (candidate) => candidate.id === run.providerThreadId,
+              );
+              if (!providerThread) return yield* Effect.die("Missing reviewer provider thread");
+              yield* sink
+                .write({
+                  events: [
+                    {
+                      id: EventId.make(`fixture:review-background:${run.id}`),
+                      type: "provider-thread.updated",
+                      threadId: input.threadId,
+                      occurredAt: now,
+                      payload: {
+                        ...providerThread,
+                        pendingBackgroundTasks: [
+                          {
+                            kind: "command",
+                            taskId: "background-review",
+                            runId: original.id,
+                            awaited: true,
+                          },
+                        ],
+                      },
+                    },
+                    runEvent(`fixture:review-first:${run.id}`, "run.updated", original, now),
+                  ],
+                })
+                .pipe(Effect.orDie);
+              yield* Effect.gen(function* () {
+                yield* Deferred.await(delegated.wake);
+                const commandId = CommandId.make(`fixture:review-wake:${run.id}`);
+                const dispatched = yield* threads
+                  .dispatch({
+                    type: "message.dispatch",
+                    commandId,
+                    threadId: input.threadId,
+                    messageId: MessageId.make(`fixture:review-wake:${run.id}`),
+                    text: "Background command finished",
+                    attachments: [],
+                    dispatchMode: { type: "queue_after_active" },
+                    createdBy: "agent",
+                    creationSource: "server",
+                    notification: {
+                      source: { kind: "command" },
+                      sourceRunId: original.id,
+                      outcome: "completed",
+                      summary: "Background command finished",
+                    },
+                  })
+                  .pipe(
+                    Effect.provideService(InternalContinuationCommandId, commandId),
+                    Effect.orDie,
+                  );
+                const created = dispatched.storedEvents.find(
+                  ({ event }) => event.type === "run.created",
+                )?.event;
+                if (!created || created.type !== "run.created")
+                  return yield* Effect.die("Missing wake run");
+                const continuationId = created.payload.id;
+                yield* sink
+                  .write({
+                    events: [
+                      {
+                        id: EventId.make(`fixture:review-background-finished:${run.id}`),
+                        type: "provider-thread.updated",
+                        threadId: input.threadId,
+                        occurredAt: now,
+                        payload: { ...providerThread, pendingBackgroundTasks: [] },
+                      },
+                    ],
+                  })
+                  .pipe(Effect.orDie);
+                yield* Queue.offer(delegated.resumed, {
+                  threadId: input.threadId,
+                  original: original.id,
+                  continuation: continuationId,
+                  outputSchema: created.payload.outputSchema,
+                });
+                yield* Deferred.await(delegated.release);
+                yield* threads
+                  .submitRunOutput({
+                    threadId: input.threadId,
+                    commandId: CommandId.make(`fixture:review-submit:${continuationId}`),
+                    json: JSON.stringify(output),
+                  })
+                  .pipe(Effect.orDie);
+                const records = yield* threads
+                  .getThreadRecords(input.threadId, ["runs"])
+                  .pipe(Effect.orDie);
+                const submitted = records.runs.find(
+                  (candidate) => candidate.id === continuationId,
+                )!;
+                const completedAt = yield* DateTime.now;
+                yield* sink
+                  .write({
+                    events: [
+                      runEvent(`fixture:review-finish:${continuationId}`, "run.updated", {
+                        ...submitted,
+                        status: "completed",
+                        startedAt: submitted.startedAt ?? completedAt,
+                        completedAt,
+                      }),
+                    ],
+                  })
+                  .pipe(Effect.orDie);
+              }).pipe(Effect.forkChild);
+              yield* Queue.offer(delegated.pending, {
+                threadId: input.threadId,
+                original: original.id,
+              });
+              return yield* threads.waitForThread(input);
+            }
             if (options.reviewerWaitStarted) {
               if (waits === 1) yield* addReviewQuestion(input.threadId, run.id, "slice");
               yield* Queue.offer(options.reviewerWaitStarted, input);
@@ -1126,6 +1266,116 @@ it.live("waits across five-minute slices and accepts submitted output without a 
       }),
   );
 });
+
+it.live("waits for a background wake and uses its submitted review without a reminder", () =>
+  Effect.gen(function* () {
+    const waits: Array<ThreadManagement.ThreadManagementWaitInput> = [];
+    const reminders: Array<CommandId> = [];
+    const pending = yield* Queue.unbounded<{ threadId: ThreadId; original: RunId }>();
+    const wake = yield* Deferred.make<void>();
+    const resumed = yield* Queue.unbounded<ReviewWake>();
+    const release = yield* Deferred.make<void>();
+    yield* withFixture(
+      {
+        reviewerDelegated: { waits, pending, wake, resumed, release },
+        reviewerReminders: reminders,
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          yield* seed(workspace);
+          const service = yield* TaskLoopService.TaskLoopService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const started = yield* service.challenge({
+            requestId: "review-background-wake",
+            sourceThreadId: sourceId,
+          });
+          const { threadId, original } = yield* Queue.take(pending);
+          expect(waits[0]).toMatchObject({
+            threadId,
+            runId: original,
+            untilDelegatedWorkSettled: true,
+          });
+          const beforeWake = yield* threads.getThreadRecords(threadId, ["runs", "messages"]);
+          expect(beforeWake.runs).toMatchObject([{ id: original, status: "completed" }]);
+          expect(beforeWake.runs).toHaveLength(1);
+          expect(reminders).toEqual([]);
+          yield* Deferred.succeed(wake, undefined);
+          const { continuation, outputSchema } = yield* Queue.take(resumed);
+          expect(outputSchema).toEqual(beforeWake.runs[0]!.outputSchema);
+          const afterWake = yield* threads.getThreadRecords(threadId, ["runs", "messages"]);
+          expect(afterWake.runs).toMatchObject([
+            { id: original, status: "completed" },
+            { id: continuation, status: "starting" },
+          ]);
+          expect(afterWake.messages.some(({ id }) => id.startsWith("task-loop:reminder:"))).toBe(
+            false,
+          );
+          expect(reminders).toEqual([]);
+          yield* Deferred.succeed(release, undefined);
+          expect(yield* settled(service, started.id)).toMatchObject({
+            phase: "awaiting_card",
+            card: output.card,
+            reviewPanel: [{ status: "succeeded", threadId }],
+          });
+          expect(waits).toHaveLength(1);
+          expect(
+            waits.every((wait) => wait.runId === original && wait.untilDelegatedWorkSettled),
+          ).toBe(true);
+          const finished = yield* threads.getThreadRecords(threadId, ["runs", "messages"]);
+          expect(finished.runs).toHaveLength(2);
+          expect(finished.runs[1]).toMatchObject({ id: continuation, output: { value: output } });
+          expect(finished.messages.some(({ id }) => id.startsWith("task-loop:reminder:"))).toBe(
+            false,
+          );
+          expect(reminders).toEqual([]);
+        }),
+    );
+  }),
+);
+
+it.live("interrupts the latest wake continuation when a pending review is paused", () =>
+  Effect.gen(function* () {
+    const waits: Array<ThreadManagement.ThreadManagementWaitInput> = [];
+    const pending = yield* Queue.unbounded<{ threadId: ThreadId; original: RunId }>();
+    const wake = yield* Deferred.make<void>();
+    const resumed = yield* Queue.unbounded<ReviewWake>();
+    const release = yield* Deferred.make<void>();
+    const interrupts: Array<ThreadManagement.ThreadManagementInterruptInput> = [];
+    yield* withFixture(
+      {
+        reviewerDelegated: { waits, pending, wake, resumed, release },
+        reviewerInterrupts: interrupts,
+      },
+      ({ workspace }) =>
+        Effect.gen(function* () {
+          yield* seed(workspace);
+          const service = yield* TaskLoopService.TaskLoopService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const started = yield* service.challenge({
+            requestId: "pause-review-background-wake",
+            sourceThreadId: sourceId,
+          });
+          yield* Queue.take(pending);
+          yield* Deferred.succeed(wake, undefined);
+          const { threadId, continuation } = yield* Queue.take(resumed);
+          expect(yield* threads.getThreadShell(threadId)).toMatchObject({
+            latestRunId: continuation,
+          });
+          const paused = yield* service.pause({
+            runId: started.id,
+            expectedRevision: started.revision,
+          });
+          expect(paused).toMatchObject({ phase: "paused", statusReason: { code: "user_paused" } });
+          expect(interrupts).toMatchObject([{ threadId, runId: continuation }]);
+          expect(interrupts).toHaveLength(1);
+          expect((yield* threads.getThreadRecords(threadId, ["runs"])).runs).toMatchObject([
+            { status: "completed" },
+            { id: continuation, status: "interrupted" },
+          ]);
+        }),
+    );
+  }),
+);
 
 it.effect(
   "leaves questions pending for the user across wait slices until an explicit deadline",

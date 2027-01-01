@@ -23,6 +23,12 @@ export const CanRememberProjectApproval = Context.Reference<boolean>(
   { defaultValue: () => false },
 );
 
+// Only the server dispatching this command can grant it. Continuation fields also exist on RPCs.
+export const InternalContinuationCommandId = Context.Reference<CommandId | undefined>(
+  "t3/orchestration-v2/InternalContinuationCommandId",
+  { defaultValue: () => undefined },
+);
+
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
 

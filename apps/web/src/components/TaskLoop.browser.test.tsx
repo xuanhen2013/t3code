@@ -2077,6 +2077,21 @@ it.each(["command", "user_input"] as const)(
     const pane = page.getByTestId("side-thread-pane");
     await expect.element(pane).toHaveAttribute("data-side-chat-pane", child.id);
     const approve = { name: "批准", exact: true } as const;
+    const expectFixedReviewerControls = (question: Element) => {
+      const form = question.closest('form[data-chat-composer-form="true"]');
+      expect(form).not.toBeNull();
+      const controls = form!.querySelectorAll<HTMLElement>(
+        '[data-chat-provider-model-picker], [data-composer-shortcut~="composer.effort"], [data-composer-shortcut~="composer.mode"]',
+      );
+      expect(
+        [...controls].filter(
+          (control) =>
+            !control.hasAttribute("disabled") &&
+            control.getAttribute("aria-disabled") !== "true" &&
+            !control.closest("[inert]"),
+        ),
+      ).toEqual([]);
+    };
     const expectResponse = (index: 0 | 1) =>
       vi.waitFor(() =>
         expect(
@@ -2096,6 +2111,8 @@ it.each(["command", "user_input"] as const)(
       await expect.element(pane.getByText("独立运行")).toBeInTheDocument();
       await pane.getByRole("button", approve).click();
     } else {
+      await expect.element(pane.getByText("要检查哪些报告？")).toBeVisible();
+      expectFixedReviewerControls(pane.getByText("要检查哪些报告？").element());
       await pane.getByText("本周报告").click();
     }
     await expectResponse(0);
@@ -2112,6 +2129,8 @@ it.each(["command", "user_input"] as const)(
       await expect.element(page.getByRole("button", approve)).toBeEnabled();
       await page.getByRole("button", { name: "拒绝", exact: true }).click();
     } else {
+      await expect.element(page.getByText("要检查哪些报告？")).toBeVisible();
+      expectFixedReviewerControls(page.getByText("要检查哪些报告？").element());
       await page.getByText("本周报告").click();
     }
     await expectResponse(1);

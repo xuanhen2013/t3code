@@ -975,15 +975,33 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
   }).pipe(Effect.provide(makeLayer())),
 );
 
-it.effect("waitForThread returns the result of the turn that answered a cut run's question", () =>
+it.effect.each([
+  { label: "a cut run", status: "cancelled" as const, systemChild: false },
+  { label: "a completed system child", status: "completed" as const, systemChild: true },
+])("waitForThread follows $label's answered question", ({ status, systemChild }) =>
   Effect.gen(function* () {
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
-    const thread = makeThread(ThreadId.make("thread:cut-question"), now);
+    const parentId = ThreadId.make("thread:question-parent");
+    const thread = makeThread(
+      ThreadId.make("thread:cut-question"),
+      now,
+      systemChild
+        ? {
+            createdBy: "system",
+            creationSource: "server",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+              rootThreadId: parentId,
+            },
+          }
+        : {},
+    );
     const cut = makeRun(thread.id, RunId.make("cut"), now, {
-      status: "cancelled",
+      status,
       completedAt: now,
       outputSchema: { type: "object" },
     });
@@ -1054,6 +1072,7 @@ it.effect("waitForThread returns the result of the turn that answered a cut run'
       threadId: thread.id,
       projectId: thread.projectId,
       runId: cut.id,
+      ...(systemChild ? { untilDelegatedWorkSettled: true } : {}),
       timeoutMs: 15_000,
     });
     const unanswered = yield* wait.pipe(Effect.forkChild);
@@ -1069,12 +1088,16 @@ it.effect("waitForThread returns the result of the turn that answered a cut run'
       requestId,
       answers: { color: "Teal" },
     });
+    yield* TestClock.adjust("50 millis");
+    expect(waiter.pollUnsafe()).toBeUndefined();
     const { runId } = yield* threads.submitRunOutput({
       threadId: thread.id,
       commandId: CommandId.make("submit"),
       json: '{"color":"Teal"}',
     });
     expect(runId).not.toBe(cut.id);
+    yield* TestClock.adjust("50 millis");
+    expect(waiter.pollUnsafe()).toBeUndefined();
     const answer = (yield* orchestrator.getThreadProjection(thread.id)).runs.find(
       (run) => run.id === runId,
     )!;
@@ -1088,9 +1111,10 @@ it.effect("waitForThread returns the result of the turn that answered a cut run'
         }),
       ],
     });
+    const result = { id: runId, status: "completed", output: { value: { color: "Teal" } } };
     expect(yield* Fiber.join(waiter)).toMatchObject({
       timedOut: false,
-      run: { id: runId, status: "completed", output: { value: { color: "Teal" } } },
+      ...(systemChild ? { resultRun: result } : { run: result }),
     });
   }).pipe(Effect.provide(makeLayer())),
 );

@@ -17,7 +17,7 @@ import type {
 } from "./ProjectionStore.ts";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { InternalContinuationCommandId, isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { isPromptCacheWarm } from "./IdleCompaction.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -310,10 +310,11 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         : note.settled
           ? noteText
           : `${noteText}\n\n${CONTINUE_PROMPT}`;
+    const commandId = CommandId.make(`command:restart-continuation:${input.sourceRunId}`);
     yield* threads
       .dispatch({
         type: "message.dispatch",
-        commandId: CommandId.make(`command:restart-continuation:${input.sourceRunId}`),
+        commandId,
         threadId: input.threadId,
         messageId,
         text: compact?.text ?? text,
@@ -340,6 +341,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         restartContinuationOfRunId: input.sourceRunId,
       })
       .pipe(
+        Effect.provideService(InternalContinuationCommandId, commandId),
         Effect.flatMap(({ storedEvents, replayed }) => {
           if (replayed) return skip("command-replayed");
           // A stale command can be accepted with only a metadata update.

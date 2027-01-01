@@ -41,6 +41,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  isSystemSubagentThread,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
@@ -1860,6 +1861,15 @@ const make = Effect.gen(function* () {
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
+      // A system child's turn can complete with a message question still open. Its answer can
+      // start the turn that submits the result, so the reviewer must not be prompted again yet.
+      if (
+        resultRun.status === "completed" &&
+        isSystemSubagentThread(all.thread) &&
+        (yield* openQuestions(records.runs, all.runtimeRequests)).length > 0
+      ) {
+        return { resultRun: undefined, runs: records.runs };
+      }
       if (
         yield* orchestrator
           .recoveredQuestionPending(input.threadId, resultRun, all.runtimeRequests)

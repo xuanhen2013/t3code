@@ -125,10 +125,23 @@ const liveSessionAdapter: typeof adapter = {
     ),
 };
 const layerLiveSessionTest = makeTestLayer(undefined, liveSessionAdapter);
+const layerSteerReceiptTest = makeTestLayer(undefined, {
+  ...liveSessionAdapter,
+  openSession: (input) =>
+    liveSessionAdapter
+      .openSession(input)
+      .pipe(Effect.map((session) => ({ ...session, reportsSteerAcceptance: true }))),
+});
 
-it.effect.each(["system-review", "system-development", "provider-native"] as const)(
-  "protects %s messages and queues while routing approvals to the owner",
-  (kind) =>
+it.effect.each([
+  { kind: "system-review", steerable: false },
+  { kind: "system-review", steerable: true },
+  { kind: "system-development", steerable: false },
+  { kind: "system-development", steerable: true },
+  { kind: "provider-native", steerable: false },
+] as const)(
+  "protects $kind messages and queues while routing approvals to the owner (steerable: $steerable)",
+  ({ kind, steerable }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -137,6 +150,7 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
       const threadId = ThreadId.make(`thread:readonly-child:${kind}`);
       const projectId = ProjectId.make(`project:readonly:${kind}`);
       const sessionId = ProviderSessionId.make(`session:readonly:${kind}`);
+      const reviewSchema = { type: "object" } as const;
       const now = yield* DateTime.now;
       const create = (id: ThreadId) => ({
         type: "thread.create" as const,
@@ -167,7 +181,7 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
       });
       yield* orchestrator.dispatch({
         ...message("first", "start_immediately"),
-        ...(kind === "system-review" ? { outputSchema: { type: "object" } } : {}),
+        ...(kind === "system-review" ? { outputSchema: reviewSchema } : {}),
       });
       yield* orchestrator.dispatch(message("queued", "queue_after_active"));
       const before = yield* projections.getThreadProjection(threadId);
@@ -352,6 +366,67 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
       const requestId = RuntimeRequestId.make(`${kind}:question`);
       const nodeId = NodeId.make(`${kind}:question`);
       const event = { threadId, occurredAt: now, runId: active.id, nodeId };
+      const attempt = before.attempts.find((row) => row.id === active.activeAttemptId)!;
+      const providerThread = before.providerThreads.find(
+        (row) => row.id === active.providerThreadId,
+      )!;
+      const turnId = ProviderTurnId.make(`${kind}:question-turn`);
+      const running = { ...active, status: "running" as const, startedAt: now };
+      const turn = {
+        id: turnId,
+        providerThreadId: providerThread.id,
+        nodeId: active.rootNodeId!,
+        runAttemptId: attempt.id,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      if (steerable) {
+        // The existing queued run served the read-only controls above; let the answer run next.
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${kind}:clear-queue`),
+          type: "run.updated",
+          runId: queued.id,
+          payload: { ...queued, status: "cancelled", completedAt: now },
+        });
+        yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection,
+          runtimePolicy: {
+            cwd: process.cwd(),
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${kind}:steer-provider-thread`),
+          type: "provider-thread.updated",
+          payload: { ...providerThread, providerSessionId: sessionId },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${kind}:steer-run`),
+          type: "run.updated",
+          payload: running,
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${kind}:steer-attempt`),
+          type: "run-attempt.updated",
+          payload: { ...attempt, status: "running", startedAt: now, providerTurnId: turnId },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${kind}:steer-turn`),
+          type: "provider-turn.updated",
+          payload: turn,
+        });
+      }
       yield* projections.apply({
         ...event,
         type: "node.updated",
@@ -372,6 +447,8 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
           type: "user_input_request",
           runId: active.id,
           nodeId,
+          providerThreadId: steerable ? providerThread.id : null,
+          providerTurnId: steerable ? turnId : null,
           status: "waiting",
           completedAt: null,
           requestId,
@@ -385,7 +462,7 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
         payload: {
           id: requestId,
           nodeId,
-          providerTurnId: null,
+          providerTurnId: steerable ? turnId : null,
           nativeRequestRef: null,
           kind: "user_input",
           status: "pending",
@@ -394,22 +471,73 @@ it.effect.each(["system-review", "system-development", "provider-native"] as con
           resolvedAt: null,
         },
       });
+      const answerCommandId = CommandId.make(`${kind}:answer`);
+      const answerId = MessageId.make(`async-answer:${requestId}`);
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
-        commandId: CommandId.make(`${kind}:answer`),
+        commandId: answerCommandId,
         threadId,
         requestId,
         createdBy: "user",
         creationSource: "web",
         answers: { scope: "Changed files" },
       });
-      const answered = yield* projections.getThreadRecords(threadId, [
-        "messages",
-        "runtimeRequests",
-      ]);
+      const answered = yield* projections.getThreadProjection(threadId);
       assert.equal(answered.runtimeRequests.find((r) => r.id === requestId)?.status, "resolved");
       assert.isTrue(answered.messages.some((m) => m.text === "Which files?\nChanged files"));
-    }).pipe(Effect.provide(layerTest)),
+      if (!steerable) return;
+      assert.isTrue(
+        (yield* outbox.listByCommandId(answerCommandId)).some(
+          (effect) =>
+            effect.request.type === "provider-turn.steer" && effect.request.messageId === answerId,
+        ),
+      );
+      assert.isTrue(
+        answered.turnItems.some(
+          (item) =>
+            item.type === "user_message" &&
+            item.messageId === answerId &&
+            item.inputIntent === "steer" &&
+            item.status === "pending",
+        ),
+      );
+      // The provider ends without acknowledging the steer; a new send must
+      // requeue the answer first under the original message identity.
+      yield* projections.apply({
+        ...event,
+        id: EventId.make(`${kind}:steer-ended-run`),
+        type: "run.updated",
+        payload: { ...running, status: "completed", completedAt: now },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make(`${kind}:steer-ended-turn`),
+        type: "provider-turn.updated",
+        payload: { ...turn, status: "completed", completedAt: now },
+      });
+      yield* orchestrator.dispatch({
+        ...message("later", "queue_after_active"),
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const reordered = yield* projections.getThreadProjection(threadId);
+      const answerRun = reordered.runs.find((row) => row.userMessageId === answerId);
+      const laterRun = reordered.runs.find((row) => row.userMessageId === `${kind}:later`);
+      assert.isDefined(answerRun, "the unread answer must be requeued as a run");
+      assert.isDefined(laterRun);
+      assert.isBelow(answerRun.ordinal, laterRun.ordinal);
+      assert.equal(answerRun.status, "starting");
+      assert.equal(laterRun.status, "queued");
+      assert.deepEqual(answerRun.outputSchema, active.outputSchema);
+      if (kind === "system-review") assert.deepEqual(answerRun.outputSchema, reviewSchema);
+      assert.lengthOf(
+        reordered.messages.filter((row) => row.id === answerId),
+        1,
+      );
+      const requeuedAnswer = reordered.messages.find((row) => row.id === answerId)!;
+      assert.equal(requeuedAnswer.text, "Which files?\nChanged files");
+      assert.equal(requeuedAnswer.runId, answerRun.id);
+    }).pipe(Effect.provide(layerSteerReceiptTest)),
 );
 
 it.effect(
@@ -469,6 +597,22 @@ it.effect(
       });
       const commands: ReadonlyArray<OrchestrationV2Command> = [
         { ...send("user"), createdBy: "user", creationSource: "web" },
+        {
+          ...send("forged-steer-follow-up"),
+          createdBy: "user",
+          creationSource: "web",
+          steerFollowUpOfRunId: initial.runs[0]!.id,
+        },
+        {
+          ...send("forged-notification"),
+          createdBy: "user",
+          creationSource: "web",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Forged background wake",
+          },
+        },
         {
           ...send("user-steer"),
           createdBy: "user",

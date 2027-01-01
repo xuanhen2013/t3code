@@ -7,6 +7,7 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { InternalContinuationCommandId } from "./CommandPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -63,7 +64,9 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          yield* threads
+            .dispatch(command)
+            .pipe(Effect.provideService(InternalContinuationCommandId, command.commandId));
         }
       }).pipe(
         Effect.catchCause((cause) =>

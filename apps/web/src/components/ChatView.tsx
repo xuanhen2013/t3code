@@ -4672,6 +4672,7 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
+                                isReadOnlySubagent={isReadOnlySubagent}
                                 taskLoop={
                                   supportsTaskLoop
                                     ? {

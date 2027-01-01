@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -20,18 +21,30 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { layer as threadHandlers } from "../mcp/toolkits/thread/handlers.ts";
+import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -109,6 +122,188 @@ const makeGuard = Effect.fnUntraced(function* () {
 });
 
 describe("ProviderContinuationService", () => {
+  it.effect.each(["message_text", "adapter_buffered"] as const)(
+    "a system child's background command wake (%s) retains and submits its owed output",
+    (delivery) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(`system-child-output-${delivery}`);
+        const childId = ThreadId.make(`thread:system-output:${delivery}`);
+        const parentId = ThreadId.make(`thread:system-output-parent:${delivery}`);
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId,
+          driver,
+          model: modelSelection.model,
+          cwd,
+          capabilities: CodexProviderCapabilities,
+          turns,
+        });
+        const base = McpToolkitSupport.makeMcpTestBaseLayer({
+          name: `system-child-output-${delivery}`,
+          adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+        });
+        const liveRequests = ProviderContinuationRequests.layer;
+        // The MCP test base already has a worker on a no-op queue; this one consumes the live queue.
+        const continuation = Layer.fresh(ProviderContinuationService.layer).pipe(
+          Layer.provide(liveRequests),
+          Layer.provideMerge(base),
+        );
+        const dependencies = Layer.mergeAll(
+          continuation,
+          liveRequests,
+          ProviderRegistryMock.layer([]),
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-local"),
+            requestNamespace: "provider-session:system-output",
+            thread: {
+              threadId: childId,
+              providerSessionId: "provider-session:system-output",
+              providerInstanceId: instanceId,
+            },
+            client: undefined,
+            issuedAt: 0,
+            capabilities: new Set(["orchestration" as const]),
+          }),
+        );
+        const testLayer = McpToolAccess.HandlersLayer.layer(threadHandlers).pipe(
+          Layer.provideMerge(dependencies),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const toolkit = yield* ThreadToolkit;
+          const outputSchema = {
+            type: "object",
+            properties: { result: { type: "string" } },
+            required: ["result"],
+          } as const;
+          const common = {
+            projectId,
+            title: "Background output",
+            modelSelection,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "system" as const,
+            creationSource: "server" as const,
+          };
+          yield* orchestrator.dispatch({
+            ...common,
+            type: "thread.create",
+            commandId: CommandId.make(`create:system-output-parent:${delivery}`),
+            threadId: parentId,
+          });
+          const running = yield* awaitEvent(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === childId &&
+              event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            ...common,
+            type: "thread.create",
+            commandId: CommandId.make(`create:system-output:${delivery}`),
+            threadId: childId,
+            subagentOfThreadId: parentId,
+            initialMessage: {
+              messageId: MessageId.make(`message:system-output:${delivery}`),
+              text: "Run the checks and report the result",
+              attachments: [],
+              outputSchema,
+            },
+          });
+          yield* worker.drain();
+          yield* Fiber.join(running);
+          const initial = yield* orchestrator.getThreadProjection(childId);
+          const source = initial.runs[0]!;
+          const providerTurn = initial.providerTurns[0]!;
+          const providerThread = initial.providerThreads.find(
+            (candidate) => candidate.id === providerTurn.providerThreadId,
+          )!;
+          assert.deepEqual(source.outputSchema, outputSchema);
+          const now = yield* DateTime.now;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:system-output-background:${delivery}`),
+                type: "provider-thread.updated",
+                threadId: childId,
+                occurredAt: now,
+                payload: {
+                  ...providerThread,
+                  pendingBackgroundTasks: [{ taskId: "check", kind: "command", runId: source.id }],
+                },
+              },
+            ],
+          });
+          const ended = yield* awaitEvent(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === childId &&
+              event.payload.id === source.id &&
+              event.payload.status === "completed",
+          );
+          yield* Queue.offer(turns[0]!.events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: providerTurn.providerThreadId,
+            providerTurnId: providerTurn.id,
+            runOrdinal: turns[0]!.turn.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(ended);
+          yield* worker.drain();
+          const finished = yield* orchestrator.getThreadProjection(childId);
+          assert.isUndefined(finished.runs.find((run) => run.id === source.id)?.output);
+          const completedThread = finished.providerThreads.find(
+            (candidate) => candidate.id === providerThread.id,
+          )!;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`event:system-output-background-finished:${delivery}`),
+                type: "provider-thread.updated",
+                threadId: childId,
+                occurredAt: now,
+                payload: { ...completedThread, pendingBackgroundTasks: [] },
+              },
+            ],
+          });
+
+          const wakeId = MessageId.make(`message:system-output-wake:${delivery}`);
+          yield* requests.offer({
+            threadId: childId,
+            providerThreadId: providerThread.id,
+            driver,
+            messageId: wakeId,
+            detail: "The background check finished.",
+            delivery,
+          });
+          yield* requests.settled!(childId)!;
+          const woken = yield* orchestrator.getThreadProjection(childId);
+          const wakeRun = woken.runs.find((run) => run.userMessageId === wakeId);
+          assert.isDefined(wakeRun, "the background wake must start the managed child");
+          assert.deepEqual(wakeRun.outputSchema, outputSchema);
+          yield* worker.drain();
+          const resumedTurn = turns.find((entry) => entry.turn.runId === wakeRun.id);
+          assert.isDefined(resumedTurn);
+          assert.include(resumedTurn.turn.message.text, "t3_submit_output");
+          yield* toolkit
+            .handle("t3_submit_output", { json: '{"result":"checks passed"}' })
+            .pipe(Stream.unwrap, Stream.runDrain);
+          const submitted = yield* orchestrator.getThreadProjection(childId);
+          assert.deepEqual(submitted.runs.find((run) => run.id === wakeRun.id)?.output?.value, {
+            result: "checks passed",
+          });
+        }).pipe(Effect.provide(testLayer));
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("delivers a message_text wake as a real prompt, not a buffered wake", () =>
     Effect.gen(function* () {
       yield* createThread(threadId);
@@ -179,10 +374,11 @@ describe("ProviderContinuationService", () => {
     }).pipe(Effect.provide(harnessLayer("continuation-over-limit")), Effect.scoped),
   );
 
-  it.effect(
-    "a project-disabled instance refuses a delegated-completion wake exactly once, disposes it, and never retries",
-    () =>
-      Effect.gen(function* () {
+  it.effect.each(["project-disabled", "read-only"] as const)(
+    "a %s thread refuses a delegated-completion wake and never retries",
+    (scenario) => {
+      let continuationReads = 0;
+      return Effect.gen(function* () {
         yield* createThread(threadId);
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const sink = yield* EventSink.EventSinkV2;
@@ -193,6 +389,30 @@ describe("ProviderContinuationService", () => {
         const secondTaskId = NodeId.make("node:disabled-child-2");
         const delegatedMessageId = MessageId.make("message:disabled-delegated");
         const userMessageId = MessageId.make("message:disabled-user");
+
+        if (scenario === "read-only") {
+          const { thread } = yield* orchestrator.getThreadProjection(threadId);
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("evt:readonly-thread"),
+                type: "thread.metadata-updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...thread,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  lineage: {
+                    parentThreadId: ThreadId.make("thread:readonly-owner"),
+                    rootThreadId: ThreadId.make("thread:readonly-owner"),
+                    relationshipToParent: "subagent",
+                  },
+                },
+              },
+            ],
+          });
+        }
 
         yield* sink.write({
           events: [
@@ -263,6 +483,33 @@ describe("ProviderContinuationService", () => {
           ],
         });
 
+        if (scenario === "read-only") {
+          // Exercise the same command as the service and prove this is a permanent
+          // read-only refusal, rather than a missing thread or disabled instance.
+          const refused = yield* orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("command:readonly-probe"),
+              threadId,
+              messageId: delegatedMessageId,
+              text: "Delegated task completed.",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              creationSource: "server",
+              delegatedCompletion: {
+                parentRunId,
+                generation: 1,
+                taskIds: [firstTaskId, secondTaskId],
+              },
+            })
+            .pipe(Effect.result);
+          assert.isTrue(Result.isFailure(refused));
+          if (Result.isFailure(refused)) {
+            assert.equal(refused.failure._tag, "OrchestratorSubagentThreadReadOnlyError");
+          }
+        }
+
         const cleared = yield* Deferred.make<void>();
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         yield* requests.offer({
@@ -278,13 +525,15 @@ describe("ProviderContinuationService", () => {
             messageId: delegatedMessageId,
           },
         });
-        yield* Deferred.await(cleared);
+        yield* requests.settled!(threadId)!;
+        if (scenario === "project-disabled") yield* Deferred.await(cleared);
 
         // Adjusting time must never retry the disposed delegated completion.
-        yield* TestClock.adjust("1 hour");
+        yield* TestClock.adjust(scenario === "read-only" ? "20 seconds" : "1 hour");
         yield* Effect.yieldNow;
 
         const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(continuationReads, 1, "a permanent refusal must not be retried");
         assert.lengthOf(after.runs, 1);
         assert.deepEqual(
           after.subagents.map((task) => task.completionDelivery?.state),
@@ -292,20 +541,32 @@ describe("ProviderContinuationService", () => {
         );
       }).pipe(
         Effect.provide(
-          harnessLayer("continuation-project-disabled", {
-            settings: {
-              projectSettingsOverrides: {
-                [projectId]: {
-                  providerInstances: {
-                    [instanceId]: { enabled: false },
+          harnessLayer(`continuation-${scenario}`, {
+            ...(scenario !== "project-disabled"
+              ? {}
+              : {
+                  settings: {
+                    projectSettingsOverrides: {
+                      [projectId]: {
+                        providerInstances: {
+                          [instanceId]: { enabled: false },
+                        },
+                      },
+                    },
                   },
-                },
+                }),
+            wrapProjectionStore: (store) => ({
+              ...store,
+              getThreadRecords: (tid, sections, filter) => {
+                if (tid === threadId && filter?.mailboxDelivery !== undefined) continuationReads++;
+                return store.getThreadRecords(tid, sections, filter);
               },
-            },
+            }),
           }),
         ),
         Effect.scoped,
-      ),
+      );
+    },
   );
 
   it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>

@@ -196,6 +196,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
+  InternalContinuationCommandId,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -4844,7 +4845,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const { run, message, steer, afterRunOrdinal } of placed) {
       const followUp = {
         type: "message.dispatch",
-        commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
         threadId,
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
@@ -4868,15 +4868,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
       } as const;
-      yield* dispatchWithReceiptEffect(followUp).pipe(
+      const requeue = (commandId: CommandId) =>
+        dispatchWithReceiptEffect({ ...followUp, commandId }).pipe(
+          Effect.provideService(InternalContinuationCommandId, commandId),
+        );
+      yield* requeue(CommandId.make(`command:unread-steer:${run.id}:${message.id}`)).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
         // rejection may switch IDs, and recovery must reuse the same retry ID.
         Effect.catchTags({
           OrchestratorCommandPreviouslyRejectedError: () =>
-            dispatchWithReceiptEffect({
-              ...followUp,
-              commandId: CommandId.make(`command:unread-steer-retry:${run.id}:${message.id}`),
-            }),
+            requeue(CommandId.make(`command:unread-steer-retry:${run.id}:${message.id}`)),
         }),
         Effect.retry({ times: 1, while: (cause) => cause._tag === "OrchestratorProjectionError" }),
         Effect.catchCause((cause) =>
@@ -9308,19 +9309,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     current?: OrchestrationV2AppThread,
   ) {
     const thread = current ?? (yield* readCommandThread(command.threadId));
-    if (
-      isProviderNativeSubagentThread(thread) ||
-      (isSystemSubagentThread(thread) &&
-        (command.type !== "message.dispatch" ||
-          command.createdBy !== "system" ||
-          command.creationSource !== "server"))
-    ) {
-      return yield* new OrchestratorSubagentThreadReadOnlyError({
-        commandId: command.commandId,
-        threadId: command.threadId,
-      });
+    if (!isProviderNativeSubagentThread(thread)) {
+      if (!isSystemSubagentThread(thread)) return thread;
+      if (command.type === "message.dispatch") {
+        if (command.createdBy === "system" && command.creationSource === "server") return thread;
+        if ((yield* InternalContinuationCommandId) === command.commandId) return thread;
+      }
     }
-    return thread;
+    return yield* new OrchestratorSubagentThreadReadOnlyError({
+      commandId: command.commandId,
+      threadId: command.threadId,
+    });
   });
 
   const refuseMovedThread = Effect.fnUntraced(function* (
@@ -10095,7 +10094,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : continuedRunId === undefined
           ? undefined
           : projection.runs.find((run) => run.id === continuedRunId);
-    const outputSchema = command.outputSchema ?? continuedRun?.outputSchema;
+    let outputSchema = command.outputSchema ?? continuedRun?.outputSchema;
+    // An answer or background wake can start another turn before a system child hands in its result.
+    if (
+      outputSchema === undefined &&
+      isSystemSubagentThread(projection.thread) &&
+      (options?.answer !== undefined ||
+        (yield* InternalContinuationCommandId) === command.commandId)
+    ) {
+      const previous = latestExecutedRun(projection.runs);
+      if (previous?.output === undefined) outputSchema = previous?.outputSchema;
+    }
     const schemaProblem =
       command.outputSchema === undefined
         ? null

@@ -639,16 +639,28 @@ const make = Effect.gen(function* () {
   });
 
   const stopReviewer = Effect.fn("TaskLoopAgents.stopReviewer")(function* (
-    projectId: ProjectId,
+    run: TaskLoopRun,
     threadId: ThreadId,
-    runId?: RunId,
+    dispatchedRunId?: RunId,
   ) {
+    // A background wake or a message-mode answer may have started a new run during the wait.
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    if (
+      shell &&
+      (shell.projectId !== run.projectId ||
+        !isSystemSubagentThread(shell) ||
+        shell.lineage.parentThreadId !== run.sourceThreadId)
+    )
+      return;
+    const runId = shell?.activeRunId ?? shell?.latestRunId ?? dispatchedRunId;
+    if (!runId) return;
     yield* threads
       .interruptThread({
-        projectId,
+        projectId: run.projectId,
         threadId,
         commandId: CommandId.make("task-loop:stop:" + threadId),
-        ...(runId ? { runId, followRestart: true } : {}),
+        runId,
+        followRestart: true,
       })
       .pipe(
         Effect.retry({ times: 2 }),
@@ -663,9 +675,7 @@ const make = Effect.gen(function* () {
   ) {
     for (const { status, threadId } of run.reviewPanel ?? []) {
       if (status !== "running" || !threadId) continue;
-      const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      if (shell && shell.projectId === run.projectId)
-        yield* stopReviewer(run.projectId, threadId, shell.latestRunId ?? undefined);
+      yield* stopReviewer(run, threadId);
     }
   });
 
@@ -746,16 +756,22 @@ const make = Effect.gen(function* () {
             )
               return yield* failed();
             const waited = yield* threads
-              .waitForThread({ projectId, threadId, runId, timeoutMs })
+              .waitForThread({
+                projectId,
+                threadId,
+                runId,
+                timeoutMs,
+                untilDelegatedWorkSettled: true,
+              })
               .pipe(Effect.mapError(failed));
             if (waited.timedOut) continue;
-            if (waited.run && ThreadManagement.isTerminalRunStatus(waited.run.status))
-              return waited.run;
+            const completed = waited.resultRun ?? waited.run;
+            if (completed && ThreadManagement.isTerminalRunStatus(completed.status))
+              return completed;
             return yield* failed();
           }
         }),
-        (runId, exit) =>
-          Exit.isFailure(exit) ? stopReviewer(projectId, threadId, runId) : Effect.void,
+        (runId, exit) => (Exit.isFailure(exit) ? stopReviewer(run, threadId, runId) : Effect.void),
       );
     const readResult = Effect.fnUntraced(function* (completed: OrchestrationV2Run) {
       const limit = (stage === "challenge" ? 256 : 128) * 1024;

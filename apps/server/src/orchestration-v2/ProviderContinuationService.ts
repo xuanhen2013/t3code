@@ -15,6 +15,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { InternalContinuationCommandId } from "./CommandPolicy.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -226,41 +227,34 @@ export const layer = Layer.effectDiscard(
               },
             })
             .pipe(
-              Effect.catchTags({
-                ThreadManagementProviderInstanceDisabledError: (error) =>
-                  Effect.logInfo(
-                    "orchestration-v2.provider-continuation.delegated-completion-disabled",
-                    {
-                      threadId: request.threadId,
-                      projectId: error.projectId,
-                      instanceId: error.instanceId,
-                    },
-                  ).pipe(
-                    Effect.andThen(
-                      Effect.forEach(
-                        delivery.taskIds,
-                        (taskId) =>
-                          ids.allocate
-                            .command({
-                              fixtureName: "delegated-completion",
-                              commandName: "dispose-disabled",
-                            })
-                            .pipe(
-                              Effect.flatMap((disposeCommandId) =>
-                                threads.dispatch({
-                                  type: "delegated_task.completion-delivery.dispose",
-                                  commandId: disposeCommandId,
-                                  parentThreadId: request.threadId,
-                                  taskId,
-                                }),
-                              ),
-                            ),
-                        { discard: true },
-                      ),
-                    ),
-                    Effect.andThen(clearWake(request)),
-                  ),
-              }),
+              Effect.provideService(InternalContinuationCommandId, commandId),
+              // A move in progress can still fail. A departed or read-only target cannot take a wake.
+              Effect.catchIf(
+                (error) =>
+                  error._tag === "ThreadManagementProviderInstanceDisabledError" ||
+                  error._tag === "OrchestratorSubagentThreadReadOnlyError" ||
+                  error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+                  error._tag === "OrchestratorThreadAboveModeLimitError" ||
+                  (error._tag === "OrchestratorThreadMovedError" && error.state === "departed"),
+                Effect.fnUntraced(function* (error) {
+                  yield* Effect.logInfo("orchestration-v2.provider-continuation.undeliverable", {
+                    threadId: request.threadId,
+                    reason: error._tag,
+                  });
+                  for (const taskId of delivery.taskIds) {
+                    yield* threads.dispatch({
+                      type: "delegated_task.completion-delivery.dispose",
+                      commandId: yield* ids.allocate.command({
+                        fixtureName: "delegated-completion",
+                        commandName: "dispose-undeliverable",
+                      }),
+                      parentThreadId: request.threadId,
+                      taskId,
+                    });
+                  }
+                  yield* clearWake(request);
+                }),
+              ),
             );
           retryAttempts.delete(retryKey);
           return;
@@ -291,7 +285,10 @@ export const layer = Layer.effectDiscard(
             // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
             creationSource: request.delivery === "message_text" ? "server" : "provider",
           })
-          .pipe(Effect.tap((dispatched) => followRun(request, messageId, dispatched)));
+          .pipe(
+            Effect.provideService(InternalContinuationCommandId, commandId),
+            Effect.tap((dispatched) => followRun(request, messageId, dispatched)),
+          );
         yield* (request.dispatchIfCurrent ?? Effect.asSome)(dispatch).pipe(
           // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
           Effect.catchTags({
