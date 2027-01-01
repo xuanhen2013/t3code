@@ -484,7 +484,6 @@ function mcpServers(session: McpProviderSession.McpProviderSessionConfig): McpSe
 interface SessionConfig {
   readonly cwd: string;
   readonly trusted: boolean;
-  readonly readOnlyReview: boolean;
   readonly systemMessage: string;
   readonly mcp: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly extraRoots: ReadonlyArray<string>;
@@ -494,19 +493,10 @@ interface SessionConfig {
 const disabledServers = (mcp: SessionConfig["mcp"]) => mcp?.tools?.disabledAgentMcpServers ?? [];
 
 /** Everything Copilot reads only while loading a session. */
-const sessionConfigKey = ({
-  cwd,
-  trusted,
-  readOnlyReview,
-  extraRoots,
-  systemMessage,
-  mcp,
-  user,
-}: SessionConfig) =>
+const sessionConfigKey = ({ cwd, trusted, extraRoots, systemMessage, mcp, user }: SessionConfig) =>
   JSON.stringify([
     cwd,
     trusted,
-    readOnlyReview,
     extraRoots,
     systemMessage,
     user,
@@ -2068,7 +2058,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 return { kind: "approve-once" };
               }
               if (
-                !state.policy.readOnlyReview &&
                 invocation.requiresHumanApproval !== true &&
                 invocation.canAcceptAssistedApproval === true
               )
@@ -2259,9 +2248,9 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             ],
           },
           git: { coauthorEnabled: config.user.coauthor },
-          state: { memory: { enabled: !config.readOnlyReview && config.user.memory } },
+          state: { memory: { enabled: config.user.memory } },
           tools: {
-            imageGeneration: { enabled: !config.readOnlyReview && config.user.imageGeneration },
+            imageGeneration: { enabled: config.user.imageGeneration },
             ...(config.user.programmaticToolCalling === undefined
               ? {}
               : { programmaticToolCalling: { enabled: config.user.programmaticToolCalling } }),
@@ -2307,6 +2296,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         selection: ModelSelection,
         policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
       ) {
+        state.policy = policy;
         const threadCwd = policy.cwd ?? cwd;
         const mcp = yield* McpProviderSession.withCommandsOnFirstUse(
           yield* mcpSessions.read(state.appThreadId),
@@ -2318,8 +2308,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         );
         const config: SessionConfig = {
           cwd: threadCwd,
-          trusted: !policy.readOnlyReview && policy.runtimeMode === "full-access",
-          readOnlyReview: policy.readOnlyReview === true,
+          trusted: policy.runtimeMode === "full-access",
           extraRoots: policy.workspace?.extraRoots ?? [],
           mcp,
           user: copilotUserSettings(
@@ -2343,19 +2332,12 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         };
         const configKey = sessionConfigKey(config);
         if (state.session !== null) {
-          // Reloading ends background work, but keeping its session cannot cross the review boundary.
-          const busy = state.shells.size > 0 || state.wake !== null || hasRunningAgents(state);
-          if (busy && state.policy.readOnlyReview !== policy.readOnlyReview) {
-            return yield* protocolError(
-              "GitHub Copilot still has background work in another permission mode.",
-              {
-                reason: "previous_turn_active",
-              },
-            );
+          // Reloading ends the agent's background work, so new settings wait for that.
+          if (state.shells.size > 0 || state.wake !== null || hasRunningAgents(state)) {
+            return state.session;
           }
           // A session does not see what another process adds to it, so that needs a reload as well.
-          if (busy || (state.configKey === configKey && !(yield* isOpenElsewhere(state)))) {
-            state.policy = policy;
+          if (state.configKey === configKey && !(yield* isOpenElsewhere(state))) {
             return state.session;
           }
           const previous = state.session;
@@ -2364,7 +2346,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             Effect.ignore({ log: true }),
           );
         }
-        state.policy = policy;
         if (state.created) yield* awaitClosedElsewhere(state);
         const sessionKey = Symbol(state.nativeId);
         // A resumed session starts its last agent's servers at once, before its trust can be read.
@@ -2421,16 +2402,12 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         const agent = state.created ? null : undefined;
         state.created = true;
         if (!config.trusted) {
-          const trusted =
-            !config.readOnlyReview &&
-            (yield* copilotCall("folderTrust.isTrusted", () =>
-              session.trustsProject(config.cwd),
-            ).pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("copilot.trust-check-failed", { cause }),
-              ),
-              Effect.orElseSucceed(() => false),
-            ));
+          const trusted = yield* copilotCall("folderTrust.isTrusted", () =>
+            session.trustsProject(config.cwd),
+          ).pipe(
+            Effect.tapError((cause) => Effect.logWarning("copilot.trust-check-failed", { cause })),
+            Effect.orElseSucceed(() => false),
+          );
           yield* copilotCall("project.commands", () =>
             trusted
               ? session.allowProjectCommands(

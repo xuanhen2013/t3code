@@ -245,7 +245,7 @@ export interface FakeThread {
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
   readonly delegatedTaskOf?: ThreadId;
-  /** Makes this a server-created plan-mode reviewer with no parent subagent node. */
+  /** Makes this a server-created reviewer with no parent subagent node. */
   readonly systemReviewerOf?: ThreadId;
   readonly subagents?: OrchestrationV2ThreadProjection["subagents"];
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
@@ -353,7 +353,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: thread.systemReviewerOf ? "approval-required" : "full-access",
-    interactionMode: thread.systemReviewerOf ? "plan" : "default",
+    interactionMode: "default",
     branch: thread.branch === undefined ? "main" : thread.branch,
     worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,

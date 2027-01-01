@@ -7,7 +7,6 @@ import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodePath from "node:path";
 
-import { withTrackedPermissionToolCall } from "./runtimeModel.ts";
 import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
@@ -271,120 +270,6 @@ describe("acpPermissionDisposition", () => {
     }
   });
 
-  it("admits only structured T3 output submissions through a review's plan policy", () => {
-    const plan = { cwd, runtimeMode: "approval-required", interactionMode: "plan" } as const;
-    const review = { ...plan, readOnlyReview: true } as const;
-    const submit = "t3_submit_output";
-    const proxy = { name: submit, arguments: { json: "{}" } };
-    const request = (fields: Omit<EffectAcpSchema.ToolCallUpdate, "toolCallId">) => ({
-      ...permissionRequest("execute"),
-      toolCall: { toolCallId: "mcp-1", kind: "execute" as const, ...fields },
-    });
-    const codex = {
-      _meta: { is_mcp_tool_call: true },
-      rawInput: { server: "t3-code", tool: submit, arguments: { json: "{}" } },
-    };
-    for (const fields of [
-      codex,
-      { ...codex, rawInput: { server: "t3-code", tool: "tool_call", arguments: proxy } },
-      { _meta: { claudeCode: { toolName: "mcp__t3-code__t3_submit_output" } } },
-      { name: "mcp__t3-code__tool_call", rawInput: proxy, kind: "other" },
-      { _meta: { serverId: "t3-code", toolName: "mcp::t3-code::t3_submit_output" } },
-      { _meta: { serverName: "t3-code", tool_name: submit } },
-      { _meta: { serverId: "t3-code", toolName: "tool_call" }, rawInput: { arguments: proxy } },
-      { rawInput: { mcpServerName: "t3-code", toolName: submit } },
-      { rawInput: { tool_name: "t3-code__tool_call", tool_input: proxy } },
-      { rawInput: { ServerName: "t3-code", ToolName: submit } },
-      { rawInput: { ServerName: "t3-code", ToolName: "tool_call", Arguments: proxy } },
-    ] as const) {
-      assert.equal(
-        acpPermissionDisposition(review, request(fields)),
-        "allow",
-        JSON.stringify(fields),
-      );
-    }
-    const tracked = withTrackedPermissionToolCall(
-      {
-        sessionId: "s",
-        options: [],
-        toolCall: { toolCallId: "mcp-1", kind: "execute" },
-        _meta: { is_mcp_tool_approval: true },
-      },
-      {
-        toolCallId: "mcp-1",
-        kind: "execute",
-        data: { meta: codex._meta, rawInput: codex.rawInput },
-      },
-    );
-    assert.equal(acpPermissionDisposition(review, tracked), "allow");
-    assert.equal(acpPermissionDisposition(plan, tracked), "deny");
-    for (const refused of [
-      { ...tracked, subject: { type: "command" as const, command: "echo no", cwd } },
-      request({ title: "mcp__t3-code__t3_submit_output" }),
-      request({ _meta: { toolName: submit } }),
-      request({ kind: "read", _meta: { toolName: submit } }),
-      request({ kind: "read", name: "mcp__other__t3_submit_output" }),
-      request({ ...codex, kind: "edit" }),
-      request({ ...codex, rawInput: { ...codex.rawInput, command: ["echo", "no"] } }),
-      request({ ...codex, rawInput: { ...codex.rawInput, CommandLine: "echo no" } }),
-      request({ ...codex, rawInput: { ...codex.rawInput, server: "other" } }),
-      request({ ...codex, rawInput: { ...codex.rawInput, tool: "delegate_task" } }),
-      request({ name: "mcp__other__t3_submit_output", rawInput: codex.rawInput }),
-      request({ _meta: { serverId: "other", toolName: "mcp__t3-code__t3_submit_output" } }),
-      request({
-        name: "mcp__t3-code__t3_submit_output",
-        _meta: { claudeCode: { mcpServer: { name: "other" } } },
-      }),
-      request({
-        rawInput: {
-          ServerName: "t3-code",
-          ToolName: "tool_call",
-          Arguments: { name: "delegate_task" },
-        },
-      }),
-      request({ rawInput: { ServerName: "other", ToolName: "tool_call", Arguments: proxy } }),
-      request({
-        _meta: { serverId: "t3-code", toolName: "tool_call" },
-        rawInput: { name: "delegate_task", arguments: proxy },
-      }),
-      request({
-        _meta: { serverId: "t3-code", toolName: "tool_call" },
-        rawInput: { arguments: { name: submit, arguments: { command: "echo no" } } },
-      }),
-    ]) {
-      assert.equal(acpPermissionDisposition(review, refused), "deny", JSON.stringify(refused));
-    }
-    assert.equal(acpClientExecuteDisposition(review), "deny");
-    assert.equal(acpPermissionDisposition(review, permissionRequest("read")), "allow");
-  });
-
-  it("denies file mutations and command execution directly in plan mode", () => {
-    for (const plan of [
-      {
-        runtimeMode: "approval-required",
-        approvalPolicy: "on-request",
-        sandboxPolicy: { type: "readOnly" },
-      },
-      {
-        runtimeMode: "full-access",
-        approvalPolicy: "never",
-        sandboxPolicy: { type: "dangerFullAccess" },
-      },
-    ] satisfies ReadonlyArray<Omit<AcpRuntimePolicy, "cwd">>) {
-      const policy: AcpRuntimePolicy = { ...plan, cwd, interactionMode: "plan" };
-      for (const kind of ["read", "search", "think"] as const) {
-        assert.equal(acpPermissionDisposition(policy, permissionRequest(kind)), "allow");
-      }
-      for (const kind of ["edit", "delete", "move", "execute"] as const) {
-        assert.equal(
-          acpPermissionDisposition(policy, permissionRequest(kind, [{ path: "src/a.ts" }])),
-          "deny",
-        );
-      }
-      assert.equal(acpClientExecuteDisposition(policy), "deny");
-    }
-  });
-
   it.effect("denies mutations through workspace symlinks that escape the writable roots", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -483,63 +368,6 @@ describe("acpPermissionDisposition", () => {
 });
 
 describe("acpMcpToolApprovalElicitationDisposition", () => {
-  it("checks the server and tool on Codex review approvals without answering input forms", () => {
-    const review = {
-      runtimeMode: "approval-required",
-      readOnlyReview: true,
-      cwd: "/work",
-    } as const;
-    const approval = {
-      sessionId: "session-1",
-      mode: "form",
-      message: 'Allow the t3-code MCP server to run tool "t3_submit_output"?',
-      requestedSchema: { type: "object", properties: {} },
-      _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "t3_submit_output" },
-    } as const;
-    assert.equal(acpMcpToolApprovalElicitationDisposition(review, approval), "allow");
-    const proxy = {
-      ...approval,
-      message: 'Allow the t3-code MCP server to run tool "tool_call"?',
-      _meta: {
-        ...approval._meta,
-        tool_name: "tool_call",
-        tool_params: { name: "t3_submit_output", arguments: { json: "{}" } },
-      },
-    };
-    assert.equal(acpMcpToolApprovalElicitationDisposition(review, proxy), "allow");
-    assert.equal(
-      acpMcpToolApprovalElicitationDisposition(review, proxy, undefined, {
-        server: "t3-code",
-        tool: "tool_call",
-        arguments: { name: "delegate_task" },
-      }),
-      "deny",
-    );
-    assert.equal(
-      acpMcpToolApprovalElicitationDisposition(review, {
-        ...approval,
-        message: "Approve?",
-        _meta: { ...approval._meta, serverName: "t3-code" },
-      }),
-      "allow",
-    );
-    for (const refused of [
-      { ...proxy, _meta: { ...proxy._meta, tool_params: { name: "delegate_task" } } },
-      { ...proxy, _meta: { ...proxy._meta, tool_params: {} } },
-      { ...approval, _meta: { ...approval._meta, server_name: "other" } },
-      { ...approval, _meta: { ...approval._meta, mcpServerName: "other" } },
-      { ...approval, message: "Approve?" },
-      { ...approval, message: 'Allow the other MCP server to run tool "t3_submit_output"?' },
-      { ...approval, _meta: { ...approval._meta, tool_name: "delegate_task" } },
-      {
-        ...approval,
-        requestedSchema: { type: "object", properties: { question: { type: "string" } } },
-      },
-    ] as const) {
-      assert.equal(acpMcpToolApprovalElicitationDisposition(review, refused), "deny");
-    }
-  });
-
   it("applies runtime policy only to explicitly tagged MCP approval elicitations", () => {
     const fullAccess: AcpRuntimePolicy = {
       runtimeMode: "full-access",

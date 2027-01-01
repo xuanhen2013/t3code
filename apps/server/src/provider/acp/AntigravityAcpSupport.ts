@@ -36,7 +36,6 @@ import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRunti
 export { spawnAcpAgent } from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   acpPermissionDisposition,
-  acpPermissionHasCommand,
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
@@ -264,12 +263,7 @@ const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 const isAntigravityT3McpTool = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
-  reviewOnly: boolean,
 ): boolean => {
-  if (reviewOnly)
-    return (
-      tool === "t3_submit_output" || (tool === TOOL_CALL && toolArgs?.name === "t3_submit_output")
-    );
   if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
   if (tool !== TOOL_CALL) return false;
   const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
@@ -281,38 +275,26 @@ const isAntigravityT3McpTool = (
   );
 };
 
-function isAntigravityT3McpRequest(
-  request: EffectAcpSchema.RequestPermissionRequest,
-  reviewOnly = false,
-): boolean {
+function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
-  if (reviewOnly && acpPermissionHasCommand(request)) return false;
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
   if (proxiedTool !== undefined) {
     return (
       rawInput?.ServerName === "t3-code" &&
       rawInput.ToolName === proxiedTool &&
-      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments), reviewOnly)
+      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
     );
   }
   if (typeof rawInput?.CommandLine === "string") return false;
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
-  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput, reviewOnly);
+  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }
 
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
-  // agy also labels the T3 result tool as execute. Never grant a terminal or a shell command.
-  if (
-    policy.readOnlyReview &&
-    (request.toolCall.kind === "execute" ||
-      request.toolCall.kind === "other" ||
-      request.toolCall.kind == null)
-  )
-    return isAntigravityT3McpRequest(request, true) ? "allow" : "deny";
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
   // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.

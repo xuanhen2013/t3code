@@ -104,12 +104,7 @@ export function fxToolCallWasCancelled(payload: unknown): boolean {
 export function fxSessionModeForPolicy(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ): "ask" | "auto" | typeof FX_FULL_ACCESS_MODE_ID {
-  if (
-    policy.readOnlyReview ||
-    policy.approvalPolicy !== undefined ||
-    policy.sandboxPolicy !== undefined
-  )
-    return "ask";
+  if (policy.approvalPolicy !== undefined || policy.sandboxPolicy !== undefined) return "ask";
   switch (policy.runtimeMode) {
     case "auto":
       return "auto";
@@ -121,8 +116,8 @@ export function fxSessionModeForPolicy(
 }
 
 /**
- * In automatic review fx asks only about what it refused itself. Keep
- * shared denials (including plan writes) and ask about everything else.
+ * In automatic review fx asks only about what it refused itself, so every
+ * prompt reaches the user. Full access answers by the shared ACP policy.
  */
 export function fxPermissionDisposition(
   policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -130,7 +125,7 @@ export function fxPermissionDisposition(
 ): AcpPermissionDisposition {
   switch (fxSessionModeForPolicy(policy)) {
     case "auto":
-      return acpPermissionDisposition(policy, request) === "deny" ? "deny" : "ask";
+      return "ask";
     case FX_FULL_ACCESS_MODE_ID:
       return acpPermissionDisposition(policy, request);
     case "ask":

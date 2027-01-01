@@ -98,6 +98,7 @@ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isListedThreadLineage,
+  isProviderNativeSubagentThread,
   isReadOnlySubagentThread,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
@@ -1139,6 +1140,8 @@ export default function ChatView(props: ChatViewProps) {
   const serverRuntime = serverRunState?.runtime ?? null;
   const runlessWorkStartedAt = serverRunState?.runlessWorkStartedAt ?? null;
   const providerSubagentStatus = serverRunState?.providerSubagentStatus ?? null;
+  const isProviderChild =
+    serverThread !== null && isProviderNativeSubagentThread(serverThread.source);
   const isReadOnlySubagent = serverThread !== null && isReadOnlySubagentThread(serverThread.source);
   const supportsProviderSwitchingViaHandoff = threadSupportsProviderHandoff(serverProjection);
   const activeLatestRun = isServerThread ? serverLatestRun : (activeThread?.latestRun ?? null);
@@ -1734,7 +1737,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     activeThreadId,
     serverProjection,
-    pendingRequests: isReadOnlySubagent ? null : serverPendingRequests,
+    pendingRequests: isProviderChild ? null : serverPendingRequests,
     supportsQuestionAttachments,
     composerDraftTarget,
     setComposerDraftPrompt,
@@ -2187,7 +2190,8 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo ||
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
-  const composerMounted = !isReadOnlySubagent;
+  // Approvals live in the timeline. A question borrows the composer only for its answer.
+  const composerMounted = !isReadOnlySubagent || activePendingUserInput !== null;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -4530,7 +4534,7 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   routeThreadKey={displayedTimelineKey}
                   displayThreadKey={displayedTimelineKey}
-                  announceTurnStatus={!isReadOnlySubagent}
+                  announceTurnStatus={!isProviderChild}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   {...(canForkInView ? { onForkFromRun: onForkFromRunStable } : {})}
                   onOpenThread={onOpenRelatedThreadStable}
@@ -4639,7 +4643,7 @@ export default function ChatView(props: ChatViewProps) {
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">
-                            {isReadOnlySubagent ? (
+                            {!composerMounted ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
                                 showInstanceBadge={

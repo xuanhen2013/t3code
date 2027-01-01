@@ -72,6 +72,7 @@ import type {
 } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  isProviderNativeSubagentThread,
   isReadOnlySubagentThread,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ProviderSession,
@@ -697,6 +698,7 @@ function ThreadDetailBody(
     : null;
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
+  const isProviderChild = isProviderNativeSubagentThread(props.selectedThread.source);
   const isReadOnlySubagent = isReadOnlySubagentThread(props.selectedThread.source);
   const editingRunId = isReadOnlySubagent ? null : (props.queuedRunEdit?.runId ?? null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor on the next animation frame when a queued run edit starts
@@ -1245,7 +1247,7 @@ function ThreadDetailBody(
     readonly requestId: RuntimeRequestId;
     readonly collapsed: boolean;
   } | null>(null);
-  const activeUserInputRequestId = isReadOnlySubagent
+  const activeUserInputRequestId = isProviderChild
     ? null
     : (props.activePendingUserInput?.requestId ?? null);
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
@@ -2213,7 +2215,7 @@ function ThreadDetailBody(
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
                     />
-                    {!isReadOnlySubagent &&
+                    {!isProviderChild &&
                     (props.activePendingApproval || props.activePendingUserInput) ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"

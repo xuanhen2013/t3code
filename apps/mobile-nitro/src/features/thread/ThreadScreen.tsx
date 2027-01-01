@@ -68,7 +68,10 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
-import { isReadOnlySubagentThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  isProviderNativeSubagentThread,
+  isReadOnlySubagentThread,
+} from "@t3tools/contracts/orchestrationV2";
 import { imageMimeType } from "@t3tools/shared/image";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -183,7 +186,7 @@ import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
 import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
-import { PendingApprovalCard } from "./RequestCards.tsx";
+import { PendingApprovalCard, PendingUserInputCard } from "./RequestCards.tsx";
 import {
   ThreadAgentsScreen,
   ThreadInlineWorkflowCards,
@@ -515,8 +518,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const approval = requests?.approvals[0] ?? null;
-  const userInput = requests?.userInputs[0] ?? null;
+  const isProviderChild = shell !== null && isProviderNativeSubagentThread(shell.source);
+  const approval = isProviderChild ? null : (requests?.approvals[0] ?? null);
+  const userInput = isProviderChild ? null : (requests?.userInputs[0] ?? null);
   const runControls = useThreadRunControls(threadRef);
   const guestShare = useThreadGuestShare(threadRef);
 
@@ -1481,6 +1485,23 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             }}
           >
             <ThreadHandoffCard thread={shell} />
+            {approval ? (
+              <PendingApprovalCard
+                key={approval.requestId}
+                threadRef={threadRef}
+                approval={approval}
+                canOperate={canOperate}
+              />
+            ) : userInput ? (
+              <PendingUserInputCard
+                key={userInput.requestId}
+                threadRef={threadRef}
+                request={userInput}
+                canOperate={canOperate}
+                onStop={runControls.interruptibleRunId != null ? stableStop : null}
+                composerShowsStop={false}
+              />
+            ) : null}
             <ProviderSubagentBar
               provider={providerSubagentProvider}
               modelLabel={

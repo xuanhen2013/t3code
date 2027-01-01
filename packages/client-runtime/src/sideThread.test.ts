@@ -42,7 +42,7 @@ describe("sideThreadKindOf", () => {
         createdBy: "system" as const,
         interactionMode: "plan" as const,
       },
-      "review-subagent",
+      "system-subagent",
     ],
     ["a fork", lineage({ relationshipToParent: "fork" }), null],
   ])("classifies %s", (_name, thread, kind) => {
@@ -52,7 +52,7 @@ describe("sideThreadKindOf", () => {
   it.each([
     ["system plan review", "server", "system", "plan", "read-only"],
     ["native provider subagent", "provider", "agent", "default", "read-only"],
-    ["system execution", "server", "system", "default", "composer"],
+    ["system execution", "server", "system", "default", "read-only"],
     ["agent plan", "server", "agent", "plan", "composer"],
   ] as const)(
     "uses the correct composer for a %s",

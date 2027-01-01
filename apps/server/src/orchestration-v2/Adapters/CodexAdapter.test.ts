@@ -1258,8 +1258,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const responses: unknown[] = [];
       let toolName = "delegate_task";
-      let persistence: ReadonlyArray<string> | undefined = ["session", "always"];
-      const open = Effect.fnUntraced(function* (scenario: string, review = false) {
+      const open = Effect.fnUntraced(function* (scenario: string) {
         yield* sessions.set({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make(`thread-${scenario}`),
@@ -1271,15 +1270,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         });
         return yield* openCodexHarness({
           scenario,
-          runtimePolicy: review
-            ? {
-                runtimeMode: "approval-required",
-                interactionMode: "plan",
-                readOnlyReview: true,
-                sandboxPolicy: { type: "readOnly" },
-                approvalPolicy: "on-request",
-              }
-            : { runtimeMode: "approval-required" },
+          runtimePolicy: { runtimeMode: "approval-required" },
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
@@ -1294,7 +1285,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     _meta: {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: toolName,
-                      ...(persistence === undefined ? {} : { persist: persistence }),
+                      persist: ["session", "always"],
                     },
                     requestedSchema: { type: "object", properties: {} },
                   },
@@ -1335,45 +1326,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         { action: "accept", content: {} },
         { action: "accept", content: {} },
       ]);
-
-      const review = yield* open("mcp-approval-system-review", true);
-      const reviewStart = review.controller
-        .requests()
-        .find((request) => request.method === "thread/start")?.params as {
-        readonly sandbox?: unknown;
-        readonly approvalPolicy?: unknown;
-        readonly approvalsReviewer?: unknown;
-      };
-      assert.deepEqual(
-        [reviewStart?.sandbox, reviewStart?.approvalPolicy, reviewStart?.approvalsReviewer],
-        ["read-only", "on-request", "user"],
-      );
-      const delegated = yield* review.thread.startTurn("Attempt to delegate a review.");
-      const reviewRequest = yield* delegated.awaitRequest();
-      yield* delegated.respond({ requestId: reviewRequest.id, decision: "cancel" });
-      yield* delegated.awaitTerminal();
-      assert.deepEqual(responses.at(-1), { action: "cancel" });
-
-      toolName = "t3_submit_output";
-      for (const offered of [[], undefined] as const) {
-        persistence = offered;
-        const output = yield* review.thread.startTurn("Submit the review result.");
-        const firstOutput = yield* Effect.raceFirst(
-          output
-            .awaitRequest()
-            .pipe(Effect.map((request) => ({ type: "request", request }) as const)),
-          output
-            .awaitTerminal()
-            .pipe(Effect.map((terminal) => ({ type: "terminal", terminal }) as const)),
-        );
-        if (firstOutput.type === "request") {
-          yield* output.respond({ requestId: firstOutput.request.id, decision: "cancel" });
-          yield* output.awaitTerminal();
-        }
-        assert.equal(firstOutput.type, "terminal");
-        assert.deepEqual(responses.at(-1), { action: "accept", content: {} });
-      }
-      persistence = ["session", "always"];
 
       toolName = "t3_thread_wait";
       const otherTool = yield* second.thread.startTurn("Wait for a thread.");
@@ -2768,17 +2720,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         let answerPayload: unknown;
         const { harness, thread } = yield* openCodexHarness({
           scenario: `question-native-id-${response}`,
-          ...(response === "decline"
-            ? {
-                runtimePolicy: {
-                  runtimeMode: "approval-required",
-                  interactionMode: "plan",
-                  readOnlyReview: true,
-                  sandboxPolicy: { type: "readOnly" },
-                  approvalPolicy: "on-request",
-                },
-              }
-            : {}),
           client: {
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {

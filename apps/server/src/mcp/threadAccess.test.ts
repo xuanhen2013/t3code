@@ -1,13 +1,28 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeRun,
+  makeThread,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -16,6 +31,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { assertSendableThread, assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
@@ -64,6 +80,65 @@ it.effect("refuses MCP sends to system and native subagents but allows ordinary 
     yield* assertSendableThread(shell, parent);
     yield* assertSendableThread({ ...child, createdBy: "agent", creationSource: "mcp" }, parent);
   }),
+);
+
+it.effect("rejects t3_thread_send from a live parent to both TaskLoop children", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const now = yield* DateTime.now;
+    const parent = makeThread(ThreadId.make("parent"), now);
+    const caller = {
+      ...client,
+      client: undefined,
+      thread: {
+        threadId: parent.id,
+        providerSessionId: "session",
+        providerInstanceId: parent.providerInstanceId,
+      },
+    };
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("parent", parent),
+        runEvent(
+          "parent-run",
+          "run.created",
+          makeRun(parent.id, RunId.make("parent-run"), now, { status: "running" }),
+        ),
+      ],
+    });
+    for (const kind of ["development", "review"]) {
+      const threadId = ThreadId.make(kind);
+      const child = makeThread(threadId, now, {
+        projectId: parent.projectId,
+        createdBy: "system",
+        creationSource: "server",
+        interactionMode: "default",
+        lineage: {
+          rootThreadId: parent.id,
+          parentThreadId: parent.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      const run = makeRun(threadId, RunId.make(kind), now, {
+        status: "running",
+        ...(kind === "review" ? { outputSchema: { type: "object" } } : {}),
+      });
+      yield* sink.write({
+        events: [threadCreatedEvent(kind, child), runEvent(kind + "-run", "run.created", run)],
+      });
+      const error = yield* mcp
+        .sendToThread(caller, { threadId, message: "Steer the turn" })
+        .pipe(Effect.flip);
+      expect(error.code).toBe("thread_not_sendable");
+    }
+  }).pipe(
+    Effect.provide(
+      OrchestratorMcpService.layer.pipe(
+        Layer.provideMerge(makeMcpTestBaseLayer({ name: "task-loop-send" })),
+      ),
+    ),
+  ),
 );
 
 const makeThreadsLayer = () => {

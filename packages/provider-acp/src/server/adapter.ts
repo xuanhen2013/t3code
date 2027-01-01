@@ -9867,11 +9867,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (writeTextFile !== undefined) {
               yield* targetRuntime.handleWriteTextFile((request) =>
                 clientPolicyContext.pipe(
-                  Effect.flatMap(({ policy }) =>
-                    policy.readOnlyReview
-                      ? denyClientRequest("fs/write_text_file", "deny")
-                      : writeTextFile(request, policy.cwd),
-                  ),
+                  Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
                 ),
               );
             }
@@ -10081,17 +10077,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   handlerGeneration,
                   Effect.gen(function* () {
                     const context = yield* activeContext;
-                    const tracked =
-                      "toolCallId" in params &&
-                      typeof params.toolCallId === "string" &&
-                      params.sessionId === (yield* Ref.get(activeSessionId))
-                        ? context.tools.get(params.toolCallId)
-                        : undefined;
                     const disposition = acpMcpToolApprovalElicitationDisposition(
                       context.input.runtimePolicy,
                       params,
                       transportRequestId,
-                      tracked?.data.rawInput,
                     );
                     if (disposition === undefined || disposition === "ask") {
                       return disposition;
@@ -10112,7 +10101,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (mcpApprovalDisposition.value === "allow") {
                   return { action: "accept", content: {} } as const;
                 }
-                if (mcpApprovalDisposition.value === "deny") return { action: "decline" } as const;
               }
               if (
                 params.mode === "url" &&

@@ -54,6 +54,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeNode, makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -125,8 +126,8 @@ const liveSessionAdapter: typeof adapter = {
 };
 const layerLiveSessionTest = makeTestLayer(undefined, liveSessionAdapter);
 
-it.effect.each(["system-plan", "provider-native"] as const)(
-  "refuses follow-ups, queued work and approvals on a read-only %s child",
+it.effect.each(["system-review", "system-development", "provider-native"] as const)(
+  "protects %s messages and queues while routing approvals to the owner",
   (kind) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -145,7 +146,7 @@ it.effect.each(["system-plan", "provider-native"] as const)(
         title: "Read-only test",
         modelSelection,
         runtimeMode: "approval-required" as const,
-        interactionMode: "plan" as const,
+        interactionMode: "default" as const,
         branch: null,
         worktreePath: null,
         createdBy: "user" as const,
@@ -164,7 +165,10 @@ it.effect.each(["system-plan", "provider-native"] as const)(
         createdBy: "user" as const,
         creationSource: "web" as const,
       });
-      yield* orchestrator.dispatch(message("first", "start_immediately"));
+      yield* orchestrator.dispatch({
+        ...message("first", "start_immediately"),
+        ...(kind === "system-review" ? { outputSchema: { type: "object" } } : {}),
+      });
       yield* orchestrator.dispatch(message("queued", "queue_after_active"));
       const before = yield* projections.getThreadProjection(threadId);
       const active = before.runs.find((run) => run.status !== "queued")!;
@@ -183,8 +187,8 @@ it.effect.each(["system-plan", "provider-native"] as const)(
             rootThreadId: parentId,
             relationshipToParent: "subagent",
           },
-          createdBy: kind === "system-plan" ? "system" : "agent",
-          creationSource: kind === "system-plan" ? "server" : "provider",
+          createdBy: kind === "provider-native" ? "agent" : "system",
+          creationSource: kind === "provider-native" ? "provider" : "server",
         },
       });
       yield* projections.apply({
@@ -231,21 +235,21 @@ it.effect.each(["system-plan", "provider-native"] as const)(
       const commands: ReadonlyArray<OrchestrationV2Command> = [
         message("user-followup", "start_immediately"),
         {
-          ...message("system-followup", "start_immediately"),
-          createdBy: "system",
-          creationSource: "server",
+          ...message("agent-followup", "start_immediately"),
+          createdBy: "agent",
+          creationSource: "mcp",
         },
         {
           ...message("steer", "start_immediately"),
           dispatchMode: { type: "steer_active", targetRunId: active.id },
         },
-        ...(kind === "system-plan"
+        ...(kind !== "provider-native"
           ? [
               {
                 type: "thread.interaction-mode.set" as const,
-                commandId: CommandId.make(`${kind}:leave-plan`),
+                commandId: CommandId.make(`${kind}:enter-plan`),
                 threadId,
-                interactionMode: "default" as const,
+                interactionMode: "plan" as const,
               },
             ]
           : []),
@@ -283,13 +287,15 @@ it.effect.each(["system-plan", "provider-native"] as const)(
           queuedRunId: queued.id,
           targetRunId: active.id,
         },
-        ...(["accept", "acceptForSession", "acceptAlways"] as const).map((decision) => ({
-          type: "runtime-request.respond" as const,
-          commandId: CommandId.make(`${kind}:respond:${decision}`),
+        {
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${kind}:agent-respond`),
           threadId,
-          requestId: RuntimeRequestId.make(`${kind}:${decision}`),
-          decision,
-        })),
+          requestId: RuntimeRequestId.make(`${kind}:accept`),
+          createdBy: "agent",
+          creationSource: "mcp",
+          decision: "accept",
+        },
       ];
       for (const command of commands) {
         const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
@@ -306,15 +312,103 @@ it.effect.each(["system-plan", "provider-native"] as const)(
       const after = yield* projections.getThreadProjection(threadId);
       assert.deepEqual(after.runs, before.runs);
       assert.deepEqual(after.messages, before.messages);
-      for (const decision of ["decline", "cancel"] as const) {
-        yield* orchestrator.dispatch({
+      for (const decision of [
+        "accept",
+        "acceptForSession",
+        "acceptAlways",
+        "decline",
+        "cancel",
+      ] as const) {
+        const requestId = RuntimeRequestId.make(`${kind}:${decision}`);
+        const response = orchestrator.dispatch({
           type: "runtime-request.respond",
           commandId: CommandId.make(`${kind}:respond:${decision}`),
           threadId,
-          requestId: RuntimeRequestId.make(`${kind}:${decision}`),
+          requestId,
           decision,
+          createdBy: "user",
+          creationSource: "web",
         });
+        if (kind === "provider-native" && decision.startsWith("accept")) {
+          assert.equal(
+            (yield* Effect.flip(response))._tag,
+            "OrchestratorSubagentThreadReadOnlyError",
+          );
+        } else {
+          const { storedEvents } = yield* response;
+          assert.isTrue(
+            storedEvents.some(
+              ({ event }) =>
+                event.type === "runtime-request.updated" &&
+                event.payload.id === requestId &&
+                event.payload.decision === decision &&
+                event.payload.status === "resolved",
+            ),
+          );
+        }
       }
+      if (kind === "provider-native") return;
+      // Some drivers continue a question by sending the validated answer as a new message.
+      const requestId = RuntimeRequestId.make(`${kind}:question`);
+      const nodeId = NodeId.make(`${kind}:question`);
+      const event = { threadId, occurredAt: now, runId: active.id, nodeId };
+      yield* projections.apply({
+        ...event,
+        type: "node.updated",
+        id: EventId.make(`${kind}:node`),
+        payload: makeNode(threadId, nodeId, now, {
+          runId: active.id,
+          kind: "user_input_request",
+          status: "waiting",
+          runtimeRequestId: requestId,
+          completedAt: null,
+        }),
+      });
+      yield* projections.apply({
+        ...event,
+        type: "turn-item.updated",
+        id: EventId.make(`${kind}:item`),
+        payload: makeTurnItem(threadId, TurnItemId.make(`${kind}:item`), now, {
+          type: "user_input_request",
+          runId: active.id,
+          nodeId,
+          status: "waiting",
+          completedAt: null,
+          requestId,
+          questions: [{ id: "scope", header: "Scope", question: "Which files?", options: [] }],
+        }),
+      });
+      yield* projections.apply({
+        ...event,
+        type: "runtime-request.updated",
+        id: EventId.make(`${kind}:question`),
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`${kind}:answer`),
+        threadId,
+        requestId,
+        createdBy: "user",
+        creationSource: "web",
+        answers: { scope: "Changed files" },
+      });
+      const answered = yield* projections.getThreadRecords(threadId, [
+        "messages",
+        "runtimeRequests",
+      ]);
+      assert.equal(answered.runtimeRequests.find((r) => r.id === requestId)?.status, "resolved");
+      assert.isTrue(answered.messages.some((m) => m.text === "Which files?\nChanged files"));
     }).pipe(Effect.provide(layerTest)),
 );
 

@@ -260,7 +260,6 @@ describe("PiProvider", () => {
       );
       assert.equal(snapshot.status, "ready");
       assert.equal(snapshot.auth.status, "unknown");
-      assert.deepEqual(snapshot.supportedInteractionModes, ["default"]);
       assert.deepEqual(
         snapshot.models.map((model) => model.slug),
         ["default"],
@@ -400,7 +399,6 @@ describe("PiProvider", () => {
       const snapshot = yield* check({
         models: [{ provider: "anthropic", id: "claude-sonnet-4" }],
       });
-      assert.deepEqual(snapshot.supportedInteractionModes, ["default"]);
       assert.deepEqual(
         snapshot.models.map((model) => [model.slug, model.supportsTextGeneration]),
         [

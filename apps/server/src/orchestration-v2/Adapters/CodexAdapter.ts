@@ -181,7 +181,7 @@ import {
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
-  codexMcpToolApproval,
+  persistableCodexMcpTool,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
@@ -2000,11 +2000,7 @@ function codexThreadRuntimeParams(input: {
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(
-            input.runtimePolicy?.readOnlyReview ? [] : tools.servers,
-            threadId,
-            input.mcpServerNames,
-          ),
+          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -2068,10 +2064,7 @@ function codexThreadRuntimeParams(input: {
       // A partial entry for a server Codex has no definition of fails the thread, so only the
       // names its config defines are switched off.
       ...Object.fromEntries(
-        (input.runtimePolicy?.readOnlyReview
-          ? (input.mcpServerNames?.all ?? [])
-          : (tools.disabledAgentMcpServers ?? [])
-        )
+        (tools.disabledAgentMcpServers ?? [])
           .filter(
             (name) =>
               (input.mcpServerNames?.all ?? []).includes(name) &&
@@ -7868,27 +7861,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ? payload.elicitationId
                 : `mcp-elicitation:${payload.serverName}`;
             const described = describeMcpElicitation(payload);
+            const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;
-            const isT3Server =
-              server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER;
-            const approval =
+            const projectApproval: CodexMcpToolApproval | undefined =
               ownRequest === undefined &&
               loadedConfig.get(payload.threadId)?.hasT3Mcp === true &&
-              isT3Server
-                ? codexMcpToolApproval(payload)
-                : undefined;
-            const review = context.input.runtimePolicy.readOnlyReview;
-            if (review && approval?.tool === "t3_submit_output") return acceptance;
-            const projectApproval: CodexMcpToolApproval | undefined =
-              !review &&
-              approval?.persistable &&
-              isT3Server &&
-              resolveT3McpToolId(approval.tool) === approval.tool
+              (server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER) &&
+              tool !== undefined &&
+              resolveT3McpToolId(tool) === tool
                 ? {
                     projectId: context.input.appThread.projectId,
                     instanceId: adapterOptions.instanceId,
                     server,
-                    tool: approval.tool,
+                    tool,
                   }
                 : undefined;
             if (projectApproval !== undefined) {
@@ -10395,50 +10380,44 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ),
                   adapterOptions.models ?? Effect.succeed([]),
                   backgroundCompactionEnabled,
-                  threadInput.runtimePolicy.readOnlyReview
-                    ? codexLoadPermissions(threadInput.runtimePolicy)
-                    : Effect.succeed({}),
                 ]),
               ),
-              Effect.flatMap(
-                ([[mcpSession, mcpServerNames], models, backgroundCompaction, permissions]) => {
-                  const loadId = String(++loadSequence);
-                  return client
-                    .request("thread/start", {
-                      ...permissions,
-                      ...withListenerOwner(
-                        codexThreadRuntimeParams({
-                          backgroundCompaction,
-                          lateBackgroundCompaction: supportsCompactionThreshold,
-                          mcpToolRefresh: supportsMcpToolRefresh,
-                          threadId: threadInput.threadId,
-                          mcpSession,
+              Effect.flatMap(([[mcpSession, mcpServerNames], models, backgroundCompaction]) => {
+                const loadId = String(++loadSequence);
+                return client
+                  .request("thread/start", {
+                    ...withListenerOwner(
+                      codexThreadRuntimeParams({
+                        backgroundCompaction,
+                        lateBackgroundCompaction: supportsCompactionThreshold,
+                        mcpToolRefresh: supportsMcpToolRefresh,
+                        threadId: threadInput.threadId,
+                        mcpSession,
+                        mcpServerNames,
+                        modelSelection: threadInput.modelSelection,
+                        runtimePolicy: threadInput.runtimePolicy,
+                        reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                      }),
+                      loadId,
+                    ),
+                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                      ? "subagent"
+                      : "user",
+                  })
+                  .pipe(
+                    Effect.tap((response) =>
+                      Effect.sync(() => {
+                        recordLoad(
+                          response.thread.id,
                           mcpServerNames,
-                          modelSelection: threadInput.modelSelection,
-                          runtimePolicy: threadInput.runtimePolicy,
-                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                        }),
-                        loadId,
-                      ),
-                      threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                        ? "subagent"
-                        : "user",
-                    })
-                    .pipe(
-                      Effect.tap((response) =>
-                        Effect.sync(() => {
-                          recordLoad(
-                            response.thread.id,
-                            mcpServerNames,
-                            backgroundCompaction,
-                            mcpSession,
-                            loadId,
-                          );
-                        }),
-                      ),
-                    );
-                },
-              ),
+                          backgroundCompaction,
+                          mcpSession,
+                          loadId,
+                        );
+                      }),
+                    ),
+                  );
+              }),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
@@ -10501,8 +10480,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                 }),
-                ...((threadInput.restartContinuationRunId === undefined &&
-                  !threadInput.runtimePolicy?.readOnlyReview) ||
+                ...(threadInput.restartContinuationRunId === undefined ||
                 threadInput.runtimePolicy === undefined
                   ? {}
                   : yield* codexLoadPermissions(threadInput.runtimePolicy)),

@@ -225,11 +225,7 @@ function makeFxAcpAdapterFlavor(options: FxAdapterOptions): AcpAdapterFlavor {
     capabilities: FxProviderCapabilities,
     deferMcpTools: "proxy",
     makeRuntime: (input) =>
-      makeRuntime(
-        input.runtimePolicy.readOnlyReview
-          ? input
-          : { ...input, sessionMeta: () => FX_SESSION_META },
-      ).pipe(
+      makeRuntime({ ...input, sessionMeta: () => FX_SESSION_META }).pipe(
         Effect.map(withFxSessionMode),
         Effect.tap((runtime) => Effect.sync(() => runtimeCwds.set(runtime, input.cwd))),
       ),

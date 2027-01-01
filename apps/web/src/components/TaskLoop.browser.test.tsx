@@ -3,6 +3,9 @@ import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -1885,7 +1888,7 @@ it("streams both plan reviewers and opens their real threads beside the conversa
         createdBy: "system",
         forkedFrom: null,
         runtimeMode: "approval-required",
-        interactionMode: "plan",
+        interactionMode: "default",
       });
       expect(shell).not.toHaveProperty("launchedFrom");
       expect(
@@ -1980,6 +1983,141 @@ it("streams both plan reviewers and opens their real threads beside the conversa
     ),
   );
 });
+
+it.each(["command", "user_input"] as const)(
+  "keeps a system child's %s request actionable in the side pane and main view",
+  async (kind) => {
+    const parent = reportReviewThread("requests-parent", "审查周报");
+    const child = executionThread(
+      "requests-child",
+      "Carbon 方案评审",
+      "等待确认",
+      true,
+      "独立评审方案。",
+      carbon,
+    );
+    const requestId = RuntimeRequestId.make("pending-review");
+    const nodeId = NodeId.make("review-request");
+    const createdAt = child.runs[0]!.requestedAt;
+    const first = child.items[0]!;
+    if (first.type !== "user_message") throw new Error("Missing review instruction");
+    const item = {
+      ...first,
+      nodeId,
+      requestId,
+      id: TurnItemId.make("review-request"),
+      ordinal: child.items.length,
+      status: "waiting" as const,
+      completedAt: null,
+    };
+    const reviewer: FakeThread = {
+      ...child,
+      activeRun: true,
+      systemReviewerOf: parent.id,
+      pendingRuntimeRequest: { id: requestId, kind, createdAt },
+      runtimeRequests: [
+        {
+          id: requestId,
+          kind,
+          nodeId,
+          createdAt,
+          status: "pending",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          resolvedAt: null,
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("review-session"),
+          },
+        },
+      ],
+      items: [
+        ...child.items,
+        kind === "command"
+          ? {
+              ...item,
+              type: "approval_request",
+              requestKind: "command",
+              prompt: "rg preview reports",
+            }
+          : {
+              ...item,
+              type: "user_input_request",
+              questions: [
+                {
+                  id: "scope",
+                  header: "审查范围",
+                  question: "要检查哪些报告？",
+                  options: [{ label: "本周报告", description: "仅本周" }],
+                },
+              ],
+            },
+      ],
+    };
+    const run = taskLoopRun(parent.id, {
+      phase: "challenging",
+      statusReason: { code: "challenge_started" },
+      card: null,
+      questions: [],
+      reviewerSelection: carbon,
+      reviewerSelections: [carbon],
+      reviewPanel: [
+        { stage: "challenge", selection: carbon, status: "running", threadId: child.id },
+      ],
+    });
+    const { app, router } = await mount({
+      path: `/${ENVIRONMENT_ID}/${parent.id}`,
+      threads: [parent, reviewer],
+      runs: [run],
+    });
+    await using _app = app;
+    const progress = page.getByTestId("task-loop-progress");
+    await expectTextContaining(progress, kind === "command" ? "待批准" : "需要输入");
+    await userEvent.click(reviewButtons(progressStep(progress.element(), 0))[0]!);
+    const pane = page.getByTestId("side-thread-pane");
+    await expect.element(pane).toHaveAttribute("data-side-chat-pane", child.id);
+    const approve = { name: "批准", exact: true } as const;
+    const expectResponse = (index: 0 | 1) =>
+      vi.waitFor(() =>
+        expect(
+          dispatchedCommands().filter((command) => command.type === "runtime-request.respond")[
+            index
+          ],
+        ).toMatchObject({
+          threadId: child.id,
+          requestId,
+          ...(kind === "command"
+            ? { decision: index === 0 ? "accept" : "decline" }
+            : { answers: { scope: "本周报告" } }),
+        }),
+      );
+    if (kind === "command") {
+      await expect.element(pane.getByTestId("composer-editor")).not.toBeInTheDocument();
+      await expect.element(pane.getByText("独立运行")).toBeInTheDocument();
+      await pane.getByRole("button", approve).click();
+    } else {
+      await pane.getByText("本周报告").click();
+    }
+    await expectResponse(0);
+    // The fake environment keeps the request pending so we can also exercise the main view.
+    await pane.getByRole("button", { name: "在主视图中打开" }).click();
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${child.id}`),
+    );
+    await expect
+      .element(page.getByRole("button", { name: "任务流", exact: true }))
+      .not.toBeInTheDocument();
+    if (kind === "command") {
+      await expect.element(page.getByTestId("composer-editor")).not.toBeInTheDocument();
+      await expect.element(page.getByRole("button", approve)).toBeEnabled();
+      await page.getByRole("button", { name: "拒绝", exact: true }).click();
+    } else {
+      await page.getByText("本周报告").click();
+    }
+    await expectResponse(1);
+    expect(dispatchedCommands().some((command) => command.type === "message.dispatch")).toBe(false);
+  },
+);
 
 it("shows live code-review activity and the skipped developer model without mobile overflow", async () => {
   using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-17T19:14:28.000Z"));

@@ -8,12 +8,11 @@ import {
 import { isManagedDriverAllowed, isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  isSystemReviewThread,
+  isSystemSubagentThread,
   type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
-import { isRuntimeModeAbove, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
   resolveProjectProviderInstanceEnabled,
@@ -45,7 +44,6 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -75,58 +73,6 @@ export const ReviewTimeout = Context.Reference<Duration.Input | null>("t3/taskLo
 });
 const WAIT_SLICE = Duration.minutes(5);
 
-export const declineReviewRequest = Effect.fn("TaskLoopAgents.declineReviewRequest")(function* (
-  threads: ThreadManagement.ThreadManagementServiceShape,
-  thread: OrchestrationV2ThreadShell,
-  request: OrchestrationV2RuntimeRequest,
-) {
-  const capability = request.responseCapability;
-  if (
-    request.status !== "pending" ||
-    capability.type === "not_resumable" ||
-    !isSystemReviewThread(thread)
-  )
-    return;
-  // Event delivery and the initial scan can see the same request. Share one durable receipt.
-  const id =
-    "task-loop:decline:" + digest(encodePrompt([thread.id, request.id, request.createdAt]));
-  const respond = (commandId: string) =>
-    threads.dispatch({
-      type: "runtime-request.respond",
-      commandId: CommandId.make(commandId),
-      threadId: thread.id,
-      requestId: request.id,
-      createdBy: "system",
-      creationSource: "server",
-      decision: "decline",
-      ...(request.kind !== "user_input" && capability.type === "live" && capability.supportsFeedback
-        ? {
-            feedback:
-              "Read-only review mode cannot prompt for approvals. Continue with available read-only tools and submit via t3_submit_output.",
-          }
-        : {}),
-    });
-  yield* respond(id).pipe(
-    // Rejected commands also have durable receipts. Recheck before trying a fresh id.
-    Effect.catch(() =>
-      Effect.gen(function* () {
-        yield* Effect.sleep("50 millis");
-        const { runtimeRequests } = yield* threads.getThreadRecords(
-          thread.id,
-          ["runtimeRequests"],
-          {
-            runtimeRequestStatuses: ["pending"],
-          },
-        );
-        if (runtimeRequests.some((pending) => pending.id === request.id))
-          yield* respond(id + ":" + (yield* Clock.currentTimeMillis));
-      }).pipe(Effect.retry({ times: 1 })),
-    ),
-    Effect.catch(() =>
-      Effect.logWarning("Could not decline task loop reviewer request", { threadId: thread.id }),
-    ),
-  );
-});
 const family = (slug: string) => {
   const model = modelName(slug);
   if (/claude|sonnet|opus|haiku/.test(model)) return "claude";
@@ -160,7 +106,7 @@ const decodeOutput = Schema.decodeUnknownEffect(
 const isSplit = Schema.is(TaskLoopSubtasks);
 
 const reviewInstructions =
-  "Read only. Never edit files, run destructive or mutating commands, delegate work, or ask for elevated permissions. Submit the result via t3_submit_output. If that tool is unavailable, reply with only the JSON object, without commentary.";
+  "Read only. Do not edit files, run mutating commands, commit, push, or delegate work. Use available read/search tools as needed and submit the result via t3_submit_output (or reply with only the JSON object if that tool is unavailable).";
 const decodeSchema = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
 
 function outputSchema(schema: Schema.Top) {
@@ -424,6 +370,13 @@ const make = Effect.gen(function* () {
       const preset = settings.modelPresets.find((item) => item.id === id);
       return preset ? asSelection(preset) : null;
     };
+    let runtimeMode = context.runtimeMode;
+    for (const ceiling of [
+      frozen?.runtimeMode,
+      settingsService.managedPolicy?.limits?.maxRuntimeMode,
+    ])
+      if (ceiling && isRuntimeModeAbove(runtimeMode, ceiling)) runtimeMode = ceiling;
+    const modes = [runtimeMode, "auto", "auto-accept-edits", "approval-required"] as const;
     const validate = Effect.fn("TaskLoopAgents.validateSelection")(function* (
       selection: ModelSelection | null,
       reviewer: boolean,
@@ -442,29 +395,6 @@ const make = Effect.gen(function* () {
       );
       if (!model || /^(?:default|auto)$/i.test(model.slug))
         return yield* new TaskLoopError({ code: "model_unavailable" });
-      if (reviewer) {
-        // A hidden composer toggle does not rule out plan turns on ACP drivers.
-        const { supportedInteractionModes, supportedRuntimeModes } = entry.snapshot;
-        if (supportedInteractionModes && !supportedInteractionModes.includes("plan"))
-          return yield* new TaskLoopError({ code: "permission_denied" });
-        const limits = yield* entry.instance.runtimeModeLimitsForCwd?.(cwd) ?? Effect.succeed([]);
-        const supported = (candidate: RuntimeMode) =>
-          (supportedRuntimeModes?.includes(candidate) ?? true) &&
-          !limits.some((limit) => limit.mode === candidate);
-        // RuntimePolicy also needs the driver's supervised mode to enforce a read-only turn.
-        // Codex, for example, can be managed to disallow its read-only sandbox.
-        if (!supported("approval-required"))
-          return yield* new TaskLoopError({ code: "permission_denied" });
-        const mode = RuntimeMode.literals.findLast(
-          (candidate) =>
-            !isRuntimeModeAbove(candidate, context.runtimeMode) &&
-            !isRuntimeModeAbove(candidate, frozen?.runtimeMode) &&
-            !isRuntimeModeAbove(candidate, settingsService.managedPolicy?.limits?.maxRuntimeMode) &&
-            supported(candidate),
-        );
-        if (!mode) return yield* new TaskLoopError({ code: "permission_denied" });
-        reviewerModes.set(selection.instanceId, mode);
-      }
       const descriptors =
         entry.snapshot.driver === "antigravity"
           ? antigravityValidationDescriptors(model.capabilities)
@@ -481,9 +411,17 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new TaskLoopError({ code: "permission_denied" });
       }
+      const limits = yield* entry.instance.runtimeModeLimitsForCwd?.(cwd) ?? Effect.succeed([]);
+      const mode = modes.find(
+        (candidate) =>
+          !isRuntimeModeAbove(candidate, runtimeMode) &&
+          (entry.snapshot.supportedRuntimeModes?.includes(candidate) ?? true) &&
+          !limits.some((limit) => limit.mode === candidate),
+      );
+      if (!mode) return yield* new TaskLoopError({ code: "permission_denied" });
+      if (reviewer) reviewerModes.set(selection.instanceId, mode);
       return {
-        instance: entry.instance,
-        snapshot: entry.snapshot,
+        mode,
         selection: {
           instanceId: selection.instanceId,
           model: model.slug,
@@ -495,19 +433,7 @@ const make = Effect.gen(function* () {
       chosen(config.developerPresetId, frozen?.developerSelection ?? thread.modelSelection),
       false,
     );
-    const developerSelection = developer.selection;
-    let runtimeMode = context.runtimeMode;
-    if (frozen && isRuntimeModeAbove(runtimeMode, frozen.runtimeMode))
-      runtimeMode = frozen.runtimeMode;
-    const limits = yield* developer.instance.runtimeModeLimitsForCwd?.(cwd) ?? Effect.succeed([]);
-    const permitted = (mode: RuntimeMode) =>
-      !isRuntimeModeAbove(mode, runtimeMode) &&
-      (developer.snapshot.supportedRuntimeModes?.includes(mode) ?? true) &&
-      !limits.some((limit) => limit.mode === mode);
-    const mode = ([runtimeMode, "auto", "auto-accept-edits", "approval-required"] as const).find(
-      permitted,
-    );
-    if (!mode) return yield* new TaskLoopError({ code: "permission_denied" });
+    const { selection: developerSelection, mode } = developer;
     if (
       frozen?.developerSelection &&
       !modelSelectionsEqual(frozen.developerSelection, developerSelection)
@@ -743,129 +669,146 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const reviewThread = Effect.fn("TaskLoopAgents.reviewThread")(function* (
+  const reviewThread = Effect.fn("TaskLoopAgents.reviewThread")(function* <T>(
     context: ReviewSource,
     run: TaskLoopRun,
     stage: TaskLoopReviewReceipt["stage"],
     selection: ModelSelection,
     threadId: ThreadId,
     prompt: string,
+    decode: (reply: string) => Effect.Effect<T, Schema.SchemaError>,
   ) {
     const timeout = yield* ReviewTimeout;
     const runtimeMode = context.reviewerModes.get(selection.instanceId);
     if (!runtimeMode) return yield* new TaskLoopError({ code: "permission_denied" });
-    const reviewerMode = { runtimeMode, interactionMode: "plan" } as const;
+    const reviewerMode = { runtimeMode, interactionMode: "default" } as const;
     const projectId = context.thread.projectId;
     const messageId = MessageId.make("task-loop:message:" + threadId);
     const failed = TaskLoopError.redact("challenge_failed");
-    const start = threads
-      .dispatch({
-        type: "thread.create",
-        createdBy: "system",
-        creationSource: "server",
-        commandId: CommandId.make("task-loop:review:" + threadId),
-        threadId,
-        projectId,
-        subagentOfThreadId: context.thread.id,
-        launchedFrom: { threadId: context.thread.id },
-        title:
-          (stage === "challenge" ? "Plan review" : "Code review") + " (" + selection.model + ")",
-        titleRenamed: true,
-        modelSelection: selection,
-        ...reviewerMode,
-        branch: stage === "challenge" ? context.thread.branch : (run.branch ?? null),
-        worktreePath:
-          stage === "challenge"
-            ? context.thread.worktreePath
-              ? context.cwd
-              : null
-            : (run.worktreePath ?? null),
-        initialMessage: {
-          messageId,
-          text: prompt,
-          attachments: [],
-          outputSchema: outputSchemas[stage],
-        },
-      })
-      .pipe(
-        Effect.provideService(DispatchModeLimit, reviewerMode),
-        Effect.mapError(failed),
-        Effect.map(({ storedEvents }) => {
-          const created = storedEvents.find(({ event }) => event.type === "run.created")?.event;
-          return created?.type === "run.created" ? created.payload.id : undefined;
-        }),
-      );
-    // Creation commits the initial turn. Close the interruption gap between that commit
-    // and waiting on the turn, including when the worker is cancelled during dispatch.
-    const wait = Effect.acquireUseRelease(
-      start,
-      Effect.fnUntraced(function* (runId) {
-        if (!runId) return yield* failed();
-        // Each slice is a chance to recover missed requests. Only the outer timer ends a review.
-        const sliceMs = Duration.toMillis(WAIT_SLICE);
-        const timeoutMs =
-          timeout === null
-            ? sliceMs
-            : Math.min(sliceMs, Duration.toMillis(Duration.fromInputUnsafe(timeout)));
-        while (true) {
-          const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failed));
-          if (
-            !shell ||
-            shell.projectId !== projectId ||
-            shell.archivedAt !== null ||
-            shell.deletedAt !== null ||
-            !isSystemReviewThread(shell)
-          )
+    const common = {
+      createdBy: "system",
+      creationSource: "server",
+      threadId,
+      modelSelection: selection,
+    } as const;
+    const start = {
+      ...common,
+      type: "thread.create",
+      commandId: CommandId.make("task-loop:review:" + threadId),
+      projectId,
+      subagentOfThreadId: context.thread.id,
+      launchedFrom: { threadId: context.thread.id },
+      title: (stage === "challenge" ? "Plan review" : "Code review") + " (" + selection.model + ")",
+      titleRenamed: true,
+      ...reviewerMode,
+      branch: stage === "challenge" ? context.thread.branch : (run.branch ?? null),
+      worktreePath:
+        stage === "challenge"
+          ? context.thread.worktreePath
+            ? context.cwd
+            : null
+          : (run.worktreePath ?? null),
+      initialMessage: {
+        messageId,
+        text: prompt,
+        attachments: [],
+        outputSchema: outputSchemas[stage],
+      },
+    } satisfies OrchestrationV2ServerCommand;
+    const sliceMs = Duration.toMillis(WAIT_SLICE);
+    const timeoutMs =
+      timeout === null
+        ? sliceMs
+        : Math.min(sliceMs, Duration.toMillis(Duration.fromInputUnsafe(timeout)));
+    // Each dispatch can commit before cancellation reaches the worker. Protect both turns
+    // separately so only the currently active run is interrupted.
+    const turn = (command: OrchestrationV2ServerCommand) =>
+      Effect.acquireUseRelease(
+        threads.dispatch(command).pipe(
+          Effect.provideService(DispatchModeLimit, reviewerMode),
+          Effect.mapError(failed),
+          Effect.map(({ storedEvents }) => {
+            const created = storedEvents.find(({ event }) => event.type === "run.created")?.event;
+            return created?.type === "run.created" ? created.payload.id : undefined;
+          }),
+        ),
+        Effect.fnUntraced(function* (runId) {
+          if (!runId) return yield* failed();
+          while (true) {
+            const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failed));
+            if (
+              !shell ||
+              shell.projectId !== projectId ||
+              shell.archivedAt !== null ||
+              shell.deletedAt !== null ||
+              !isSystemSubagentThread(shell) ||
+              shell.lineage.parentThreadId !== context.thread.id
+            )
+              return yield* failed();
+            const waited = yield* threads
+              .waitForThread({ projectId, threadId, runId, timeoutMs })
+              .pipe(Effect.mapError(failed));
+            if (waited.timedOut) continue;
+            if (waited.run && ThreadManagement.isTerminalRunStatus(waited.run.status))
+              return waited.run;
             return yield* failed();
-          const { runtimeRequests } = yield* threads
-            .getThreadRecords(threadId, ["runtimeRequests"], {
-              runtimeRequestStatuses: ["pending"],
-            })
-            .pipe(Effect.mapError(failed));
-          for (const request of runtimeRequests)
-            yield* declineReviewRequest(threads, shell, request);
-          const waited = yield* threads
-            .waitForThread({ projectId, threadId, runId, timeoutMs })
-            .pipe(Effect.mapError(failed));
-          if (waited.run && ThreadManagement.isTerminalRunStatus(waited.run.status))
-            return waited.run;
-          if (!waited.timedOut) return yield* failed();
-        }
-      }),
-      (runId, exit) =>
-        Exit.isFailure(exit) ? stopReviewer(projectId, threadId, runId) : Effect.void,
-    );
-    const completed = yield* timeout === null
-      ? wait
-      : wait.pipe(
+          }
+        }),
+        (runId, exit) =>
+          Exit.isFailure(exit) ? stopReviewer(projectId, threadId, runId) : Effect.void,
+      );
+    const readResult = Effect.fnUntraced(function* (completed: OrchestrationV2Run) {
+      const limit = (stage === "challenge" ? 256 : 128) * 1024;
+      let reply: string;
+      if (completed.output !== undefined) {
+        reply = encodePrompt(completed.output.value);
+      } else {
+        const records = yield* threads
+          .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {
+            messageRoles: ["assistant"],
+            messageRunIds: [completed.id],
+            turnItemRunId: completed.id,
+            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+            providerTurnAttemptIds:
+              completed.activeAttemptId === null ? [] : [completed.activeAttemptId],
+          })
+          .pipe(Effect.mapError(failed));
+        reply = subagentResultForRun(records, completed).text;
+      }
+      if (Buffer.byteLength(reply) > limit)
+        return yield* new TaskLoopError({ code: "invalid_output" });
+      const text = reply.trim();
+      const json = /^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i.exec(text)?.[1] ?? text;
+      return yield* decode(json).pipe(Effect.mapError(TaskLoopError.redact("invalid_output")));
+    });
+    const review = Effect.gen(function* () {
+      const first = yield* turn(start);
+      if (first.status !== "completed") return yield* failed();
+      const result = yield* Effect.result(readResult(first));
+      if (Result.isSuccess(result)) return result.success;
+      if (first.output !== undefined || result.failure.code !== "invalid_output")
+        return yield* result.failure;
+      const retry = yield* turn({
+        ...common,
+        type: "message.dispatch",
+        commandId: CommandId.make("task-loop:remind:" + threadId),
+        messageId: MessageId.make("task-loop:reminder:" + threadId),
+        text: "Your previous turn ended without submitting the required JSON result. Submit the result via t3_submit_output now, or reply with only the valid JSON object. Do not edit files.",
+        attachments: [],
+        outputSchema: outputSchemas[stage],
+        dispatchMode: { type: "start_immediately" },
+      });
+      if (retry.status !== "completed") return yield* failed();
+      return yield* readResult(retry);
+    });
+    return yield* timeout === null
+      ? review
+      : review.pipe(
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () => Effect.fail(new TaskLoopError({ code: "challenge_timeout" })),
           }),
         );
-    if (completed.status !== "completed") return yield* failed();
-    const limit = (stage === "challenge" ? 256 : 128) * 1024;
-    let reply: string;
-    if (completed.output !== undefined) {
-      reply = encodePrompt(completed.output.value);
-    } else {
-      const records = yield* threads
-        .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {
-          messageRoles: ["assistant"],
-          messageRunIds: [completed.id],
-          turnItemRunId: completed.id,
-          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-          providerTurnAttemptIds:
-            completed.activeAttemptId === null ? [] : [completed.activeAttemptId],
-        })
-        .pipe(Effect.mapError(failed));
-      reply = subagentResultForRun(records, completed).text;
-    }
-    if (Buffer.byteLength(reply) > limit)
-      return yield* new TaskLoopError({ code: "invalid_output" });
-    if (completed.output !== undefined) return reply;
-    const text = reply.trim();
-    return /^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i.exec(text)?.[1] ?? text;
   });
 
   const runChallenge = Effect.fn("TaskLoopAgents.runChallenge")(function* (
@@ -897,37 +840,32 @@ const make = Effect.gen(function* () {
       run,
       "challenge",
       (selection, threadId) =>
-        reviewThread(context, run, "challenge", selection, threadId, prompt).pipe(
-          Effect.flatMap((reply) =>
-            decodeOutput(reply).pipe(
-              Effect.mapError(TaskLoopError.redact("invalid_output")),
-              Effect.map(({ card: { subtasks, ...card }, questions }): TaskLoopChallengeOutput => ({
-                card:
-                  run.config.useWorktree && isSplit(subtasks) && subtasks.length >= 2
-                    ? {
-                        ...card,
-                        subtasks: subtasks.map(({ id, title, goal, fileScopes }) => ({
-                          id,
-                          title,
-                          goal,
-                          fileScopes,
-                          ...(lockedDefaults.has("developerPresetId")
-                            ? { developerPresetId: run.config.developerPresetId }
-                            : {}),
-                        })),
-                      }
-                    : card,
-                questions: questions.map((question) => ({
-                  ...question,
-                  options: question.options.map((option) => {
-                    if (!option.cardPatch?.subtasks) return option;
-                    const { subtasks: _split, ...cardPatch } = option.cardPatch;
-                    return { ...option, cardPatch };
-                  }),
-                })),
-              })),
-            ),
-          ),
+        reviewThread(context, run, "challenge", selection, threadId, prompt, decodeOutput).pipe(
+          Effect.map(({ card: { subtasks, ...card }, questions }): TaskLoopChallengeOutput => ({
+            card:
+              run.config.useWorktree && isSplit(subtasks) && subtasks.length >= 2
+                ? {
+                    ...card,
+                    subtasks: subtasks.map(({ id, title, goal, fileScopes }) => ({
+                      id,
+                      title,
+                      goal,
+                      fileScopes,
+                      ...(lockedDefaults.has("developerPresetId")
+                        ? { developerPresetId: run.config.developerPresetId }
+                        : {}),
+                    })),
+                  }
+                : card,
+            questions: questions.map((question) => ({
+              ...question,
+              options: question.options.map((option) => {
+                if (!option.cardPatch?.subtasks) return option;
+                const { subtasks: _split, ...cardPatch } = option.cardPatch;
+                return { ...option, cardPatch };
+              }),
+            })),
+          })),
         ),
       mergeChallenges,
       report,
@@ -1003,9 +941,14 @@ const make = Effect.gen(function* () {
       threadId: ThreadId,
       index: number,
     ) {
-      const reply = yield* reviewThread(context, run, "review", selection, threadId, prompt);
-      const { findings } = yield* decodeReview(reply).pipe(
-        Effect.mapError(TaskLoopError.redact("invalid_output")),
+      const { findings } = yield* reviewThread(
+        context,
+        run,
+        "review",
+        selection,
+        threadId,
+        prompt,
+        decodeReview,
       );
       const result: TaskLoopReviewFinding[] = [];
       for (const [i, f] of findings.entries()) {

@@ -62,7 +62,7 @@ describe("orchestration V2 contracts", () => {
     };
     const cases = [
       { thread: base, system: true, readOnly: true },
-      { thread: { ...base, interactionMode: "default" as const }, system: true, readOnly: false },
+      { thread: { ...base, interactionMode: "default" as const }, system: true, readOnly: true },
       { thread: { ...base, creationSource: "provider" as const }, system: true, readOnly: true },
       {
         thread: {

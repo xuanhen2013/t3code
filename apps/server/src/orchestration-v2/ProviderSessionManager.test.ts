@@ -350,7 +350,6 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
-  readonly systemReview?: boolean;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -363,15 +362,15 @@ function makeThreadCreatedEvent(input: {
       nativeThreadId: "native-thread",
     });
     const thread: OrchestrationV2AppThread = {
-      createdBy: input.systemReview === true ? "system" : "user",
-      creationSource: input.systemReview === true ? "server" : "web",
+      createdBy: "user",
+      creationSource: "web",
       id: input.threadId,
       projectId,
       title: "Provider session manager",
       providerInstanceId: modelSelection.instanceId,
       modelSelection,
       runtimeMode: "full-access",
-      interactionMode: input.systemReview === true ? "plan" : "default",
+      interactionMode: "default",
       branch: null,
       worktreePath: null,
       activeProviderThreadId: providerThreadId,
@@ -1005,7 +1004,6 @@ function runBrowserAccessScenario(input: {
   readonly createThread?: boolean;
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
-  readonly systemReview?: boolean;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
   readonly settingsReadsBeforeFailure?: number;
@@ -1042,7 +1040,6 @@ function runBrowserAccessScenario(input: {
               now,
               projectId,
               ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
-              ...(input.systemReview === undefined ? {} : { systemReview: input.systemReview }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
             }),
           ],
@@ -2823,37 +2820,6 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
     });
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
-  }),
-);
-
-it.effect("withholds third-party MCP and device access from system reviews", () =>
-  Effect.gen(function* () {
-    const options = {
-      enableAgentBrowserAccess: true,
-      projectOverride: true,
-      enableAgentDeviceAccess: true,
-      enableDeviceSupport: true,
-      delegatedBy: ThreadId.make("thread:review-parent"),
-      mcpServers: {
-        github: {
-          enabled: true,
-          transport: { type: "stdio", command: "unused", args: [], env: [] },
-        },
-      },
-    } as const;
-    const review = yield* runBrowserAccessScenario({ ...options, systemReview: true });
-    const development = yield* runBrowserAccessScenario(options);
-    assert.isDefined(review);
-    assert.isDefined(development);
-    assert.deepEqual(review?.tools?.servers, []);
-    assert.equal(review?.browserToolsAvailable, false);
-    assert.isFalse(review?.capabilities?.has("device"));
-    assert.deepEqual(
-      development?.tools?.servers.map((server) => server.name),
-      ["github"],
-    );
-    assert.equal(development?.browserToolsAvailable, true);
-    assert.isTrue(development?.capabilities?.has("device"));
   }),
 );
 

@@ -12,19 +12,19 @@ export type SideThreadKind =
   | "side-chat"
   | "subagent"
   | "provider-subagent"
-  | "review-subagent"
+  | "system-subagent"
   | "linked";
 
-/** Use the wire shell or projection, which both carry the child's origin and interaction mode. */
+/** Use the wire shell or projection, which both carry the child's origin. */
 export function sideThreadKindOf(
   thread:
-    | Pick<OrchestrationV2AppThread, "lineage" | "creationSource" | "createdBy" | "interactionMode">
+    | Pick<OrchestrationV2AppThread, "lineage" | "creationSource" | "createdBy">
     | null
     | undefined,
 ): Exclude<SideThreadKind, "linked"> | null {
   if (!thread) return null;
   if (isReadOnlySubagentThread(thread)) {
-    return thread.creationSource === "provider" ? "provider-subagent" : "review-subagent";
+    return thread.creationSource === "provider" ? "provider-subagent" : "system-subagent";
   }
   if (thread.lineage.sideChat === true && thread.lineage.parentThreadId !== null) {
     return "side-chat";
@@ -46,7 +46,7 @@ export function sideThreadComposer(kind: SideThreadKind): SideThreadComposer {
     case "linked":
       return "read-only-connect";
     case "provider-subagent":
-    case "review-subagent":
+    case "system-subagent":
       return "read-only";
     case "side-chat":
     case "subagent":

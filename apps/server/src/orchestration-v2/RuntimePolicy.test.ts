@@ -9,8 +9,6 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
-import type * as EffectAcpSchema from "effect-acp/compat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -21,11 +19,6 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import {
-  antigravityPermissionDisposition,
-  antigravityPermissionMode,
-  antigravitySessionMode,
-} from "../provider/acp/AntigravityAcpSupport.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -34,8 +27,6 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
-import * as ClaudeAdapter from "./Adapters/ClaudeAdapter.ts";
-import * as CodexAdapter from "./Adapters/CodexAdapter.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -76,17 +67,6 @@ function makeThread(input: {
     settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
-  };
-}
-
-function makeReviewThread(now: DateTime.Utc, runtimeMode: RuntimeMode): OrchestrationV2AppThread {
-  const parentThreadId = ThreadId.make("thread:review-parent");
-  return {
-    ...makeThread({ now, worktreePath: null, runtimeMode }),
-    createdBy: "system",
-    creationSource: "server",
-    interactionMode: "plan",
-    lineage: { parentThreadId, relationshipToParent: "subagent", rootThreadId: parentThreadId },
   };
 }
 
@@ -297,126 +277,6 @@ it.effect("leaves a provider instance's own GitHub token in charge of its agents
 );
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
-  it.effect.each([
-    ["approval-required", "untrusted"],
-    ["auto-accept-edits", "on-request"],
-    ["auto", "on-request"],
-    ["full-access", "on-request"],
-  ] as const)(
-    "limits a system review inherited from %s through Codex and Claude",
-    ([mode, approval]) =>
-      Effect.gen(function* () {
-        const policy = yield* RuntimePolicy.RuntimePolicyV2;
-        const thread = makeReviewThread(yield* DateTime.now, mode);
-        const resolved = yield* policy.resolve({ thread, modelSelection });
-
-        assert.equal(thread.runtimeMode, mode);
-        assert.equal(resolved.runtimeMode, "approval-required");
-        assert.equal(resolved.interactionMode, "plan");
-        assert.propertyVal(resolved, "readOnlyReview", true);
-        assert.deepEqual(resolved.sandboxPolicy, { type: "readOnly" });
-        assert.equal(
-          resolved.approvalPolicy,
-          mode === "approval-required" ? undefined : "on-request",
-        );
-
-        const codex = yield* CodexAdapter.buildCodexTurnStartParams({
-          nativeThreadId: "native-review",
-          codexInput: [{ type: "text", text: "Review the changes." }],
-          runtimePolicy: resolved,
-          modelSelection,
-          hasT3Mcp: true,
-        });
-        assert.deepEqual(codex.sandboxPolicy, { type: "readOnly" });
-        assert.equal(codex.approvalPolicy, approval);
-        assert.equal(codex.approvalsReviewer, "user");
-
-        const claude = ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(resolved);
-        assert.equal(claude.permissionMode, "plan");
-        assert.deepEqual(claude.tools, ["Read", "Glob", "Grep"]);
-        assert.isTrue(claude.installPermissionCallback);
-      }),
-  );
-
-  it.effect("keeps Antigravity reviews in default mode with shared ACP read-only permissions", () =>
-    Effect.gen(function* () {
-      const policy = yield* RuntimePolicy.RuntimePolicyV2;
-      const resolved = yield* policy.resolve({
-        thread: makeReviewThread(yield* DateTime.now, "full-access"),
-        modelSelection: { instanceId: antigravityInstanceId, model: "test-model" },
-      });
-      assert.equal(
-        antigravitySessionMode(antigravityPermissionMode(resolved.runtimeMode), undefined),
-        "default",
-      );
-
-      const request = (
-        kind: "read" | "edit" | "execute" | "other",
-        title = "Tool call",
-      ): EffectAcpSchema.RequestPermissionRequest => ({
-        sessionId: "review-session",
-        toolCall: { toolCallId: "review-call", title, kind },
-        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-      });
-      assert.equal(acpPermissionDisposition(resolved, request("read")), "allow");
-      assert.equal(acpPermissionDisposition(resolved, request("edit")), "deny");
-      assert.equal(acpPermissionDisposition(resolved, request("execute")), "deny");
-      assert.equal(
-        antigravityPermissionDisposition(resolved, request("other", "Run mcp_github_create_issue")),
-        "deny",
-      );
-      assert.equal(
-        antigravityPermissionDisposition(
-          resolved,
-          request("other", "Run mcp_t3-code_t3_submit_output"),
-        ),
-        "allow",
-      );
-    }),
-  );
-
-  it.effect.each([
-    ["user plan", "user", "plan", null],
-    ["agent-created plan child", "agent", "plan", "subagent"],
-    ["system development child", "system", "default", "subagent"],
-    ["system plan fork", "system", "plan", "fork"],
-  ] as const)(
-    "does not restrict a normal %s",
-    ([_label, createdBy, interactionMode, relationship]) =>
-      Effect.gen(function* () {
-        const policy = yield* RuntimePolicy.RuntimePolicyV2;
-        const base = makeThread({ now: yield* DateTime.now, worktreePath: null });
-        const parentThreadId = ThreadId.make("thread:control-parent");
-        const thread: OrchestrationV2AppThread = {
-          ...base,
-          createdBy,
-          interactionMode,
-          lineage:
-            relationship === null
-              ? base.lineage
-              : {
-                  parentThreadId,
-                  relationshipToParent: relationship,
-                  rootThreadId: parentThreadId,
-                },
-        };
-        const resolved = yield* policy.resolve({ thread, modelSelection });
-        assert.equal(resolved.runtimeMode, "full-access");
-        assert.isUndefined(resolved.sandboxPolicy);
-        assert.isUndefined(resolved.approvalPolicy);
-        assert.notEqual(resolved.readOnlyReview, true);
-
-        const codex = yield* CodexAdapter.buildCodexTurnStartParams({
-          nativeThreadId: "native-control",
-          codexInput: [{ type: "text", text: "Continue." }],
-          runtimePolicy: resolved,
-          modelSelection,
-        });
-        assert.deepEqual(codex.sandboxPolicy, { type: "dangerFullAccess" });
-        assert.isUndefined(ClaudeAdapter.claudeRuntimeQueryPolicyForRuntimePolicy(resolved).tools);
-      }),
-  );
-
   it.effect("runs a mode the provider does not offer in Supervised", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;

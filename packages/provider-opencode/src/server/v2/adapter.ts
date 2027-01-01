@@ -431,7 +431,7 @@ interface SteerAdmission {
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
   ProviderAdapter.ProviderAdapterRuntimePolicy,
-  "runtimeMode" | "interactionMode" | "workspace" | "readOnlyReview"
+  "runtimeMode" | "interactionMode" | "workspace"
 >;
 type NativeForm = EventOf<"form.created">["data"]["form"];
 
@@ -5543,24 +5543,6 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       appThreadId: string | null,
       registered: ReadonlyArray<{ readonly name: string }> = [],
     ) {
-      if (policy.readOnlyReview) {
-        // No saved grants, writable plan paths or ambient plugins. Free-tier models require
-        // shell to remain available, so the server declines it through the approval channel.
-        const rules = [
-          rule("*", "ask"),
-          rule("shell", "ask"),
-          rule("read", "allow"),
-          rule("glob", "allow"),
-          rule("grep", "allow"),
-          rule("edit", "deny"),
-          rule("task", "deny"),
-          rule("t3u-*", "deny"),
-          rule("t3-code-*", "deny"),
-        ];
-        if (appThreadId !== null)
-          rules.push(rule((yield* mcpServerNameFor(appThreadId)) + "_t3_submit_output", "allow"));
-        return rules;
-      }
       const plan = policy.interactionMode === "plan";
       const paths =
         policy.runtimeMode === "full-access" && !plan
@@ -7611,9 +7593,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                       sessionID: entry.sessionId,
                       formID: Form.ID.make(native.id),
                       // Without a message OpenCode aborts the step, and a background subagent never reports.
-                      ...(asker.subagent === undefined && !asker.policy.readOnlyReview
-                        ? {}
-                        : { message: DISMISSED }),
+                      ...(asker.subagent === undefined ? {} : { message: DISMISSED }),
                     })
                   : client.session.form.reply({
                       sessionID: entry.sessionId,

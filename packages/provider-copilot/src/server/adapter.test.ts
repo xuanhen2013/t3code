@@ -48,12 +48,7 @@ const open = (options: {
     return { copilot, harness, thread: yield* harness.ensureThread() };
   });
 
-const askToWrite = (
-  session: FakeCopilotSession,
-  file: string,
-  humanOnly = false,
-  assisted = false,
-) => {
+const askToWrite = (session: FakeCopilotSession, file: string, humanOnly = false) => {
   const promptRequest = {
     kind: "write",
     toolCallId: "write-1",
@@ -70,7 +65,6 @@ const askToWrite = (
         requestId: "permission-1",
         promptRequest,
         ...(humanOnly ? { requiresHumanApproval: true } : {}),
-        ...(assisted ? { canAcceptAssistedApproval: true } : {}),
       } as never,
     ),
   ).then((answer) => (answer?.kind === "attributed" ? answer.result : answer));
@@ -605,64 +599,29 @@ describe("CopilotAdapter", () => {
     );
 
     it.effect.each([
-      { mode: "approval-required", humanOnly: false, assisted: false, review: false },
-      { mode: "auto-accept-edits", humanOnly: false, assisted: false, review: false },
-      { mode: "full-access", humanOnly: true, assisted: false, review: false },
-      { mode: "approval-required", humanOnly: false, assisted: true, review: true },
-    ] as const)(
-      "asks when Copilot requests approval in $mode (review=$review)",
-      ({ mode, humanOnly, assisted, review }) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            let result: string | undefined;
-            const { thread } = yield* open({
-              runtimeMode: mode,
-              onSend: (session, message) => {
-                session.readPrompt(message);
-                void askToWrite(session, `${CWD}/a.ts`, humanOnly, assisted).then((answer) => {
-                  // Copilot abandons the turn after a refusal that carries no feedback.
-                  result = answer?.kind === "reject" && answer.feedback ? "refused" : answer?.kind;
-                  session.idle();
-                });
-              },
-            });
-            const turn = yield* thread.startTurn(
-              "Write it",
-              review ? { runtimePolicy: { interactionMode: "plan", readOnlyReview: true } } : {},
-            );
-            const first = yield* Effect.raceFirst(
-              turn
-                .awaitRequest()
-                .pipe(Effect.map((request) => ({ type: "request", request }) as const)),
-              turn.awaitTerminal().pipe(Effect.map(() => ({ type: "terminal" }) as const)),
-            );
-            if (first.type !== "request")
-              return assert.fail("Copilot approved the request without asking");
-            const pending = first.request;
-            yield* turn.respond({ requestId: pending.id, decision: "decline" });
-            yield* turn.awaitTerminal();
-            assert.equal(result, "refused");
-          }),
-        ),
-    );
-
-    it.effect("keeps assisted approval available to ordinary Copilot threads", () =>
+      { mode: "approval-required", humanOnly: false },
+      { mode: "auto-accept-edits", humanOnly: false },
+      { mode: "full-access", humanOnly: true },
+    ] as const)("asks when Copilot still requests approval in $mode", ({ mode, humanOnly }) =>
       Effect.scoped(
         Effect.gen(function* () {
           let result: string | undefined;
-          const { harness, thread } = yield* open({
-            runtimeMode: "approval-required",
+          const { thread } = yield* open({
+            runtimeMode: mode,
             onSend: (session, message) => {
               session.readPrompt(message);
-              void askToWrite(session, `${CWD}/a.ts`, false, true).then((answer) => {
-                result = answer?.kind;
+              void askToWrite(session, `${CWD}/a.ts`, humanOnly).then((answer) => {
+                // Copilot abandons the turn after a refusal that carries no feedback.
+                result = answer?.kind === "reject" && answer.feedback ? "refused" : answer?.kind;
                 session.idle();
               });
             },
           });
-          assert.equal((yield* thread.turn("Write it")).terminal.status, "completed");
-          assert.equal(result, "approve-once");
-          assert.isEmpty(harness.requests());
+          const turn = yield* thread.startTurn("Write it");
+          const pending = yield* turn.awaitRequest();
+          yield* turn.respond({ requestId: pending.id, decision: "decline" });
+          yield* turn.awaitTerminal();
+          assert.equal(result, "refused");
         }),
       ),
     );
@@ -880,37 +839,18 @@ describe("CopilotAdapter", () => {
     );
 
     it.effect.each([
-      {
-        mode: "approval-required",
-        review: false,
-        trusted: false,
-        blocked: true,
-        call: "withholdAgentServers",
-      },
-      {
-        mode: "auto",
-        review: false,
-        trusted: true,
-        blocked: true,
-        call: "allowProjectCommands:planted",
-      },
-      { mode: "full-access", review: false, trusted: false, blocked: false, call: undefined },
-      {
-        mode: "full-access",
-        review: true,
-        trusted: true,
-        blocked: true,
-        call: "withholdAgentServers",
-      },
+      { mode: "approval-required", trusted: false, blocked: true, call: "withholdAgentServers" },
+      { mode: "auto", trusted: true, blocked: true, call: "allowProjectCommands:planted" },
+      { mode: "full-access", trusted: false, blocked: false, call: undefined },
     ] as const)(
-      "opens a project's session in $mode (review $review) without its own commands: $blocked",
-      ({ mode, review, trusted, blocked, call }) =>
+      "opens a project's session in $mode without its own commands: $blocked",
+      ({ mode, trusted, blocked, call }) =>
         Effect.scoped(
           Effect.gen(function* () {
             const { copilot, thread } = yield* open({ runtimeMode: mode });
             copilot.agentServers = ["planted"];
             copilot.trustsProject = trusted;
-            yield* thread.turn("Hello", review ? { runtimePolicy: { readOnlyReview: true } } : {});
+            yield* thread.turn("Hello");
             const { options, calls } = copilot.session;
             assert.equal(options.hooks?.enableRepositoryHooks, !blocked);
             assert.deepEqual(options.mcp?.disabledServers, blocked ? ["planted"] : []);
@@ -921,62 +861,6 @@ describe("CopilotAdapter", () => {
             );
           }),
         ),
-    );
-
-    it.effect("isolates read-only reviews from a trusted project's ordinary plan session", () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { copilot, thread } = yield* open({ runtimeMode: "approval-required" });
-          copilot.trustsProject = true;
-          copilot.agentServers = ["planted"];
-          copilot.settings = {
-            memory: { value: true, default: true },
-            imageGeneration: { value: true, default: false },
-          };
-          const plan = { interactionMode: "plan" } as const;
-          yield* thread.turn("Plan", { runtimePolicy: plan });
-          const ordinary = copilot.session;
-          assert.include(ordinary.calls, "allowProjectCommands:planted");
-          assert.isTrue(ordinary.options.state?.memory?.enabled);
-          assert.isTrue(ordinary.options.tools?.imageGeneration?.enabled);
-
-          yield* thread.turn("Review", { runtimePolicy: { ...plan, readOnlyReview: true } });
-          const review = copilot.session;
-          assert.isTrue(ordinary.disconnected);
-          assert.notInclude(review.calls, "folderTrust.isTrusted");
-          assert.isFalse(review.calls.some((call) => call.startsWith("allowProjectCommands")));
-          assert.include(review.calls, "withholdAgentServers");
-          assert.deepEqual(review.options.mcp?.disabledServers, ["planted"]);
-          assert.isUndefined(review.options.filesystem?.trustWorkingDirectory);
-          assert.isFalse(review.options.hooks?.enableRepositoryHooks);
-          assert.deepEqual(review.options.tools?.excludedTools, ["lsp"]);
-          assert.isFalse(review.options.state?.memory?.enabled);
-          assert.isFalse(review.options.tools?.imageGeneration?.enabled);
-
-          yield* thread.turn("Resume the plan", { runtimePolicy: plan });
-          assert.isTrue(review.disconnected);
-          assert.include(copilot.session.calls, "allowProjectCommands:planted");
-        }),
-      ),
-    );
-
-    it.effect("never adopts a busy ordinary Copilot session for a read-only review", () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { copilot, thread } = yield* open({ onSend: startBackgroundAgent });
-          yield* thread.turn("Launch an agent");
-          yield* thread
-            .startTurn("Review", {
-              runtimePolicy: { interactionMode: "plan", readOnlyReview: true },
-            })
-            .pipe(Effect.flip);
-          assert.isFalse(copilot.session.disconnected);
-          assert.lengthOf(
-            copilot.session.calls.filter((call) => call.startsWith("send:")),
-            1,
-          );
-        }),
-      ),
     );
 
     it.effect.each([

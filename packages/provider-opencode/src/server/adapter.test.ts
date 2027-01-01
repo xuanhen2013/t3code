@@ -1439,15 +1439,9 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     () =>
       Effect.gen(function* () {
         let delivered: unknown;
-        let rejected: unknown;
         const q = yield* openHarness({
           suffix: "question-flags",
-          sdk: {
-            question: {
-              reply: async (i: unknown) => ((delivered = i), ok(true)),
-              reject: async (i: unknown) => ((rejected = i), ok(true)),
-            },
-          },
+          sdk: { question: { reply: async (i: unknown) => ((delivered = i), ok(true)) } },
         });
         const qTurn = yield* q.thread.startTurn("hello");
         yield* q.push(ev.question("question", "root", { multiple: true, custom: false }));
@@ -1472,14 +1466,6 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           answers: { "question-0-drinks": ["Tea", "Water"] },
         });
         assert.deepInclude(delivered, { requestID: "question", answers: [["Tea", "Water"]] });
-        yield* q.push(ev.question("question-declined"));
-        const declined = yield* qTurn.awaitRequest(
-          (request) => request.nativeRequestRef?.nativeId === "question-declined",
-        );
-        yield* qTurn.respond({ requestId: declined.id, decision: "decline" });
-        assert.deepEqual(rejected, { requestID: "question-declined" });
-        yield* q.push(ev.user(q.promptIds[0]!), ev.status("busy"), ev.status("idle"));
-        assert.equal((yield* qTurn.awaitTerminal()).status, "completed");
 
         const { harness, thread, push } = yield* openHarness({ suffix: "tool-lifecycle" });
         yield* thread.startTurn("hello");
@@ -3522,12 +3508,6 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     const multi = rOf("approval-required", {
       workspace: { folders: [], extraRoots: ["/repos/api/", "/repos/api?", "/repos/a*"] },
     });
-    const review = rOf("approval-required", {
-      interactionMode: "plan",
-      approvalPolicy: "on-request",
-      sandboxPolicy: { type: "readOnly" },
-      readOnlyReview: true,
-    });
     checkPerms(approval, {
       read: "allow",
       edit: "ask",
@@ -3563,14 +3543,6 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     });
     checkPerms(ws, { edit: "allow", bash: "deny", webfetch: "allow" });
     checkPerms(multi, { edit: "ask" });
-    checkPerms(review, {
-      read: "allow",
-      edit: "deny",
-      bash: "deny",
-      task: "deny",
-      unknown_plugin_tool: "deny",
-      "t3-code_t3_submit_output": "allow",
-    });
 
     assert.equal(
       permAction(
