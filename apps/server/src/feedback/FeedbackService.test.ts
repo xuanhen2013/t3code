@@ -532,7 +532,9 @@ const awaiting = { status: "awaiting_approval", note: FEEDBACK_AWAITING_APPROVAL
 const show = (cards: Queue.Queue<CardRecord>, report: FeedbackInput) =>
   Effect.gen(function* () {
     const feedback = yield* Feedback.FeedbackService;
-    expect(yield* feedback.submit(report, fromThread)).toEqual(awaiting);
+    const reply = yield* feedback.submit(report, fromThread);
+    expect(reply).toEqual(awaiting);
+    expect(reply).toMatchObject({ note: expect.stringContaining("Nothing is sent to T3.") });
     const card = yield* Queue.take(cards);
     expect(card.feedbackStatus).toBe("pending");
     return card;

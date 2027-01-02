@@ -128,12 +128,18 @@ describe("Antigravity process environment", () => {
     expect(geminiKey.GOOGLE_API_KEY).toBeUndefined();
     expect(geminiKey.GOOGLE_CLOUD_PROJECT).toBeUndefined();
 
-    const vertexKey = spawnFor({
+    const platform = {
       authMethod: "agent-platform",
-      apiKey: "vertex-secret",
-      gcpProject: "",
-      gcpLocation: "",
-    });
+      apiKey: "",
+      gcpProject: "proj",
+      gcpLocation: "us-central1",
+      googleApplicationCredentials: "/instance/service-account.json",
+    } as const;
+    expect(spawnFor(platform).GOOGLE_APPLICATION_CREDENTIALS).toBe(
+      platform.googleApplicationCredentials,
+    );
+    const vertexKey = spawnFor({ ...platform, apiKey: "vertex-secret" });
+    expect(vertexKey.GOOGLE_APPLICATION_CREDENTIALS).toBeUndefined();
     expect(vertexKey.GOOGLE_API_KEY).toBe("vertex-secret");
     expect(vertexKey.GEMINI_API_KEY).toBeUndefined();
 
@@ -841,7 +847,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
     "links the user's global rule files and never replaces the profile's own",
     () =>
       Effect.gen(function* () {
@@ -854,6 +860,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* fs.makeDirectory(path.join(userGemini, "config", "rules"), { recursive: true });
         yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "global agents rule");
         yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
+        yield* fs.writeFileString(path.join(userGemini, "config", "AGENTS.md"), "config agents");
+        yield* fs.writeFileString(path.join(userGemini, "config", "GEMINI.md"), "config gemini");
         yield* fs.writeFileString(
           path.join(userGemini, "config", "rules", "custom.md"),
           "global custom rule",
@@ -865,6 +873,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
         expect(yield* fs.readLink(path.join(profileDirectory, "GEMINI.md"))).toBe(
           path.join(userGemini, "GEMINI.md"),
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "AGENTS.md"))).toBe(
+          path.join(userGemini, "config", "AGENTS.md"),
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "GEMINI.md"))).toBe(
+          path.join(userGemini, "config", "GEMINI.md"),
         );
         expect(yield* fs.readLink(path.join(profileDirectory, "config", "rules"))).toBe(
           path.join(userGemini, "config", "rules"),
@@ -945,6 +959,8 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* fs.makeDirectory(path.join(userGemini, "config", "rules"), { recursive: true });
         yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "global agents rule");
         yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
+        yield* fs.writeFileString(path.join(userGemini, "config", "AGENTS.md"), "config agents");
+        yield* fs.writeFileString(path.join(userGemini, "config", "GEMINI.md"), "config gemini");
         yield* fs.writeFileString(
           path.join(userGemini, "config", "rules", "custom.md"),
           "global custom rule",
@@ -964,6 +980,12 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.readFileString(profileMcpConfig)).toBe("{}");
         expect(yield* fs.readFileString(profileAgents)).toBe("global agents rule");
         expect(yield* fs.readFileString(profileGemini)).toBe("global gemini rule");
+        expect(yield* fs.readFileString(path.join(profileDirectory, "config", "AGENTS.md"))).toBe(
+          "config agents",
+        );
+        expect(yield* fs.readFileString(path.join(profileDirectory, "config", "GEMINI.md"))).toBe(
+          "config gemini",
+        );
         expect(
           yield* fs.readFileString(path.join(profileDirectory, "config", "rules", "custom.md")),
         ).toBe("global custom rule");

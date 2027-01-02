@@ -1,10 +1,11 @@
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import * as MobileSecureStorage from "./mobile-secure-storage";
 
@@ -98,7 +99,6 @@ export class MobileStorage extends Context.Service<
 
 export const make = Effect.fn("MobileStorage.make")(function* () {
   const secureStorage = yield* MobileSecureStorage.MobileSecureStorage;
-  const deviceIdLock = yield* Semaphore.make(1);
 
   const parseJson = <A>(key: string, raw: string): A | null => {
     if (!raw.trim()) return null;
@@ -136,8 +136,12 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
     });
     yield* secureStorage.setItem(key, created);
     return created;
-  }, deviceIdLock.withPermits(1));
-  const loadOrCreateAgentAwarenessDeviceId = loadOrCreateRandomId(AGENT_AWARENESS_DEVICE_ID_KEY);
+  });
+  // Reuse a successful secure storage read across connections, and retry a failed one.
+  const loadOrCreateAgentAwarenessDeviceId = yield* Effect.cachedWithTTL(
+    loadOrCreateRandomId(AGENT_AWARENESS_DEVICE_ID_KEY),
+    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  );
 
   const loadAgentAwarenessDeviceId = secureStorage
     .getItem(AGENT_AWARENESS_DEVICE_ID_KEY)

@@ -23,6 +23,8 @@ import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isRetiredWorkerThread } from "./CommandPolicy.ts";
 
+import { originalTaskId } from "./captain.ts";
+
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
 
@@ -486,12 +488,12 @@ export function cancelledBeforeStart(
  */
 export function isQuietFollowup(
   task: Pick<OrchestrationV2Subagent, "id" | "completionWake">,
-  child: Pick<OrchestrationV2AppThread, "forkedFrom">,
+  child: Pick<OrchestrationV2AppThread, "forkedFrom" | "takenOver">,
 ): boolean {
   return (
     task.completionWake === undefined &&
-    child.forkedFrom?.type === "node" &&
-    task.id !== child.forkedFrom.nodeId
+    (child.takenOver != null || child.forkedFrom?.type === "node") &&
+    task.id !== originalTaskId(child)
   );
 }
 

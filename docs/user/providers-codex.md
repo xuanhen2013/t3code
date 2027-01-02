@@ -37,7 +37,7 @@ On web or desktop finish work before **Switch to Codex CLI → Switch**. Switchi
 - **Persistent** reasoning can consume limits faster. T3 Code overrides `model_reasoning_effort` when you explicitly select a level.
 - For supported accounts enable image generation in new sessions with `-c features.image_generation=true` in **Launch arguments**. For audio install and enable Sound and type `$sound`.
 - For MCP OAuth select **Settings → Tools → Sign in**, approve in your browser and paste the redirect into **Finish sign-in**.
-- `/feedback <description>` uploads the conversation and Codex logs to OpenAI.
+- This build blocks Codex `/feedback` uploads to OpenAI, including after a session goes idle. To save a report on this host, use [Agent feedback](telemetry.md).
 
 ## OpenAI Chrome extension
 

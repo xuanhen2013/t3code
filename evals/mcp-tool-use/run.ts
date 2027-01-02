@@ -95,6 +95,7 @@ import {
 } from "../../apps/server/src/feedback/FeedbackReport.ts";
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
+import { SVG_TEXT_STRETCH_WARNING } from "../../apps/server/src/htmlRender/headlessChrome.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
@@ -382,6 +383,8 @@ const McpToolUseWorld = Schema.StructWithRest(
     browserAgentAccess: Schema.optional(Schema.Boolean),
     /** Override the server default for Agent feedback. */
     agentFeedback: Schema.optional(AgentFeedbackMode),
+    /** true: telemetry is off, so a requested report stays on this machine. */
+    telemetryOff: Schema.optional(Schema.Boolean),
     /** Every capture reaches T3 with adb screencap's warning ahead of the PNG: T3 reports 0×0. */
     deviceInvalidCapture: Schema.optional(Schema.Boolean),
     /** Devices another thread's agent-device session holds, by device id: that thread's id. */
@@ -1472,6 +1475,16 @@ export const buildMessages = (sample: Sample) => {
     const calls = (turn.toolCalls ?? []).map((call) => {
       const tool = findTool(base, call.tool);
       if (tool === undefined) throw new Error(`${testCase.id}: unknown prior tool ${call.tool}.`);
+      if (
+        call.tool === "html_preview" &&
+        isRecord(call.result) &&
+        call.result.consoleMessages === "svg-text-warning"
+      ) {
+        sample.priorResults.set(
+          call,
+          valueText({ ...call.result, consoleMessages: [SVG_TEXT_STRETCH_WARNING] }),
+        );
+      }
       const builder = isDeviceTool(call.tool)
         ? "withDevices"
         : call.tool === "t3_background_wait"

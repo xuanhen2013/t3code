@@ -16,6 +16,8 @@ request can enable uploads in this build.
 - The [Relay tracing layer](../../packages/shared/src/relayTracing.ts) installs no exporter. Neither
   a build-time credential nor a runtime endpoint can turn it on. Mobile crash and startup uploads
   and task-cache telemetry are disabled as well.
+- The [provider feedback RPC](../../apps/server/src/ws.ts) rejects Codex `/feedback` before opening
+  a provider session or uploading a conversation or logs to OpenAI.
 - [Agent feedback](../../apps/server/src/feedback/FeedbackStore.ts) is stored on the host with
   `sent = 0`. A requested report is saved only on approval. Clients offer feedback settings and
   approval only for hosts that advertise local-only behavior. Older records retain their original

@@ -149,6 +149,7 @@ type CommandItem =
         | "clear"
         | "fork"
         | "usage"
+        | "captain"
         | "usage-limits"
         | "secret"
         | "wrapped";
@@ -330,7 +331,7 @@ function slashItems(input: {
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
   const local = (
-    command: "side" | "btw" | "clear" | "fork" | "usage-limits" | "secret" | "wrapped",
+    command: "side" | "btw" | "clear" | "fork" | "captain" | "usage-limits" | "secret" | "wrapped",
     description: string,
   ) => {
     if (command.includes(query)) {
@@ -356,6 +357,9 @@ function slashItems(input: {
   }
   if (input.atPromptStart && input.local.offersFreshSession) {
     local("clear", resolve(msg("Start a fresh session")));
+  }
+  if (input.atPromptStart && input.local.becomeCaptain) {
+    local("captain", resolve(msg("Make this thread a captain that runs other threads")));
   }
   if (input.atPromptStart && input.provider) {
     const { commands, alias } = withUsageLimitsAlias(
@@ -493,7 +497,9 @@ function modelItems(
       .map((provider) => provider.instanceId),
   );
   return rankComposerModelMentions(
-    options.filter((option) => ready.has(option.selection.instanceId) && !option.isLegacy),
+    options.filter(
+      (option) => ready.has(option.selection.instanceId) && !option.isLegacy && !option.isHidden,
+    ),
     query,
     (option) => ({
       name: option.label,
@@ -1082,6 +1088,10 @@ function MenuPopover(props: {
     }
     if (item.type === "command" && item.command === "secret") {
       if (props.onEdit(trigger, "")) props.onAddSecret?.();
+      return;
+    }
+    if (item.type === "command" && item.command === "captain") {
+      if (props.onEdit(trigger, "")) void props.local.becomeCaptain?.();
       return;
     }
     props.onEdit(trigger, replacementFor(item));

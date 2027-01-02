@@ -39,6 +39,7 @@ import {
   runEvent,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as ServerConfig from "../config.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -276,6 +277,7 @@ it.layer(NodeServices.layer)("ModelPresetPromptHint", (it) => {
         checkCompatible: () => Effect.void,
         open: unused,
         get: () => Effect.succeedSome(session),
+        getOrReopen: () => Effect.succeed(session),
         isLive: () => Effect.succeed(true),
         close: () => Effect.void,
         closeInstance: () => Effect.void,
@@ -293,6 +295,7 @@ it.layer(NodeServices.layer)("ModelPresetPromptHint", (it) => {
             Layer.succeed(ProjectionStore.ProjectionStoreV2, projections),
             Layer.succeed(EventSink.EventSinkV2, eventSink),
             Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, sessions),
+            ServerConfig.layerTest(process.cwd(), { prefix: "preset-control-" }),
             ServerSettings.layerTest({ modelPresets }),
             McpAppModelContext.layerEmpty,
           ),

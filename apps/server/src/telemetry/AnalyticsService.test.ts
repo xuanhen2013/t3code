@@ -74,6 +74,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
             );
           }
         }
+        for (const callerOrigin of ["cli", "linked", "mcp_client"]) {
+          assert.isFalse(
+            yield* analytics.record("mcp.tool.invoked", {
+              tool: "t3_thread_read",
+              callerProvider: "unknown",
+              callerOrigin,
+              delivery: "local",
+              outcome: "thread_not_found",
+            }),
+          );
+        }
         assert.isFalse(yield* analytics.record("agent.feedback", { expected: "private text" }));
         assert.isFalse(
           yield* analytics.recordError({ runtime: "server", source: "defect", errorTag: "Error" }),

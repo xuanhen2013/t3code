@@ -39,7 +39,7 @@ Dates are inclusive UTC. Check `unpricedRecords` for missing prices and `accessR
 - **In chat**, run `/usage` or `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop). Drag the grip at an item's left edge to move it on the thread details card.
 - **Credit balance** shows the spendable credits Codex reports for each account. If Codex also reports a monthly credit limit, open its bar to see how many credits you've used against that limit.
 
-Pure API keys rarely report quotas. Antigravity can count the same Google account once per environment. **Use reset** spends banked Codex or Claude reset credits where supported.
+Pure API keys rarely report quotas. Antigravity can count the same Google account once per environment. It hides Claude and GPT limits until you use some of them. To always see them, turn on **Other models** in the **…** menu next to Antigravity. **Use reset** spends banked Codex or Claude reset credits where supported.
 
 ## Connect a CLIProxyAPI hub
 

@@ -86,12 +86,11 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
   ) {
     const bearerToken = yield* auth.bearerToken;
     if (Option.isNone(bearerToken)) {
-      const url = rpcSocketUrl(target.wsBaseUrl);
       return {
         environmentId: target.environmentId,
         label: target.label,
         httpBaseUrl: target.httpBaseUrl,
-        socketUrl: url.toString(),
+        socketUrl: rpcSocketUrl(target.wsBaseUrl),
         httpAuthorization: null,
         target,
       } satisfies PreparedConnection;
