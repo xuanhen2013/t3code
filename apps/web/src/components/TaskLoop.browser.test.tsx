@@ -456,6 +456,7 @@ async function mount(options: {
   width?: number;
   height?: number;
   taskLoopV1?: boolean;
+  captainsEnabled?: boolean;
   providers?: readonly (typeof CODEX_PROVIDER)[];
   extraProvider?: Pick<ServerProvider, "driver" | "instanceId" | "models">;
   isGit?: boolean;
@@ -513,6 +514,7 @@ async function mount(options: {
         ...(extra
           ? { providerInstances: { [extra.instanceId]: { driver: extra.driver, enabled: true } } }
           : {}),
+        captainsEnabled: options.captainsEnabled === true,
         modelPresets,
         taskLoopDefaults: {
           developerPresetId: developerPreset.id,
@@ -2417,6 +2419,151 @@ it("preserves a legacy scope when editing and launching a plan without questions
   for (const item of legacy.scope) {
     await vi.waitFor(() => expect(card.element().textContent).toContain(item));
   }
+});
+
+it.each(["thread", "draft"] as const)(
+  "removes the task loop menu and shortcut from a captain %s",
+  async (kind) => {
+    const thread = {
+      ...chineseThread("captain-source", "Captain"),
+      captain: { promotedAt: "2026-11-01T00:00:00.000Z" },
+    };
+    const draft = { id: DraftId.make("draft-captain"), threadId: ThreadId.make("new-captain") };
+    const { app, taskLoops, threadLaunches } = await mount({
+      captainsEnabled: true,
+      ...(kind === "draft"
+        ? { path: `/draft/${draft.id}`, threads: [], draft }
+        : { path: `/${ENVIRONMENT_ID}/${thread.id}`, threads: [thread] }),
+    });
+    await using _app = app;
+    const control = page.getByTestId("task-loop-control");
+    if (kind === "draft") {
+      await expect.element(control).toBeVisible();
+      await typeDraft("/captain");
+      await page.getByText("/captain", { exact: true }).last().click();
+      await vi.waitFor(() =>
+        expect(useComposerDraftStore.getState().getDraftThread(draft.id)?.captain).toBe(true),
+      );
+    }
+    await expect.element(control).not.toBeInTheDocument();
+    await typeDraft("Check the release");
+    await userEvent.keyboard("{Alt>}{Shift>}k{/Shift}{/Alt}");
+    expect(taskLoops.calls.order).toEqual([]);
+    expect(threadLaunches).toEqual([]);
+  },
+);
+
+it("lists only the captain's own worker after a task loop review", async () => {
+  const captain = {
+    ...chineseThread("captain-with-history", "Captain"),
+    captain: { promotedAt: "2026-11-01T00:00:00.000Z" },
+  };
+  const worker = {
+    ...chineseThread("worker", "Delegated work"),
+    delegatedTaskOf: captain.id,
+  };
+  const reviewer = {
+    ...chineseThread("task-loop:old-reviewer", "Earlier review"),
+    systemReviewerOf: captain.id,
+  };
+  const { app } = await mount({
+    path: `/${ENVIRONMENT_ID}/${captain.id}`,
+    threads: [captain, worker, reviewer],
+    captainsEnabled: true,
+  });
+  await using _app = app;
+  await setLocale("en");
+  const toggle = page.getByRole("button", { name: "Toggle thread details panel" }).first();
+  await expect.element(toggle).toBeVisible();
+  if (toggle.element().getAttribute("aria-pressed") !== "true") await toggle.click();
+  const panel = page.getByTestId("captain-threads");
+  await expect.element(panel).toBeVisible();
+  await expect.element(panel.getByText(worker.title)).toBeVisible();
+  await expect.element(panel.getByRole("heading", { name: "1 thread" })).toBeVisible();
+  await expect.element(panel.getByText(reviewer.title)).not.toBeInTheDocument();
+});
+
+it("keeps captain messages out of an old task loop awaiting guidance", async () => {
+  const thread = {
+    ...chineseThread("captain-legacy", "Captain"),
+    captain: { promotedAt: "2026-11-01T00:00:00.000Z" },
+  };
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    captainsEnabled: true,
+    runs: [
+      taskLoopRun(thread.id, {
+        phase: "awaiting_decision",
+        statusReason: { code: "manual_review" },
+        latestSnapshot: candidate,
+        findings: [reviewFinding()],
+      }),
+    ],
+  });
+  await using _app = app;
+  await expect.element(page.getByTestId("task-loop-progress")).not.toBeInTheDocument();
+  await typeDraft("Check the release");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: thread.id,
+        text: "Check the release",
+      }),
+    ),
+  );
+  expect(taskLoops.calls.order).toEqual([]);
+});
+
+it("hides /captain and both Make captain menus until the task loop ends", async () => {
+  const thread = chineseThread("loop-promotion", "Loop source");
+  const run = taskLoopRun(thread.id, {
+    phase: "developing",
+    statusReason: { code: "running" },
+    questions: [],
+  });
+  const { app, taskLoops } = await mount({
+    path: `/${ENVIRONMENT_ID}/${thread.id}`,
+    threads: [thread],
+    captainsEnabled: true,
+    runs: [run],
+  });
+  await using _app = app;
+  await setLocale("en");
+  const entry = page.getByText("Make captain", { exact: true });
+  const slash = page.getByText("/captain", { exact: true });
+  const checkMenus = async (available: boolean) => {
+    const title = page.getByRole("button", { name: "Thread actions for Loop source" });
+    const sidebarRow = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-sidebar-row]"),
+    ).find((row) => row.textContent?.includes(thread.title));
+    expect(sidebarRow).toBeDefined();
+    const sidebar = page.elementLocator(sidebarRow!);
+    for (const target of [title, sidebar]) {
+      await target.click({ button: "right" });
+      await expect.element(page.getByText(/Rename( thread|…)/).first()).toBeVisible();
+      if (available) await expect.element(entry).toBeVisible();
+      else await expect.element(entry).not.toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+    }
+    await typeDraft("/");
+    await expect.element(page.getByRole("listbox", { name: "Commands" })).toBeVisible();
+    if (available) await expect.element(slash).toBeVisible();
+    else await expect.element(slash).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}{Backspace}");
+  };
+  await expect.element(page.getByTestId("task-loop-progress")).toBeVisible();
+  await checkMenus(false);
+  taskLoops.publish({
+    ...run,
+    revision: 2,
+    phase: "cancelled",
+    statusReason: { code: "user_cancelled" },
+  });
+  await expect.element(page.getByTestId("task-loop-control")).toBeVisible();
+  await checkMenus(true);
 });
 
 it("hides task-loop entry points and sidebar filters when the capability is unavailable", async () => {

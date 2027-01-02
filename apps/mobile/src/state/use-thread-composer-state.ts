@@ -87,6 +87,7 @@ import {
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
+import { serverEnvironment } from "./server";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
   composerAttachmentUploadBlockReason,
@@ -721,6 +722,12 @@ export function useThreadComposerState(input: {
       captainMenuState(
         thread,
         selectedEnvironmentRuntime?.serverConfig?.settings.captainsEnabled === true,
+        appAtomRegistry.get(
+          serverEnvironment.taskLoopByThreadAtom({
+            environmentId: thread.environmentId,
+            threadId: thread.id,
+          }),
+        ),
       ) === false
     ) {
       if (becomingCaptainRef.current) return null;

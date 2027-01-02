@@ -10,6 +10,7 @@ import {
   type ThreadCaptain,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import type { TaskLoopRun } from "@t3tools/contracts/taskLoop";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { CAPTAIN_ROLE_ITEM_PREFIX, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -48,10 +49,14 @@ import * as ThreadUndo from "./threadUndo.ts";
 export const captainMenuState = (
   thread: Pick<EnvironmentThreadShell, "captain" | "lineage" | "delegatedFrom">,
   captainsEnabled: boolean,
+  loop: Pick<TaskLoopRun, "phase"> | null,
 ): boolean | undefined =>
   thread.captain
     ? true
-    : captainsEnabled && isListedThreadLineage(thread.lineage) && thread.delegatedFrom == null
+    : captainsEnabled &&
+        isListedThreadLineage(thread.lineage) &&
+        thread.delegatedFrom == null &&
+        (loop === null || ["completed", "failed", "cancelled"].includes(loop.phase))
       ? false
       : undefined;
 
@@ -557,8 +562,7 @@ export function createCaptainRequestAtoms(input: {
       let nextChangeMs = Number.POSITIVE_INFINITY;
       const asking = get(input.captainThreadInputsAtom(parseThreadKey(key))).filter((child) => {
         const { environmentId, delegatedFrom } = child;
-        // Only the user can answer a system child's questions, even under a captain.
-        if (isSystemSubagentThread(child.source)) return true;
+        if (isSystemSubagentThread(child.source)) return false;
         const request = child.source.pendingRuntimeRequest;
         if (request === null || request.kind !== "user_input" || request.userOnly === true) {
           return true;
@@ -881,15 +885,21 @@ export function captainCounts(
   captain: Pick<EnvironmentThreadShell, "id" | "runningSubagentCount" | "hasPendingUserInput">,
   needsYou: ReadonlyArray<EnvironmentThreadShell>,
 ): CaptainCounts {
-  const held = needsYou.filter(
-    (thread) =>
+  let held = 0;
+  let requests = 0;
+  for (const thread of needsYou) {
+    if (isSystemSubagentThread(thread.source)) continue;
+    requests++;
+    if (
       (thread.lineage.parentThreadId === captain.id ||
         thread.delegatedFrom?.threadId === captain.id) &&
-      thread.source.activityRunStatus != null,
-  ).length;
+      thread.source.activityRunStatus != null
+    )
+      held++;
+  }
   return {
     asks: captain.hasPendingUserInput,
-    needsYou: needsYou.length,
+    needsYou: requests,
     working: Math.max(0, (captain.runningSubagentCount ?? 0) - held),
   };
 }

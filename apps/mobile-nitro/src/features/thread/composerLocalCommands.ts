@@ -46,7 +46,7 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import { newChatDraftAtom, updateNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import {
   armLiveActivityForThread,
   isCurrentQueuedRunEdit,
@@ -140,8 +140,13 @@ export function useComposerLocalCommands(
   );
   const captainsEnabled = config?.settings.captainsEnabled === true;
   const startsAsCaptain = captainsEnabled && newChat?.captain === true;
+  const loop = useAtomValue(
+    serverEnvironment.taskLoopByThreadAtom(
+      hasThread && captainsEnabled && !shell?.captain ? threadRef : null,
+    ),
+  );
   const offersCaptain = hasThread
-    ? handlesFork && shell !== null && captainMenuState(shell, captainsEnabled) === false
+    ? handlesFork && shell !== null && captainMenuState(shell, captainsEnabled, loop) === false
     : captainsEnabled && newChat !== null && !startsAsCaptain;
   const becomeCaptain = async () => {
     if (hasThread) return setThreadCaptain(threadRef, true);

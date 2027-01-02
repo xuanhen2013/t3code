@@ -751,8 +751,9 @@ const layerTaskLoop = TaskLoopService.layer.pipe(
       Layer.provide(Layer.mergeAll(ProcessRunner.layer, TaskFolderStore.layer, layerGitWorkflow)),
     ),
   ),
-  Layer.provideMerge(TaskLoopStore.layer),
   Layer.provideMerge(layerOrchestrationApplication),
+  // The orchestrator checks the same source reservations that TaskLoopService writes.
+  Layer.provideMerge(TaskLoopStore.layer),
 );
 
 const layerThreadSettlementWorker = Layer.effectDiscard(

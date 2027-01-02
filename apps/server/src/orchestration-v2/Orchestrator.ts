@@ -353,6 +353,7 @@ import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TaskLoopStore from "../taskLoop/TaskLoopStore.ts";
 import {
   explicitLimitResume,
   limitRecoveryCommand,
@@ -2288,6 +2289,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
+  const taskLoops = Option.getOrUndefined(yield* Effect.serviceOption(TaskLoopStore.TaskLoopStore));
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -6423,6 +6425,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // Turning the setting off never strands a captain: it can still go back to a normal thread.
       if (command.captain) yield* ensureCaptainsOn(command);
+      if (command.captain && taskLoops?.isProtected(thread.id)) {
+        return yield* refuse("Finish or cancel the task loop first.");
+      }
       if (command.captain && !canBeCaptain(thread)) {
         return yield* refuse("A subagent, side chat or workflow step cannot be a captain.");
       }
@@ -23594,6 +23599,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    // Task loop starts can create children under the parent's lock. Take the source lock first.
+    if (command.type === "thread.captain.set" && command.captain && taskLoops) {
+      return yield* taskLoops.withSourceLock(command.threadId, dispatch);
+    }
     // Serialize with parent archival/deletion. A child never creates or joins a launcher group.
     if (command.type === "thread.create" && command.subagentOfThreadId !== undefined) {
       return yield* command.subagentOfThreadId === command.threadId ||

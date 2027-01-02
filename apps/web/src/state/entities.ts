@@ -2,6 +2,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
+import { captainMenuState } from "@t3tools/client-runtime/state/captain";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
@@ -646,6 +647,15 @@ export function readEnvironmentCaptainsEnabled(environmentId: EnvironmentId): bo
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
       .captainsEnabled === true
+  );
+}
+
+export function readCaptainMenuState(thread: EnvironmentThreadShell) {
+  const { environmentId, id: threadId } = thread;
+  return captainMenuState(
+    thread,
+    readEnvironmentCaptainsEnabled(environmentId),
+    appAtomRegistry.get(serverEnvironment.taskLoopByThreadAtom({ environmentId, threadId })),
   );
 }
 

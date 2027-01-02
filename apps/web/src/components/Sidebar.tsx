@@ -147,7 +147,6 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import {
-  captainMenuState,
   captainOfMenu,
   groupThreadsFor,
   linkedCaptainOf,
@@ -186,7 +185,7 @@ import {
   useProjects,
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
-  readEnvironmentCaptainsEnabled,
+  readCaptainMenuState,
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { usePagePanelRef } from "../state/pagePanel";
@@ -3658,10 +3657,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
-                captain: captainMenuState(
-                  thread,
-                  readEnvironmentCaptainsEnabled(thread.environmentId),
-                ),
+                captain: readCaptainMenuState(thread),
                 captains: readCaptainsFor([thread]),
                 // Listed here only when its captain on another machine is gone.
                 canLeaveCaptain: linkedCaptainOf(thread) !== null,

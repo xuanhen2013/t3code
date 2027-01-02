@@ -240,6 +240,7 @@ function run(
 }
 
 export interface FakeThread {
+  readonly captain?: OrchestrationV2ThreadShell["captain"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -358,6 +359,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     branch: thread.branch === undefined ? "main" : thread.branch,
     worktreePath: thread.worktreePath ?? null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
+    ...(thread.captain ? { captain: thread.captain } : {}),
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
     ...(thread.pendingBackgroundTasks === undefined
@@ -445,6 +447,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       worktreePath: shell.worktreePath,
       activeProviderThreadId: shell.activeProviderThreadId,
       lineage: shell.lineage,
+      ...(shell.captain ? { captain: shell.captain } : {}),
       forkedFrom: null,
       ...(shell.linkOrigin === undefined ? {} : { linkOrigin: shell.linkOrigin }),
       ...(shell.delegatedFrom === undefined ? {} : { delegatedFrom: shell.delegatedFrom }),

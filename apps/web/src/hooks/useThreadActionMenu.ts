@@ -51,7 +51,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
-  readEnvironmentCaptainsEnabled,
+  readCaptainMenuState,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -73,7 +73,6 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
 import {
   canRemoveFromCaptain,
-  captainMenuState,
   captainOfMenu,
   linkedCaptainOf,
 } from "@t3tools/client-runtime/state/captain";
@@ -212,7 +211,7 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
-        captain: captainMenuState(thread, readEnvironmentCaptainsEnabled(thread.environmentId)),
+        captain: readCaptainMenuState(thread),
         captains: readCaptainsFor([thread]),
         canLeaveCaptain: runBy !== null,
         branch: thread.branch ?? null,

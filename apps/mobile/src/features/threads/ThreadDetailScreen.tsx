@@ -1326,6 +1326,11 @@ function ThreadDetailBody(
     else if (consumeCommand()) fork(target);
   };
   const captainsEnabled = props.serverConfig?.settings.captainsEnabled === true;
+  const loop = useAtomValue(
+    serverEnvironment.taskLoopByThreadAtom(
+      captainsEnabled && !isCaptain ? props.selectedThreadDetailRef : null,
+    ),
+  );
   const captainDraftKey =
     props.draftMode && captainsEnabled ? (props.composerDraftKey ?? null) : null;
   const startsAsCaptain = useComposerDraftSettings(captainDraftKey).captain === true;
@@ -1334,7 +1339,8 @@ function ThreadDetailBody(
       ? startsAsCaptain
         ? undefined
         : () => updateComposerDraftSettings(captainDraftKey, { captain: true })
-      : canRunThreadCommand && captainMenuState(props.selectedThread, captainsEnabled) === false
+      : canRunThreadCommand &&
+          captainMenuState(props.selectedThread, captainsEnabled, loop) === false
         ? () => void setThreadCaptain(props.selectedThread, true, messages)
         : undefined;
   const freshSessionAvailable =

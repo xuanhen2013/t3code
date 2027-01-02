@@ -314,6 +314,12 @@ export const makeSubtasks = Effect.gen(function* () {
     if (children.some((child) => child.status !== "completed")) return collected;
     if (children.some((child) => child.scopeViolationPaths?.length))
       return yield* save(collected, "awaiting_decision", "subtask_scope_violation");
+    // On recovery the parent may have become a captain on an older server. Check before
+    // merging, while the completed child trees are still available for a later resume.
+    const source = yield* Effect.result(
+      agents.source(collected.sourceThreadId, collected.projectId),
+    );
+    if (Result.isFailure(source)) return yield* save(collected, "paused", source.failure.code);
     return yield* Effect.gen(function* () {
       const { treeOid, conflicts } = yield* snapshots.mergeChildren(manifest, children);
       if (conflicts.length)

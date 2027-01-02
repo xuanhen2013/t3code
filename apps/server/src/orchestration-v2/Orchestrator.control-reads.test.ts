@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
@@ -43,7 +44,9 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as TaskLoopStore from "../taskLoop/TaskLoopStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -132,6 +135,101 @@ const layerSteerReceiptTest = makeTestLayer(undefined, {
       .openSession(input)
       .pipe(Effect.map((session) => ({ ...session, reportsSteerAcceptance: true }))),
 });
+
+it.effect.each(["completed", "cancelled", "failed"] as const)(
+  "refuses captain promotion on an idle task loop source until the loop is %s",
+  (terminal) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const loops = yield* TaskLoopStore.TaskLoopStore;
+      const threadId = ThreadId.make("loop-source");
+      const projectId = ProjectId.make("loop-project");
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-source"),
+        threadId,
+        projectId,
+        title: "Loop source",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const promote = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.captain.set",
+          commandId: CommandId.make(id),
+          threadId,
+          captain: true,
+        });
+      const run = yield* loops.save(
+        {
+          id: "loop",
+          revision: 1,
+          projectId,
+          sourceThreadId: threadId,
+          throughMessageId: null,
+          executionThreadId: ThreadId.make("task-loop:execution"),
+          commandId: null,
+          messageId: null,
+          phase: "developing",
+          statusReason: { code: "running" },
+          badge: { color: "blue", needsAttention: false, round: 1, maxRounds: 2 },
+          config: {
+            developerPresetId: null,
+            reviewerPresetId: null,
+            reviewMode: "auto",
+            deliveryTarget: "local_commit",
+            useWorktree: false,
+          },
+          developerSelection: null,
+          reviewerSelection: null,
+          runtimeMode: "full-access",
+          card: null,
+          questions: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+        0,
+        { workspace: process.cwd() },
+      );
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.activeRunId);
+      assert.equal(
+        (yield* Effect.flip(promote("during"))).cause,
+        "Finish or cancel the task loop first.",
+      );
+      yield* loops.save({ ...run, revision: 2, phase: "paused" }, 1);
+      assert.equal(
+        (yield* Effect.flip(promote("paused"))).cause,
+        "Finish or cancel the task loop first.",
+      );
+      yield* loops.save({ ...run, revision: 3, phase: terminal }, 2);
+      assert.isFalse(loops.isProtected(threadId));
+      yield* promote("after");
+      assert.ok((yield* orchestrator.getThreadShell(threadId))?.captain);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "captain-task-loop" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { runEffectWorker: false, settings: { captainsEnabled: true } },
+        ).pipe(
+          Layer.provideMerge(
+            TaskLoopStore.layer.pipe(
+              Layer.provide(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3-captain-task-loop-" }),
+              ),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
+      ),
+    ),
+);
 
 it.effect.each([
   { kind: "system-review", steerable: false },

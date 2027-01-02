@@ -253,7 +253,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(TaskLoopError.redact("source_unavailable")));
     if (!thread || thread.archivedAt !== null)
       return yield* new TaskLoopError({ code: "source_unavailable" });
-    if ((projectId && projectId !== thread.projectId) || thread.linkOrigin)
+    if (
+      thread.captain != null ||
+      (projectId && projectId !== thread.projectId) ||
+      thread.linkOrigin
+    )
       return yield* new TaskLoopError({ code: "permission_denied" });
     const project = Option.getOrUndefined(
       yield* projects

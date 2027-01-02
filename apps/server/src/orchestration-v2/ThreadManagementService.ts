@@ -2925,14 +2925,16 @@ const make = Effect.gen(function* () {
       readonly failures: Array<StopDelegatedTasksError>;
       readonly finishedRemoteTasks: Array<StopDelegatedTasksInput & { readonly taskId: NodeId }>;
     },
+    underCaptain?: boolean,
   ) => Effect.Effect<void, StopDelegatedTasksError> = Effect.fn(
     "ThreadManagementService.stopRunningDelegatedTasks",
-  )(function* (input, walk) {
+  )(function* (input, walk, underCaptain = false) {
     const { failures } = walk;
     const requestedAt = input.requestedAt ?? DateTime.formatIso(yield* DateTime.now);
     const { subagents, thread } = yield* orchestrator.getThreadRecords(input.threadId, [
       "subagents",
     ]);
+    const skipSystemChildren = underCaptain || thread.captain != null;
     const activeChildThreadIds = new Set(
       subagents.flatMap((task) =>
         task.origin === "app_owned" &&
@@ -2958,8 +2960,9 @@ const make = Effect.gen(function* () {
     for (const threadId of yield* orchestrator.listAppOwnedChildThreadIds(input.threadId)) {
       if (idleChildThreadIds.has(threadId) && !activeChildThreadIds.has(threadId)) continue;
       yield* Effect.gen(function* () {
-        const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
-        const takenOverAt = thread.takenOver?.at;
+        const { thread: childThread } = yield* orchestrator.getThreadRecords(threadId, []);
+        if (skipSystemChildren && isSystemSubagentThread(childThread)) return;
+        const takenOverAt = childThread.takenOver?.at;
         if (takenOverAt !== undefined && Date.parse(takenOverAt) > Date.parse(requestedAt)) return;
         let shouldStop = activeChildThreadIds.has(threadId);
         if (!shouldStop) {
@@ -3003,6 +3006,7 @@ const make = Effect.gen(function* () {
             stoppedBy: input.stoppedBy,
           },
           walk,
+          skipSystemChildren,
         );
       }).pipe(
         // The user can take it back at any moment, and then it goes on.

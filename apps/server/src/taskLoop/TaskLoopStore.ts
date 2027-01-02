@@ -10,6 +10,7 @@ import {
   type TaskLoopSnapshot,
   type TaskLoopStep,
 } from "@t3tools/contracts/taskLoop";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -63,6 +64,8 @@ export class TaskLoopStore extends Context.Service<
     readonly workspace: (id: string) => Result<string | null>;
     readonly recoveryCandidates: Result<readonly TaskLoopRun[]>;
     readonly isProtected: (id: ThreadId) => boolean;
+    /** Serialize promotion with the gap between reading the source and saving the first revision. */
+    readonly withSourceLock: KeyedLock.KeyedLock<ThreadId>["withLock"];
     readonly save: (
       run: TaskLoopRun,
       expectedRevision: number,
@@ -121,6 +124,7 @@ const make = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const filename = path.join(stateDir, "task-loop.sqlite");
   const changes = yield* PubSub.unbounded<Extract<TaskLoopEvent, { type: "upsert" }>>();
+  const sourceLocks = yield* KeyedLock.make<ThreadId>();
   const protectedThreads = new Set<string>();
   const children = new Map<string, string>();
   const indexChildren = (run: TaskLoopRun, terminal: boolean) => {
@@ -408,6 +412,7 @@ const make = Effect.gen(function* () {
       }),
     ),
     isProtected: (id) => protectedThreads.has(id) || children.has(id),
+    withSourceLock: sourceLocks.withLock,
     challengeDraft: Effect.fn("TaskLoopStore.challengeDraft")((id: string) =>
       read(() => {
         const text = db

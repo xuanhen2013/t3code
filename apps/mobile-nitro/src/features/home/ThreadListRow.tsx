@@ -1383,6 +1383,17 @@ function ThreadListRowView(props: ThreadRowData) {
   const splitRole = useSplitRole();
   const { item } = props;
   const { thread, variant } = item.item;
+  const captainsEnabled = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.settings.captainsEnabled === true,
+  );
+  const loop = useAtomValue(
+    serverEnvironment.taskLoopByThreadAtom(
+      captainsEnabled && !thread.captain
+        ? { environmentId: thread.environmentId, threadId: thread.id }
+        : null,
+    ),
+  );
   const captainNeeds = useAtomValue(
     thread.captain
       ? captainRequestThreadsAtom({ environmentId: thread.environmentId, threadId: thread.id })
@@ -1665,7 +1676,7 @@ function ThreadListRowView(props: ThreadRowData) {
         project?.isScratch === true &&
         config?.environment.capabilities.threadProjectFromScratch === true,
       canGroupThreads,
-      captain: captainMenuState(thread, config?.settings.captainsEnabled === true),
+      captain: captainMenuState(thread, captainsEnabled, loop),
       captainMove:
         canOperate && config?.settings.captainsEnabled === true
           ? captainMoveMenu(

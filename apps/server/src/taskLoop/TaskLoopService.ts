@@ -178,15 +178,21 @@ const make = Effect.gen(function* () {
       return yield* new TaskLoopError({ code: "revision_conflict" });
     return run;
   });
+  const lockNewSource = (
+    operation: Effect.Effect<TaskLoopRun, TaskLoopError>,
+    input: Challenge | Launch,
+  ) =>
+    "sourceThreadId" in input ? store.withSourceLock(input.sourceThreadId, operation) : operation;
+
   const begin = Effect.fn("TaskLoopService.begin")(function* (
     input: Challenge | Exclude<Launch, Mutation>,
   ) {
-    const id = digest(input.sourceThreadId.length + ":" + input.sourceThreadId + input.requestId);
-    if (yield* store.get(id)) return yield* new TaskLoopError({ code: "revision_conflict" });
     const context = yield* agents.source(input.sourceThreadId);
     const { thread, settings, cwd } = context;
-    if (!isListedThreadLineage(thread.lineage))
+    if (thread.captain != null || !isListedThreadLineage(thread.lineage))
       return yield* new TaskLoopError({ code: "permission_denied" });
+    const id = digest(input.sourceThreadId.length + ":" + input.sourceThreadId + input.requestId);
+    if (yield* store.get(id)) return yield* new TaskLoopError({ code: "revision_conflict" });
     const recipe = (yield* store.recipe(thread.projectId))?.config;
     const defaults = {
       ...settings.taskLoopDefaults,
@@ -438,8 +444,8 @@ const make = Effect.gen(function* () {
       run.executionThreadId
     )
       return yield* new TaskLoopError({ code: "invalid_phase" });
-    if (input.config && (agents.lockedDefaults.size > 0 || input.config.useWorktree)) {
-      const context = yield* agents.source(run.sourceThreadId, run.projectId);
+    const context = yield* agents.source(run.sourceThreadId, run.projectId);
+    if (input.config) {
       yield* checkDefaults(context, input.config);
       if (input.config.useWorktree && !(yield* agents.canUseWorktree(context.root)))
         return yield* new TaskLoopError({ code: "workspace_unavailable" });
@@ -493,7 +499,7 @@ const make = Effect.gen(function* () {
       ...(split
         ? {
             subtasks: yield* validateSplit(
-              yield* agents.source(run.sourceThreadId, run.projectId),
+              context,
               split,
               input.config?.useWorktree ?? run.config.useWorktree,
             ),
@@ -709,7 +715,7 @@ const make = Effect.gen(function* () {
     const run = yield* current(input);
     if (run.phase !== "awaiting_card") return yield* new TaskLoopError({ code: "invalid_phase" });
     return yield* execute(run, yield* agents.source(run.sourceThreadId, run.projectId));
-  });
+  }, lockNewSource);
   const { snapshots, checks, commit, push, verifyRemote } = agents.pipeline;
   const workers = yield* FiberMap.make<string, TaskLoopRun, TaskLoopError>();
   const serviceScope = yield* Effect.scope;
@@ -1338,8 +1344,7 @@ const make = Effect.gen(function* () {
     const run = yield* current(input);
     if (["completed", "failed", "cancelled", "delivering"].includes(run.phase))
       return yield* new TaskLoopError({ code: "invalid_phase" });
-    if (agents.lockedDefaults.has("reviewMode"))
-      yield* checkDefaults(yield* agents.source(run.sourceThreadId, run.projectId), input);
+    yield* checkDefaults(yield* agents.source(run.sourceThreadId, run.projectId), input);
     const next = yield* transition(
       { ...run, config: { ...run.config, reviewMode: input.reviewMode } },
       run.phase,
@@ -1394,7 +1399,7 @@ const make = Effect.gen(function* () {
   );
   const resume = Effect.fn("TaskLoopService.resume")(function* (input: Mutation) {
     const run = yield* current(input);
-    if (
+    const retryChecks =
       run.phase === "awaiting_decision" &&
       [
         "review_timeout",
@@ -1406,11 +1411,11 @@ const make = Effect.gen(function* () {
         "no_changes",
         "commit_failed",
       ].includes(run.statusReason.code) &&
-      !run.deliveryReceipt
-    )
-      return yield* startChecks(run);
-    if (run.phase !== "paused") return yield* new TaskLoopError({ code: "invalid_phase" });
+      !run.deliveryReceipt;
+    if (!retryChecks && run.phase !== "paused")
+      return yield* new TaskLoopError({ code: "invalid_phase" });
     const context = yield* agents.source(run.sourceThreadId, run.projectId);
+    if (retryChecks) return yield* startChecks(run);
     if (!run.card) return yield* challenge(run, context);
     if (run.deliveryReceipt?.target === "gitee_push" && !run.deliveryReceipt.pushedRemote)
       return yield* park(run, "push_failed");
@@ -1418,7 +1423,11 @@ const make = Effect.gen(function* () {
     if (!run.executionThreadId)
       return yield* store.save(yield* transition(run, "awaiting_card", "card_ready"), run.revision);
     if (hasChildWork(run)) {
-      if (run.integratedTreeOid) {
+      if (
+        run.integratedTreeOid ||
+        (run.statusReason.code === "permission_denied" &&
+          run.subtaskRuns?.every((child) => child.status === "completed" && child.treeOid))
+      ) {
         if (run.latestSnapshot) return yield* startChecks(run);
         // The intent is durable before checkout. Resume only after rechecking
         // that the worktree is still at the base or already matches that tree.
@@ -1463,7 +1472,7 @@ const make = Effect.gen(function* () {
     challenge: Effect.fn("TaskLoopService.startChallenge")(function* (input: Challenge) {
       const { run, context } = yield* begin(input);
       return yield* challenge(run, context, input.draftText);
-    }),
+    }, lockNewSource),
     updateCard,
     launch,
     setReviewMode,

@@ -346,6 +346,7 @@ const makeFixtureLayer = (
     makeProvider(reviewerSelection, options),
   ];
   const settings = {
+    captainsEnabled: true,
     worktreesDirectory: path.join(path.dirname(workspace), "worktrees"),
     ...(options.checkCommand
       ? {
@@ -1085,6 +1086,63 @@ it("accepts an optional trimmed draft of at most 24,000 characters", () => {
   expect(() => decode({ ...input, draftText: "  \n  " })).toThrow();
   expect(() => decode({ ...input, draftText: "x".repeat(24_001) })).toThrow();
 });
+
+it.live("denies task loop starts and edits on a captain until it steps down", () =>
+  withFixture({}, ({ workspace, calls }) =>
+    Effect.gen(function* () {
+      yield* seed(workspace);
+      const service = yield* TaskLoopService.TaskLoopService;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const setCaptain = (captain: boolean) =>
+        orchestrator.dispatch({
+          type: "thread.captain.set",
+          commandId: CommandId.make(`captain:${captain}`),
+          threadId: sourceId,
+          captain,
+        });
+      const ready = yield* challengeAndConfirm(service, "before-promotion");
+      yield* service.cancel(cas(ready));
+      yield* setCaptain(true);
+      const reviews = calls.length;
+      const denied = { code: "permission_denied" };
+      for (const start of [
+        service.challenge({ requestId: "captain", sourceThreadId: sourceId }),
+        service.challenge({ requestId: "before-promotion", sourceThreadId: sourceId }),
+        service.launch(directInput("direct")),
+        service.launch(reviewInput("review")),
+      ])
+        expect(yield* Effect.flip(start)).toMatchObject(denied);
+      expect(calls).toHaveLength(reviews);
+
+      // Recreate an unfinished run left by a server that allowed both roles.
+      const legacy = yield* store.save({ ...ready, id: "legacy", revision: 1 }, 0);
+      expect(
+        yield* Effect.flip(service.updateCard({ ...cas(legacy), card: { title: "Edit" } })),
+      ).toMatchObject(denied);
+      expect(yield* Effect.flip(service.launch(cas(legacy)))).toMatchObject(denied);
+      expect(
+        yield* Effect.flip(service.setReviewMode({ ...cas(legacy), reviewMode: "manual" })),
+      ).toMatchObject(denied);
+      const paused = yield* service.pause(cas(legacy));
+      expect(yield* Effect.flip(service.resume(cas(paused)))).toMatchObject(denied);
+      const retry = yield* store.save(
+        {
+          ...paused,
+          revision: paused.revision + 1,
+          phase: "awaiting_decision",
+          statusReason: { code: "review_failed" },
+        },
+        paused.revision,
+      );
+      expect(yield* Effect.flip(service.resume(cas(retry)))).toMatchObject(denied);
+      yield* service.cancel(cas(retry));
+
+      yield* setCaptain(false);
+      expect((yield* service.launch(directInput("direct"))).phase).toBe("developing");
+    }),
+  ),
+);
 
 it.live("rejects challenge and direct launch from subagents and side chats", () =>
   withFixture({}, ({ workspace, calls }) =>
@@ -7401,6 +7459,52 @@ it.live.each([false, true])(
           expect(yield* runGit("rev-parse", "HEAD")).toBe(base);
         }),
     ),
+);
+
+it.live("does not merge recovered parallel work into a captain's task loop", () =>
+  withFixture(splitReview, ({ workspace }) =>
+    Effect.gen(function* () {
+      const { service, fs, path } = yield* repoFixture(workspace);
+      const run = yield* startSplit(service);
+      for (const child of run.subtaskRuns!) {
+        yield* fs.writeFileString(path.join(child.worktreePath!, child.fileScopes[0]!), "change");
+      }
+      yield* finishRound(childRun(run, 0), false);
+      yield* finishRound(childRun(run, 1), false);
+      // A server predating the promotion guard could persist both roles before restarting.
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:legacy-captain"),
+        type: "thread.metadata-updated",
+        threadId: sourceId,
+        occurredAt: now,
+        payload: {
+          ...(yield* projections.getThread(sourceId)),
+          captain: { promotedAt: DateTime.formatIso(now) },
+        },
+      });
+      yield* TaskLoopReactor.recover;
+      const store = yield* TaskLoopStore.TaskLoopStore;
+      const recovered = yield* store.get(run.id);
+      expect(recovered?.integratedTreeOid).toBeUndefined();
+      expect(yield* fs.exists(path.join(run.worktreePath!, "notes.md"))).toBe(false);
+      expect(recovered).toMatchObject({
+        phase: "paused",
+        statusReason: { code: "permission_denied" },
+      });
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.captain.set",
+        commandId: CommandId.make("stop-being-captain"),
+        threadId: sourceId,
+        captain: false,
+      });
+      const resumed = yield* service.resume(cas(recovered!));
+      expect(resumed.statusReason.code).toBe("delivered_local");
+      expect(resumed.latestSnapshot?.changedPaths).toEqual(["feature.ts", "notes.md"]);
+    }),
+  ),
 );
 
 it.live("parallel development reduces three trees and repairs once on the lead", () => {

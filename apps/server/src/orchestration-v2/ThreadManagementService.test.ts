@@ -1778,6 +1778,52 @@ const makeChildThread = (parentThreadId: ThreadId, threadId: ThreadId, now: Date
     },
   });
 
+it.effect("a captain's Stop all skips system children and still stops its own workers", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const now = yield* DateTime.now;
+    const parent = makeThread(ThreadId.make("captain"), now, {
+      captain: { promotedAt: DateTime.formatIso(now) },
+    });
+    const child = makeChildThread(parent.id, ThreadId.make("worker"), now);
+    const system = {
+      ...makeChildThread(parent.id, ThreadId.make("task-loop:worker"), now),
+      createdBy: "system" as const,
+      creationSource: "server" as const,
+    };
+    const nested = {
+      ...makeChildThread(child.id, ThreadId.make("task-loop:nested"), now),
+      createdBy: "system" as const,
+      creationSource: "server" as const,
+    };
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("parent", parent),
+        ...[child, system, nested].flatMap((thread) => [
+          threadCreatedEvent(`create:${thread.id}`, thread),
+          runEvent(
+            `run:${thread.id}`,
+            "run.created",
+            makeRun(thread.id, RunId.make(thread.id), now, {
+              status: "running",
+              completedAt: null,
+            }),
+          ),
+        ]),
+      ],
+    });
+    const commandId = CommandId.make("stop-captain");
+    yield* threads.stopDelegatedTasks({ threadId: parent.id, commandId });
+    const stopped = (id: ThreadId) =>
+      receipts.getByCommandId(CommandId.make(`${commandId}:stop:${id}`));
+    expect(Option.isSome(yield* stopped(child.id))).toBe(true);
+    expect(Option.isNone(yield* stopped(system.id))).toBe(true);
+    expect(Option.isNone(yield* stopped(nested.id))).toBe(true);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 // Every run here has ended; `older` sits below the child's newest run.
 it.effect.each([
   { label: "leaves a finished child alone", stopped: false },

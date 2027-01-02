@@ -617,10 +617,27 @@ describe("v2 thread shell lists", () => {
       expect(registry.get(runningCaptain({ environmentId, threadId: system.id }))).toBeNull();
       expect(canRemoveFromCaptain(question, captain.id)).toBe(true);
       expect(canRemoveFromCaptain(system, captain.id)).toBe(false);
-      // The system child goes straight to the user while an ordinary worker waits for its captain.
-      expect(ids()).toEqual([system.id]);
+      // A past task loop is outside the captain's team, even with a lingering request.
+      expect(ids()).toEqual([]);
       load(system.id, "question");
-      expect(shown()).toEqual(["task-loop-review question"]);
+      expect(shown()).toEqual([]);
+      expect(
+        registry.get(threads.captainWorkersAtom(ref)).map((worker) => worker.threadId),
+      ).not.toContain(system.id);
+      expect(registry.get(threads.descendantSubagentsAtom(ref))).toEqual([question]);
+      const nested = {
+        ...worker("nested", ask("nested", "command")),
+        lineage: { ...system.lineage, parentThreadId: system.id },
+      };
+      show(captain, { ...system, pendingRuntimeRequest: ask("stale", "command") }, nested);
+      expect(ids()).toEqual([]);
+      expect(registry.get(threads.threadShellAtom(ref))?.pendingSubagentRequest).toBeNull();
+      expect(registry.get(threads.descendantSubagentsAtom(ref))).toEqual([]);
+      show(v2ThreadShell, system);
+      expect(registry.get(threads.descendantSubagentsAtom(ref))).toEqual([system]);
+      expect(registry.get(threads.childThreadInputsAtom(ref)).map((thread) => thread.id)).toEqual([
+        system.id,
+      ]);
 
       const approval = worker("approval", ask("a", "command"));
       show({ ...captain, ...running }, question, approval);

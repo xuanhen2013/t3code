@@ -2210,8 +2210,12 @@ export default function ChatView(props: ChatViewProps) {
   const isGitRepo = knownIsGitRepo ?? true;
   const taskLoopAvailable = useAtomValue(serverEnvironment.taskLoopAvailableAtom(environmentId));
   const associatedLoop = useAtomValue(serverEnvironment.taskLoopByThreadAtom(routeThreadRef));
+  const captainsEnabled = serverConfig?.settings.captainsEnabled === true;
+  const startsAsCaptain = isLocalDraftThread && captainsEnabled && draftThread?.captain === true;
   const supportsTaskLoop =
     taskLoopAvailable &&
+    activeCaptain === null &&
+    !startsAsCaptain &&
     canOperateThread &&
     !embedded &&
     !isSubagentThread &&
@@ -3385,14 +3389,12 @@ export default function ChatView(props: ChatViewProps) {
   };
   const toggleKeepFullHistoryStable = useStableCallback(toggleKeepFullHistory);
   const armFreshSessionStable = useStableCallback(() => armFreshSession(routeThreadKey));
-  const captainsEnabled = serverConfig?.settings.captainsEnabled === true;
-  const startsAsCaptain = isLocalDraftThread && captainsEnabled && draftThread?.captain === true;
   const captainCommandAvailable =
     canRunThreadCommand &&
     (isLocalDraftThread
       ? captainsEnabled && !startsAsCaptain
       : activeThreadShell !== null &&
-        captainMenuState(activeThreadShell, captainsEnabled) === false);
+        captainMenuState(activeThreadShell, captainsEnabled, associatedLoop) === false);
   const setThreadCaptain = useSetThreadCaptain();
   const moveToCaptain = useMoveToCaptain();
   const becomeCaptainStable = useStableCallback(async () => {

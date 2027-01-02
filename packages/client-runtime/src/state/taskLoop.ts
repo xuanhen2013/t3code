@@ -1,4 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig } from "@t3tools/contracts/server";
@@ -11,6 +12,7 @@ import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { subscribe } from "../rpc/client.ts";
 import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 
+const noLoop = Atom.make(null);
 const empty: TaskLoopSnapshot = { runs: [], projectRecipes: [] };
 
 function apply(state: TaskLoopSnapshot, event: TaskLoopEvent): TaskLoopSnapshot {
@@ -104,13 +106,8 @@ export function createTaskLoopAtoms<R, E>(
     taskLoopProjectRecipesAtom: Atom.family((environmentId: EnvironmentId) =>
       Atom.make((get) => get(snapshot(environmentId)).projectRecipes),
     ),
-    taskLoopByThreadAtom: ({
-      environmentId,
-      threadId,
-    }: {
-      environmentId: EnvironmentId;
-      threadId: ThreadId;
-    }) => byEnvironment(environmentId)(threadId),
+    taskLoopByThreadAtom: (ref: ScopedThreadRef | null) =>
+      ref === null ? noLoop : byEnvironment(ref.environmentId)(ref.threadId),
     taskLoopExecutionThreadIdsAtom: Atom.family((environmentId: EnvironmentId) =>
       Atom.make((get): ReadonlySet<ThreadId> => get(index(environmentId)).executionIds),
     ),

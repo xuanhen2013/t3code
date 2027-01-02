@@ -23,6 +23,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import {
   captainRequestThreadsAtom,
@@ -1992,7 +1993,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(grouped ? [{ id: "group:remove", title: gt`Remove from group`, image: "minus" }] : []),
     ];
   }, [gt, props.canGroupThreads, props.threadGroups, thread.group]);
-  const captain = captainMenuState(thread, props.captainsEnabled === true);
+  const loop = useAtomValue(
+    serverEnvironment.taskLoopByThreadAtom(
+      props.captainsEnabled && !thread.captain
+        ? { environmentId: thread.environmentId, threadId: thread.id }
+        : null,
+    ),
+  );
+  const captain = captainMenuState(thread, props.captainsEnabled === true, loop);
   const listedCaptains = useAtomValue(environmentThreadShells.listedCaptainsAtom);
   const captainClaims = useAtomValue(captainClaimEnvironmentsAtom);
   const linkedCaptain = linkedCaptainOf(thread);

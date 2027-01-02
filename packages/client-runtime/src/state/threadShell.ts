@@ -9,6 +9,7 @@ import {
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  isSystemSubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -289,11 +290,19 @@ export function pendingSubagentRequestsByThread(
   let byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> | undefined;
   const threadOf = (threadId: ThreadId) =>
     (byId ??= new Map(threads.map((thread) => [thread.id, thread] as const))).get(threadId);
-  const flag = (firstParentId: ThreadId | null, request: RolledUpRequest, seen: Set<ThreadId>) => {
+  const flag = (
+    firstParentId: ThreadId | null,
+    request: RolledUpRequest,
+    child?: OrchestrationV2ThreadShell,
+  ) => {
+    const seen = new Set<ThreadId>(child ? [child.id] : []);
+    let system = child !== undefined && isSystemSubagentThread(child);
     let parentId = firstParentId;
     while (parentId !== null && !seen.has(parentId)) {
       seen.add(parentId);
       const parent = threadOf(parentId);
+      if (system && parent?.captain) return;
+      if (parent && isSystemSubagentThread(parent)) system = true;
       // A live coordinator can answer child questions; an idle one needs the user.
       if (request === "user_input" && (parent === undefined || isChildRunLive(parent))) return;
       requests.set(parentId, stronger(requests.get(parentId), request));
@@ -327,9 +336,9 @@ export function pendingSubagentRequestsByThread(
     ) {
       continue;
     }
-    flag(parentId, request, new Set([child.id]));
+    flag(parentId, request, child);
   }
-  for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
+  for (const task of delegated) flag(task.parentThreadId, task.request);
   return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
 }
 
@@ -1168,6 +1177,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const makeAskingThreadsFamily = (
     label: string,
     asks: (thread: OrchestrationV2ThreadShell) => boolean,
+    skip?: (thread: OrchestrationV2ThreadShell) => boolean,
   ) => {
     const anyAsksAtom = Atom.make((get) => {
       for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
@@ -1189,7 +1199,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         for (const parent of pending) {
           for (const { environmentId, thread } of children.get(parent) ?? []) {
             const childKey = threadKey({ environmentId, threadId: thread.id });
-            if (seen.has(childKey)) continue;
+            if (seen.has(childKey) || skip?.(thread)) continue;
             seen.add(childKey);
             pending.push(childKey);
             if (asks(thread)) {
@@ -1232,6 +1242,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const captainThreadInputsAtomFamily = makeAskingThreadsFamily(
     "captain-thread-inputs",
     (thread) => asksParent(thread) || hasOpenQuestion(thread),
+    isSystemSubagentThread,
   );
 
   const captainWorkersAtomFamily = Atom.family((key: string) => {
@@ -1241,6 +1252,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       for (const { environmentId, thread } of get(childrenByParentKeyAtom).get(key) ?? []) {
         if (
           thread.lineage.sideChat === true ||
+          isSystemSubagentThread(thread) ||
           thread.archivedAt !== null ||
           !delegatedChildIsWorking(thread) ||
           // Its last known state can be old news.
@@ -1718,12 +1730,15 @@ export function createEnvironmentThreadShellAtoms(input: {
     return Atom.make((get) => {
       const childrenByParent = get(subagentChildrenByParentAtomFamily(ref.environmentId));
       if (!childrenByParent.has(ref.threadId)) return EMPTY_THREADS;
+      // Task loop children have only a shell, no delegated task on the parent. Keep their
+      // entire subtree in the ordinary Agents panel, outside a later captain's team.
+      const captain = get(quietThreadShellAtomFamily(key))?.captain != null;
       const seen = new Set<ThreadId>([ref.threadId]);
       const queue: ThreadId[] = [ref.threadId];
       const next: OrchestrationV2ThreadShell[] = [];
       for (const parentId of queue) {
         for (const child of childrenByParent.get(parentId) ?? []) {
-          if (seen.has(child.id)) continue;
+          if (seen.has(child.id) || (captain && isSystemSubagentThread(child))) continue;
           seen.add(child.id);
           next.push(child);
           queue.push(child.id);
